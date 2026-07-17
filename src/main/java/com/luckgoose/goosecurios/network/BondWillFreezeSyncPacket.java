@@ -1,6 +1,5 @@
 package com.luckgoose.goosecurios.network;
 
-import com.luckgoose.goosecurios.client.ClientPacketHandlers;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraftforge.api.distmarker.Dist;
 import net.minecraftforge.fml.DistExecutor;
@@ -77,8 +76,7 @@ public class BondWillFreezeSyncPacket {
     }
 
     public static void handle(BondWillFreezeSyncPacket msg, Supplier<NetworkEvent.Context> ctx) {
-        ctx.get().enqueueWork(() -> DistExecutor.unsafeRunWhenOn(Dist.CLIENT, () -> () -> ClientPacketHandlers.handleBondWillFreeze(msg.entityId, msg.entityUuid, msg.frozen, msg.x, msg.y, msg.z, msg.xRot, msg.yRot)));
+        ctx.get().enqueueWork(() -> DistExecutor.unsafeRunWhenOn(Dist.CLIENT, () -> () -> ClientPacketHandlerInvoker.invoke("handleBondWillFreeze", new Class<?>[]{int.class, UUID.class, boolean.class, double.class, double.class, double.class, float.class, float.class}, msg.entityId, msg.entityUuid, msg.frozen, msg.x, msg.y, msg.z, msg.xRot, msg.yRot)));
         ctx.get().setPacketHandled(true);
     }
 }
-

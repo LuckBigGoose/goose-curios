@@ -1,0 +1,28 @@
+package com.luckgoose.goosecurios.client;
+
+import com.luckgoose.goosecurios.event.NineCalamitiesEventHandler;
+import net.minecraft.client.Minecraft;
+import net.minecraft.world.entity.player.Player;
+import org.lwjgl.glfw.GLFW;
+
+public final class ClientOnlyHooks {
+
+    private ClientOnlyHooks() {
+    }
+
+    public static boolean isShiftKeyDown() {
+        long window = Minecraft.getInstance().getWindow().getWindow();
+        return GLFW.glfwGetKey(window, GLFW.GLFW_KEY_LEFT_SHIFT) == GLFW.GLFW_PRESS
+                || GLFW.glfwGetKey(window, GLFW.GLFW_KEY_RIGHT_SHIFT) == GLFW.GLFW_PRESS;
+    }
+
+    public static int getNineCalamitiesWandTypeCount() {
+        Player player = Minecraft.getInstance().player;
+        return player == null ? 0 : NineCalamitiesEventHandler.getWandTypeCount(player);
+    }
+
+    public static double getNineCalamitiesBaseBonusPercent() {
+        Player player = Minecraft.getInstance().player;
+        return player == null ? 0.0D : NineCalamitiesEventHandler.getBaseBonus(player) * 100.0D;
+    }
+}

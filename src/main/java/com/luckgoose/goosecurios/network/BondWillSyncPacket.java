@@ -1,14 +1,11 @@
 package com.luckgoose.goosecurios.network;
 
-import com.luckgoose.goosecurios.client.ClientPacketHandlers;
 import com.luckgoose.goosecurios.compat.tacz.bondwill.BondWillSettings;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraftforge.api.distmarker.Dist;
 import net.minecraftforge.fml.DistExecutor;
 import net.minecraftforge.network.NetworkEvent;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 import java.util.function.Supplier;
 
@@ -20,8 +17,6 @@ import java.util.function.Supplier;
  * @author luckgoose
  */
 public class BondWillSyncPacket {
-
-    private static final Logger LOGGER = LoggerFactory.getLogger(BondWillSyncPacket.class);
 
     /** 蓄力进度：0.0（未蓄力）到1.0（满蓄力） */
     private final float progress;
@@ -192,7 +187,7 @@ public class BondWillSyncPacket {
      * @param ctx 网络上下文
      */
     public static void handle(BondWillSyncPacket msg, Supplier<NetworkEvent.Context> ctx) {
-        ctx.get().enqueueWork(() -> DistExecutor.unsafeRunWhenOn(Dist.CLIENT, () -> () -> ClientPacketHandlers.handleBondWill(msg.progress, msg.bonus, msg.maxBonus, msg.active, msg.equipped, msg.cooldownTicks, msg.timeStopActive, msg.timeStopCountdownProgress, msg.settings)));
+        ctx.get().enqueueWork(() -> DistExecutor.unsafeRunWhenOn(Dist.CLIENT, () -> () -> ClientPacketHandlerInvoker.invoke("handleBondWill", new Class<?>[]{float.class, float.class, float.class, boolean.class, boolean.class, int.class, boolean.class, float.class, CompoundTag.class}, msg.progress, msg.bonus, msg.maxBonus, msg.active, msg.equipped, msg.cooldownTicks, msg.timeStopActive, msg.timeStopCountdownProgress, msg.settings)));
         ctx.get().setPacketHandled(true);
     }
 }

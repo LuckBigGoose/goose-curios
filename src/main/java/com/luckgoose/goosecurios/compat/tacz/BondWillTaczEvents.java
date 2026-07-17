@@ -20,8 +20,6 @@ import net.minecraftforge.event.entity.living.LivingDamageEvent;
 import net.minecraftforge.event.entity.player.PlayerEvent;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 import net.minecraftforge.network.PacketDistributor;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import top.theillusivec4.curios.api.CuriosApi;
 import top.theillusivec4.curios.api.event.CurioChangeEvent;
 
@@ -42,8 +40,6 @@ import java.util.UUID;
  * @see BondWillTimeStopManager 时停管理器
  */
 public class BondWillTaczEvents {
-
-    private static final Logger LOGGER = LoggerFactory.getLogger(BondWillTaczEvents.class);
 
     /** 状态同步间隔：每5个tick同步一次，平衡实时性与带宽 */
     private static final int SYNC_INTERVAL_TICKS = 5;

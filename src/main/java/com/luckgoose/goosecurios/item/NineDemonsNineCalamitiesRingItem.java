@@ -128,13 +128,8 @@ public class NineDemonsNineCalamitiesRingItem extends Item implements ICurioItem
         int maxWands = NineCalamitiesConfig.MAX_WANDS.get();
         
         // 在客户端且有玩家时获取实时数据
-        if (net.minecraftforge.fml.loading.FMLEnvironment.dist.isClient()) {
-            net.minecraft.client.Minecraft mc = net.minecraft.client.Minecraft.getInstance();
-            if (mc.player != null) {
-                currentWands = com.luckgoose.goosecurios.event.NineCalamitiesEventHandler.getWandTypeCount(mc.player);
-                currentBonus = com.luckgoose.goosecurios.event.NineCalamitiesEventHandler.getBaseBonus(mc.player) * 100.0;
-            }
-        }
+        currentWands = ClientUtils.getNineCalamitiesWandTypeCount();
+        currentBonus = ClientUtils.getNineCalamitiesBaseBonusPercent();
         
         tooltip.add(Component.translatable("tooltip.goose_curios.nine_calamities.ability.1.detail1",
                 ComponentUtils.gold(currentWands), ComponentUtils.gold(maxWands), ComponentUtils.gold(String.format(Locale.ROOT, "%.2f", currentBonus))));

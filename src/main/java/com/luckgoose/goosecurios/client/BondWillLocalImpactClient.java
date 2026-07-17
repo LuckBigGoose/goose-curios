@@ -1,7 +1,5 @@
-package com.luckgoose.goosecurios.compat.tacz;
+package com.luckgoose.goosecurios.client;
 
-import com.luckgoose.goosecurios.client.BondWillClientDisplay;
-import com.luckgoose.goosecurios.client.BondWillImpactEffects;
 import com.tacz.guns.api.TimelessAPI;
 import com.tacz.guns.api.item.IGun;
 import com.tacz.guns.resource.pojo.data.gun.Bolt;

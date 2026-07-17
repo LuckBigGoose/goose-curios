@@ -1,4 +1,4 @@
-package com.luckgoose.goosecurios.compat.tacz;
+package com.luckgoose.goosecurios.client;
 
 import com.tacz.guns.api.TimelessAPI;
 import com.tacz.guns.api.client.gameplay.IClientPlayerGunOperator;

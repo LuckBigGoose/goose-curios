@@ -21,14 +21,14 @@ public class BondWillConfig extends BaseGooseConfig {
         ForgeConfigSpec.Builder builder = createBuilder("bond_will");
         
         addComment(builder, 
-            "伤害加成增长速率（每秒），范围：0.0-1.0，推荐：0.05-0.20",
+            "伤害加成增长速率（每秒），范围：0.0-100.0，推荐：0.05-0.20",
             "过高的值会导致玩家瞬间达到满加成，破坏游戏平衡");
-        BONUS_PER_SECOND = builder.defineInRange("bonusPerSecond", 0.10D, 0.0D, 1.0D);
+        BONUS_PER_SECOND = builder.defineInRange("bonusPerSecond", 0.10D, 0.0D, 100.0D);
         
         addComment(builder,
-            "最大伤害加成，范围：0.0-5.0，推荐：0.3-1.0",
+            "最大伤害加成，范围：0.0-100.0，推荐：0.3-1.0",
             "1.0 表示 100% 加成（双倍伤害）");
-        MAX_BONUS = builder.defineInRange("maxBonus", 0.50D, 0.0D, 5.0D);
+        MAX_BONUS = builder.defineInRange("maxBonus", 0.50D, 0.0D, 100.0D);
         
         addComment(builder,
             "脱离战斗所需时间（tick），范围：0-6000（0-5分钟），推荐：60-200（3-10秒）",
@@ -66,4 +66,3 @@ public class BondWillConfig extends BaseGooseConfig {
         SPEC = build(builder);
     }
 }
-

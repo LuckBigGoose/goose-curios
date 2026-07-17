@@ -1,6 +1,5 @@
-package com.luckgoose.goosecurios.compat.tacz;
+package com.luckgoose.goosecurios.client;
 
-import com.luckgoose.goosecurios.client.BondWillClientDisplay;
 import com.luckgoose.goosecurios.config.BondWillConfig;
 import com.luckgoose.goosecurios.config.GooseClientConfig;
 import com.mojang.blaze3d.vertex.PoseStack;

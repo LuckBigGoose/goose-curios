@@ -1,4 +1,4 @@
-package com.luckgoose.goosecurios.compat.tacz;
+package com.luckgoose.goosecurios.client;
 
 import com.luckgoose.goosecurios.GooseCuriosMod;
 import net.minecraftforge.api.distmarker.Dist;

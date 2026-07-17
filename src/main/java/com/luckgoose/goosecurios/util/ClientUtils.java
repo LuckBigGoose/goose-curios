@@ -1,9 +1,8 @@
 package com.luckgoose.goosecurios.util;
 
-import net.minecraft.client.Minecraft;
-import net.minecraftforge.api.distmarker.Dist;
-import net.minecraftforge.api.distmarker.OnlyIn;
-import org.lwjgl.glfw.GLFW;
+import net.minecraftforge.fml.loading.FMLEnvironment;
+
+import java.lang.reflect.InvocationTargetException;
 
 /**
  * 客户端工具类
@@ -24,10 +23,42 @@ public final class ClientUtils {
      * 
      * @return Shift键是否按下
      */
-    @OnlyIn(Dist.CLIENT)
     public static boolean isShiftKeyDown() {
-        long window = Minecraft.getInstance().getWindow().getWindow();
-        return GLFW.glfwGetKey(window, GLFW.GLFW_KEY_LEFT_SHIFT) == GLFW.GLFW_PRESS
-            || GLFW.glfwGetKey(window, GLFW.GLFW_KEY_RIGHT_SHIFT) == GLFW.GLFW_PRESS;
+        return invokeBoolean("isShiftKeyDown", false);
+    }
+
+    public static int getNineCalamitiesWandTypeCount() {
+        return invokeInt("getNineCalamitiesWandTypeCount", 0);
+    }
+
+    public static double getNineCalamitiesBaseBonusPercent() {
+        return invokeDouble("getNineCalamitiesBaseBonusPercent", 0.0D);
+    }
+
+    private static boolean invokeBoolean(String methodName, boolean fallback) {
+        Object result = invokeClientHook(methodName);
+        return result instanceof Boolean value ? value : fallback;
+    }
+
+    private static int invokeInt(String methodName, int fallback) {
+        Object result = invokeClientHook(methodName);
+        return result instanceof Integer value ? value : fallback;
+    }
+
+    private static double invokeDouble(String methodName, double fallback) {
+        Object result = invokeClientHook(methodName);
+        return result instanceof Double value ? value : fallback;
+    }
+
+    private static Object invokeClientHook(String methodName) {
+        if (!FMLEnvironment.dist.isClient()) {
+            return null;
+        }
+        try {
+            Class<?> type = Class.forName("com.luckgoose.goosecurios.client.ClientOnlyHooks");
+            return type.getMethod(methodName).invoke(null);
+        } catch (ClassNotFoundException | NoSuchMethodException | IllegalAccessException | InvocationTargetException e) {
+            throw new RuntimeException("Failed to invoke client hook " + methodName, e);
+        }
     }
 }

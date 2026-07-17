@@ -121,8 +121,10 @@ public final class BondWillTimeStopManager {
             iterator.remove();
         }
 
-        LOGGER.info("Removed time stop for player {}, unfroze {} entities", 
-            player.getName().getString(), unfrozenCount);
+        if (unfrozenCount > 0) {
+            LOGGER.info("Removed time stop for player {}, unfroze {} entities",
+                player.getName().getString(), unfrozenCount);
+        }
     }
 
     /**
