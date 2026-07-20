@@ -41,10 +41,10 @@ public class BondWillState {
     /** 最后造成有效枪械伤害时间：玩家UUID → 游戏刻 */
     private static final ConcurrentMap<UUID, Integer> LAST_DAMAGE_DEALT_TICKS = new ConcurrentHashMap<>();
     
-    /** 加成消耗时间：玩家UUID → 消耗时的游戏刻（用于延迟清空，允许穿甲弹第二段也享受加成） */
+    /** 加成窗口内最后一次有效TACZ伤害时间：玩家UUID → 游戏刻 */
     private static final ConcurrentMap<UUID, Integer> BONUS_CONSUMED_TICK = new ConcurrentHashMap<>();
 
-    /** 加成清空延迟：延迟2 tick清空，允许穿甲弹两段伤害都享受加成 */
+    /** 加成清空延迟：最后一段TACZ伤害后延迟2 tick清空 */
     private static final int BONUS_CLEAR_DELAY_TICKS = 2;
 
     /**
@@ -281,9 +281,9 @@ public class BondWillState {
     }
 
     /**
-     * 标记加成已消耗
+     * 标记加成已被TACZ伤害使用
      * 
-     * 延迟2 tick清空加成，允许穿甲弹两段伤害都享受加成
+     * 每一段有效TACZ伤害都会刷新时间，使后续多段伤害共享同一份加成。
      * 
      * @param uuid 玩家UUID
      * @param tick 消耗时的游戏刻
@@ -300,6 +300,12 @@ public class BondWillState {
      */
     public static Integer getBonusConsumedTick(UUID uuid) {
         return BONUS_CONSUMED_TICK.get(uuid);
+    }
+
+    /** 检查玩家是否仍处于TACZ多段伤害的加成窗口内。 */
+    public static boolean isBonusWindowActive(UUID uuid, int currentTick) {
+        Integer lastDamageTick = BONUS_CONSUMED_TICK.get(uuid);
+        return lastDamageTick != null && currentTick - lastDamageTick < BONUS_CLEAR_DELAY_TICKS;
     }
 
     /**
@@ -401,6 +407,8 @@ public class BondWillState {
         clearActiveState(player);
         EQUIPPED_COUNTS.remove(uuid);
         LAST_DAMAGE_DEALT_TICKS.remove(uuid);
+        BONUS_CONSUMED_TICK.remove(uuid);
+        ATTACK_TRACKING.remove(uuid);
     }
     
     /**

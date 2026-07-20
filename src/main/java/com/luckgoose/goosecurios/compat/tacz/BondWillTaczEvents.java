@@ -10,11 +10,15 @@ import com.luckgoose.goosecurios.network.ModNetwork;
 import com.luckgoose.goosecurios.config.BondWillConfig;
 import com.tacz.guns.api.entity.IGunOperator;
 import com.tacz.guns.api.item.IGun;
+import com.tacz.guns.entity.EntityKineticBullet;
+import com.tacz.guns.init.ModDamageTypes;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.entity.projectile.Projectile;
 import net.minecraftforge.event.TickEvent;
 import net.minecraftforge.event.entity.living.LivingDamageEvent;
 import net.minecraftforge.event.entity.player.PlayerEvent;
@@ -75,9 +79,13 @@ public class BondWillTaczEvents {
 
         int currentTick = player.server.getTickCount();
 
-        // 处理延迟的加成清空和战斗判定（2 tick后统一处理）
+        // 处理延迟的加成清空和战斗判定（2 tick内由每段TACZ伤害续期）
         Integer consumedTick = BondWillState.getBonusConsumedTick(uuid);
-        if (consumedTick != null && currentTick - consumedTick >= 2) {
+        if (BondWillState.isBonusWindowActive(uuid, currentTick)) {
+            // 保持当前加成快照，避免玩家状态波动在多段伤害中途清空加成。
+            return;
+        }
+        if (consumedTick != null) {
             // 检查是否击杀了目标
             boolean killedTarget = BondWillState.hasKilledRecently(uuid);
 
@@ -121,8 +129,8 @@ public class BondWillTaczEvents {
      * 此时伤害已经过护甲、抗性等计算，加成为最终独立乘区
      *
      * 逻辑：
-     * - 有加成且最终伤害大于0：应用加成伤害，标记消耗（延迟2 tick清空，允许穿甲弹第二段也享受）
-     * - 延迟期内：继续应用加成（穿甲弹第二段）
+     * - 有加成且最终伤害大于0：应用加成伤害，并刷新2 tick滑动窗口
+     * - 窗口期内：所有后续TACZ伤害共享同一份加成
      * - 无加成且战斗中：应用冷却惩罚（-90%伤害）
      * - 最终伤害为0：不消耗加成，不标记战斗
      *
@@ -130,9 +138,15 @@ public class BondWillTaczEvents {
      */
     @SubscribeEvent
     public void onLivingDamage(LivingDamageEvent event) {
-        // 只处理由玩家造成的伤害
-        Entity sourceEntity = event.getSource().getEntity();
-        if (!(sourceEntity instanceof ServerPlayer player)) {
+        DamageSource source = event.getSource();
+
+        // 非TACZ伤害不应使用或刷新加成窗口。
+        if (!isGunDamage(source)) {
+            return;
+        }
+
+        ServerPlayer player = resolveGunPlayer(source);
+        if (player == null) {
             return;
         }
 
@@ -141,24 +155,8 @@ public class BondWillTaczEvents {
             return;
         }
 
-        // 只对枪械伤害生效
-        if (!isGunDamage(event)) {
-            return;
-        }
-
         int currentTick = player.server.getTickCount();
-
-        // 检查是否在延迟清空期间（穿甲弹第二段）
-        Integer consumedTick = BondWillState.getBonusConsumedTick(uuid);
-        if (consumedTick != null && currentTick - consumedTick < 2) {
-            // 在延迟窗口内，继续应用加成
-            double bonus = BondWillState.getBonus(uuid);
-            if (bonus > 0.0D) {
-                event.setAmount((float) (event.getAmount() * (1.0D + bonus)));
-            }
-            return; // 不重复处理
-        }
-
+        boolean continuingBonusWindow = BondWillState.isBonusWindowActive(uuid, currentTick);
         double bonus = BondWillState.getBonus(uuid);
         boolean outOfCombat = BondWillState.isOutOfCombat(uuid, currentTick);
 
@@ -172,7 +170,7 @@ public class BondWillTaczEvents {
 
             // 只在接近满值时触发冲击波特效（进度 >= 0.95）
             double progress = BondWillState.getProgress(uuid);
-            if (progress >= 0.95 && event.getEntity() != null) {
+            if (!continuingBonusWindow && progress >= 0.95 && event.getEntity() != null) {
                 ModNetwork.CHANNEL.send(
                     PacketDistributor.TRACKING_ENTITY_AND_SELF.with(() -> event.getEntity()),
                     new BondWillImpactPacket(event.getEntity().getId(), (float) progress)
@@ -185,7 +183,7 @@ public class BondWillTaczEvents {
                 BondWillState.markAttacking(uuid, target.getUUID(), currentTick);
             }
 
-            // 标记加成已消耗，延迟清空（允许穿甲弹第二段）
+            // 每段有效TACZ伤害都续期窗口，并共享当前加成。
             BondWillState.markBonusConsumed(uuid, currentTick);
             return;
         }
@@ -201,7 +199,7 @@ public class BondWillTaczEvents {
         }
 
         // 再次检查是否在延迟窗口内（避免重复标记战斗）
-        if (consumedTick != null && currentTick - consumedTick < 2) {
+        if (continuingBonusWindow) {
             // 在延迟窗口内，可能是穿甲弹后续伤害或击杀判定窗口
             // 不标记战斗，等待延迟清空时统一判定击杀状态
             return;
@@ -221,12 +219,22 @@ public class BondWillTaczEvents {
      *
      * <p>优化版本：使用 ResourceLocation 比较而非字符串，减少 GC 压力
      *
-     * @param event 伤害事件
+     * @param source 伤害源
      * @return 是否为枪械伤害
      */
-    private static boolean isGunDamage(LivingDamageEvent event) {
-        // 检查直接伤害实体是否为 TACZ 弹射物
-        Entity directEntity = event.getSource().getDirectEntity();
+    private static boolean isGunDamage(DamageSource source) {
+        // TACZ原生的普通、穿甲和虚空子弹伤害都在此标签中。
+        if (source.is(ModDamageTypes.BULLETS_TAG)) {
+            return true;
+        }
+
+        // RPG等爆炸使用Minecraft爆炸伤害类型，但会保留TACZ子弹为直接来源。
+        Entity directEntity = source.getDirectEntity();
+        if (directEntity instanceof EntityKineticBullet) {
+            return true;
+        }
+
+        // 兼容TACZ其他投射物和枪包自定义伤害。
         if (directEntity != null) {
             net.minecraft.resources.ResourceLocation entityTypeId =
                 net.minecraft.core.registries.BuiltInRegistries.ENTITY_TYPE.getKey(directEntity.getType());
@@ -236,8 +244,20 @@ public class BondWillTaczEvents {
         }
 
         // 检查伤害源类型是否包含枪械相关关键字
-        String damageType = event.getSource().getMsgId();
+        String damageType = source.getMsgId();
         return damageType != null && (damageType.contains("bullet") || damageType.contains("gun"));
+    }
+
+    /** 解析TACZ伤害的玩家攻击者，兼容子弹作为直接来源的爆炸伤害。 */
+    private static ServerPlayer resolveGunPlayer(DamageSource source) {
+        if (source.getEntity() instanceof ServerPlayer sourcePlayer) {
+            return sourcePlayer;
+        }
+        if (source.getDirectEntity() instanceof Projectile projectile
+                && projectile.getOwner() instanceof ServerPlayer ownerPlayer) {
+            return ownerPlayer;
+        }
+        return null;
     }
 
     /**
@@ -248,8 +268,13 @@ public class BondWillTaczEvents {
      */
     @SubscribeEvent
     public void onLivingDeath(net.minecraftforge.event.entity.living.LivingDeathEvent event) {
-        Entity killer = event.getSource().getEntity();
-        if (!(killer instanceof ServerPlayer player)) {
+        DamageSource source = event.getSource();
+        if (!isGunDamage(source)) {
+            return;
+        }
+
+        ServerPlayer player = resolveGunPlayer(source);
+        if (player == null) {
             return;
         }
 

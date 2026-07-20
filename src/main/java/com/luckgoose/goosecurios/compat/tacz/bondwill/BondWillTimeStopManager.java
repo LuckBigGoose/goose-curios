@@ -122,7 +122,7 @@ public final class BondWillTimeStopManager {
         }
 
         if (unfrozenCount > 0) {
-            LOGGER.info("Removed time stop for player {}, unfroze {} entities",
+            LOGGER.debug("Removed time stop for player {}, unfroze {} entities",
                 player.getName().getString(), unfrozenCount);
         }
     }
