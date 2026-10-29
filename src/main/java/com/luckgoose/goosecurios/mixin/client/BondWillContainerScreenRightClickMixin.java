@@ -1,15 +1,12 @@
 package com.luckgoose.goosecurios.mixin.client;
 
 import com.luckgoose.goosecurios.client.BondWillSettingsScreen;
-import com.luckgoose.goosecurios.compat.tacz.bondwill.BondWillSettings;
 import com.luckgoose.goosecurios.init.ModItems;
-import com.luckgoose.goosecurios.network.BondWillSettingsUpdatePacket;
-import com.luckgoose.goosecurios.network.ModNetwork;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 import net.minecraft.world.inventory.AbstractContainerMenu;
 import net.minecraft.world.inventory.Slot;
-import net.minecraft.world.item.ItemStack;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.injection.At;
@@ -21,7 +18,7 @@ import javax.annotation.Nullable;
 /**
  * 邦德的意志容器界面右键Mixin
  * 
- * <p>在容器界面右键点击邦德的意志物品时打开设置界面
+ * <p>在容器界面按住 Shift 右键点击邦德的意志物品时打开设置界面
  * 
  * @author luckgoose
  */
@@ -33,17 +30,13 @@ public abstract class BondWillContainerScreenRightClickMixin<T extends AbstractC
 
     @Inject(method = "mouseClicked", at = @At("HEAD"), cancellable = true)
     private void goose_curios$openBondWillSettings(double mouseX, double mouseY, int button, CallbackInfoReturnable<Boolean> cir) {
-        if (button != 1 || hoveredSlot == null || !hoveredSlot.hasItem() || !hoveredSlot.getItem().is(ModItems.BOND_WILL.get())) {
+        if (button != 1 || !Screen.hasShiftDown() || hoveredSlot == null || !hoveredSlot.hasItem()
+                || !hoveredSlot.getItem().is(ModItems.BOND_WILL.get())) {
             return;
         }
         Minecraft minecraft = Minecraft.getInstance();
-        ItemStack slotStack = hoveredSlot.getItem();
-        minecraft.setScreen(new BondWillSettingsScreen(minecraft.screen, slotStack, configuredStack -> {
-            if (hoveredSlot != null && hoveredSlot.hasItem() && hoveredSlot.getItem().is(ModItems.BOND_WILL.get())) {
-                BondWillSettings.applySettings(hoveredSlot.getItem(), BondWillSettings.copySettings(configuredStack));
-            }
-            ModNetwork.CHANNEL.sendToServer(new BondWillSettingsUpdatePacket(BondWillSettings.copySettings(configuredStack)));
-        }));
+        AbstractContainerScreen<?> screen = (AbstractContainerScreen<?>) (Object) this;
+        minecraft.setScreen(new BondWillSettingsScreen(minecraft.screen, screen.getMenu(), hoveredSlot));
         cir.setReturnValue(true);
     }
 }

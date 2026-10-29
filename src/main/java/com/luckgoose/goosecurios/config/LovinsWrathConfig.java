@@ -1,10 +1,12 @@
 package com.luckgoose.goosecurios.config;
 
 import com.google.common.collect.ImmutableList;
-import com.google.common.collect.ImmutableSet;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
 import com.google.gson.JsonSyntaxException;
+import com.luckgoose.goosecurios.util.LovinsWrathMilestones.Milestone;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.network.chat.Component;
@@ -16,6 +18,7 @@ import net.minecraft.world.entity.ai.attributes.AttributeModifier;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraftforge.fml.loading.FMLPaths;
+import net.minecraftforge.fml.util.thread.EffectiveSide;
 import net.minecraftforge.registries.ForgeRegistries;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -28,6 +31,7 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -40,7 +44,6 @@ public final class LovinsWrathConfig {
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
     private static final String CONFIG_DIR = "goose/goose-curios";
     private static final String CONFIG_FILE = "lovins-wrath.json";
-    private static final String ALL_ATTRIBUTES_LABEL_KEY = "tooltip.goose_curios.lovins_wrath.growth.all_attributes.label";
     private static final int DEFAULT_TARGET_POINTS = 1;
 
     private static final String DEFAULT_JSON = """
@@ -61,24 +64,15 @@ public final class LovinsWrathConfig {
               ],
 
               "growth_targets": [
-                "minecraft:zombie",
-                "minecraft:skeleton",
-                "minecraft:slime",
-                "minecraft:ender_dragon=25",
-                "minecraft:wither=25",
-                "minecraft:warden=25"
+                { "id": "minecraft:zombie", "kills": 10, "wrath": 1 },
+                { "id": "minecraft:skeleton", "kills": 10, "wrath": 1 },
+                { "id": "minecraft:slime", "kills": 10, "wrath": 1 },
+                { "id": "minecraft:ender_dragon", "kills": 1, "wrath": 25 },
+                { "id": "minecraft:wither", "kills": 1, "wrath": 25 },
+                { "id": "minecraft:warden", "kills": 1, "wrath": 25 }
               ],
 
               "attribute_bonus": {
-                "mode": "all",
-                "base_percent": 1000.0,
-                "per_wrath_percent": 500.0,
-                "max_percent": -1,
-                "operation": "multiply_base",
-                "blacklist": [
-                  "forge:entity_gravity",
-                  "minecraft:generic.movement_speed"
-                ],
                 "custom": [
                   {
                     "id": "minecraft:generic.armor",
@@ -118,13 +112,14 @@ public final class LovinsWrathConfig {
             """;
 
     private static volatile ConfigData cachedConfig;
+    private static volatile ConfigData remoteConfig;
     private static volatile long cachedLastModified = Long.MIN_VALUE;
 
     private LovinsWrathConfig() {
     }
 
     public static void load() {
-        config();
+        reloadIfChanged();
     }
 
     public static Path configPath() {
@@ -147,12 +142,25 @@ public final class LovinsWrathConfig {
         return !stack.isEmpty() && config().allowedArmor.matches(stack);
     }
 
-    public static boolean isGrowthTarget(EntityType<?> entityType) {
-        return config().growthTargets.matches(entityType);
+    public static List<GrowthTarget> growthTargets() {
+        return config().growthTargets;
     }
 
-    public static int getGrowthPoints(EntityType<?> entityType) {
-        return config().growthTargets.points(entityType);
+    public static List<GrowthTarget> matchingGrowthTargets(EntityType<?> type) {
+        ConfigData current = config();
+        List<GrowthTarget> exact = current.growthById.getOrDefault(EntityType.getKey(type), List.of());
+        List<GrowthTarget> combined = null;
+        // Match tags against the current registry contents so datapack reloads
+        // cannot leave behind cached positive or negative tag matches.
+        for (GrowthTarget target : current.growthByTag) {
+            if (target.matches(type)) {
+                if (combined == null) {
+                    combined = new ArrayList<>(exact);
+                }
+                combined.add(target);
+            }
+        }
+        return combined == null ? exact : List.copyOf(combined);
     }
 
     public static AttributeBonus attributeBonus() {
@@ -163,25 +171,83 @@ public final class LovinsWrathConfig {
         return attributeBonus().attributes();
     }
 
+    public static String revision() {
+        return config().revision;
+    }
+
+    public static int milestoneCount() {
+        return config().milestoneCount;
+    }
+
+    public static List<String> allowedCurios() {
+        return List.copyOf(config().allowed_curios);
+    }
+
+    public static List<String> allowedWeapons() {
+        return List.copyOf(config().allowed_weapons);
+    }
+
+    public static List<String> allowedArmor() {
+        return List.copyOf(config().allowed_armor);
+    }
+
+    public static String serverJson() {
+        return cachedConfig.syncJson;
+    }
+
+    public static void acceptServerConfig(String json) {
+        ConfigData parsed = GSON.fromJson(json, ConfigData.class);
+        if (parsed != null) {
+            parsed.prepare();
+            remoteConfig = parsed;
+        }
+    }
+
+    public static void clearServerConfig() {
+        remoteConfig = null;
+    }
+
     private static ConfigData config() {
+        ConfigData remote = remoteConfig;
+        if (remote != null && EffectiveSide.get().isClient()) {
+            return remote;
+        }
+        ConfigData current = cachedConfig;
+        if (current == null) {
+            load();
+            current = cachedConfig;
+        }
+        return current;
+    }
+
+    // Called by the server every 100 ticks, never by combat or tooltip getters.
+    public static synchronized boolean reloadIfChanged() {
         Path path = configPath();
         long modified = lastModified(path);
-        ConfigData current = cachedConfig;
-        if (current != null && modified == cachedLastModified) {
-            return current;
+        if (cachedConfig != null && modified == cachedLastModified) {
+            return false;
         }
-
-        synchronized (LovinsWrathConfig.class) {
-            modified = lastModified(path);
-            if (cachedConfig != null && modified == cachedLastModified) {
-                return cachedConfig;
+        ConfigData loaded = readConfig(path);
+        cachedLastModified = lastModified(path);
+        if (loaded == null) {
+            if (cachedConfig != null) {
+                return false;
             }
-
-            ConfigData loaded = readConfig(path);
+            loaded = new ConfigData();
+        }
+        try {
             loaded.prepare();
+            boolean changed = cachedConfig == null || !loaded.revision.equals(cachedConfig.revision);
             cachedConfig = loaded;
-            cachedLastModified = lastModified(path);
-            return loaded;
+            return changed;
+        } catch (RuntimeException e) {
+            LOGGER.warn("Invalid Lovin's Wrath config; retaining previous rules: {}", path, e);
+            if (cachedConfig == null) {
+                ConfigData empty = new ConfigData();
+                empty.prepare();
+                cachedConfig = empty;
+            }
+            return false;
         }
     }
 
@@ -192,11 +258,15 @@ public final class LovinsWrathConfig {
                 Files.writeString(path, DEFAULT_JSON, StandardCharsets.UTF_8);
             }
 
-            ConfigData parsed = GSON.fromJson(Files.readString(path, StandardCharsets.UTF_8), ConfigData.class);
-            return parsed == null ? ConfigData.defaults() : parsed;
+            String json = Files.readString(path, StandardCharsets.UTF_8);
+            if (json.length() > 262144) {
+                throw new IOException("Config exceeds the 262144 character sync limit");
+            }
+            ConfigData parsed = GSON.fromJson(json, ConfigData.class);
+            return parsed == null ? new ConfigData() : parsed;
         } catch (IOException | JsonSyntaxException e) {
-            LOGGER.warn("Failed to read Lovin's Wrath config, using defaults: {}", path, e);
-            return ConfigData.defaults();
+            LOGGER.warn("Failed to read Lovin's Wrath config; retaining previous rules: {}", path, e);
+            return null;
         }
     }
 
@@ -240,13 +310,18 @@ public final class LovinsWrathConfig {
         private List<String> allowed_curios = new ArrayList<>();
         private List<String> allowed_weapons = defaultAllowedWeapons();
         private List<String> allowed_armor = defaultAllowedArmor();
-        private List<String> growth_targets = new ArrayList<>();
-        private AttributeBonus attribute_bonus = AttributeBonus.defaults();
+        private List<JsonElement> growth_targets = new ArrayList<>();
+        private AttributeBonus attribute_bonus = new AttributeBonus();
 
         private transient ItemMatcher allowedCurios = ItemMatcher.empty();
         private transient ItemMatcher allowedWeapons = ItemMatcher.empty();
         private transient ItemMatcher allowedArmor = ItemMatcher.empty();
-        private transient GrowthMatcher growthTargets = GrowthMatcher.empty();
+        private transient List<GrowthTarget> growthTargets = List.of();
+        private transient Map<ResourceLocation, List<GrowthTarget>> growthById = Map.of();
+        private transient List<GrowthTarget> growthByTag = List.of();
+        private transient int milestoneCount;
+        private transient String revision = "";
+        private transient String syncJson = "";
 
         private static ConfigData defaults() {
             return GSON.fromJson(DEFAULT_JSON, ConfigData.class);
@@ -257,14 +332,34 @@ public final class LovinsWrathConfig {
             allowed_curios = allowed_curios == null ? new ArrayList<>() : allowed_curios;
             allowed_weapons = allowed_weapons == null ? new ArrayList<>() : allowed_weapons;
             allowed_armor = allowed_armor == null ? new ArrayList<>() : allowed_armor;
+            allowed_curios.removeIf(java.util.Objects::isNull);
+            allowed_weapons.removeIf(java.util.Objects::isNull);
+            allowed_armor.removeIf(java.util.Objects::isNull);
             growth_targets = growth_targets == null ? new ArrayList<>() : growth_targets;
-            attribute_bonus = attribute_bonus == null ? AttributeBonus.defaults() : attribute_bonus;
+            attribute_bonus = attribute_bonus == null ? new AttributeBonus() : attribute_bonus;
 
             allowedCurios = ItemMatcher.parse(allowed_curios);
             allowedWeapons = ItemMatcher.parse(allowed_weapons);
             allowedArmor = ItemMatcher.parse(allowed_armor);
-            growthTargets = GrowthMatcher.parse(growth_targets);
+            growthTargets = parseGrowthTargets(growth_targets);
+            Map<ResourceLocation, List<GrowthTarget>> byId = new LinkedHashMap<>();
+            List<GrowthTarget> byTag = new ArrayList<>();
+            for (GrowthTarget target : growthTargets) {
+                if (target.tag()) {
+                    byTag.add(target);
+                } else {
+                    byId.put(target.id(), List.of(target));
+                }
+            }
+            growthById = Map.copyOf(byId);
+            growthByTag = List.copyOf(byTag);
             attribute_bonus.prepare();
+            milestoneCount = growthTargets.stream().mapToInt(target -> target.milestones().size()).sum();
+            syncJson = GSON.toJson(this);
+            if (syncJson.length() > 262144) {
+                throw new IllegalArgumentException("Prepared config exceeds the network sync limit");
+            }
+            revision = UUID.nameUUIDFromBytes(syncJson.getBytes(StandardCharsets.UTF_8)).toString();
         }
 
         private static ArrayList<String> defaultAllowedWeapons() {
@@ -281,97 +376,33 @@ public final class LovinsWrathConfig {
     }
 
     public static final class AttributeBonus {
-        private String mode = "all";
-        private double base_percent = 1000.0D;
-        private double per_wrath_percent = 500.0D;
-        private double max_percent = -1.0D;
-        private String operation = "multiply_base";
-        private List<String> blacklist = new ArrayList<>();
         private List<AttributeEntry> custom = new ArrayList<>();
 
-        private transient Mode parsedMode = Mode.ALL;
-        private transient AttributeScale allScale = AttributeScale.defaults();
-        private transient List<ConfiguredAttribute> attributes = List.of();
-
-        private static AttributeBonus defaults() {
-            AttributeBonus defaults = new AttributeBonus();
-            defaults.blacklist.add("forge:entity_gravity");
-            defaults.blacklist.add("minecraft:generic.movement_speed");
-            defaults.custom.add(new AttributeEntry("minecraft:generic.armor", "护甲"));
-            defaults.custom.add(new AttributeEntry("minecraft:generic.armor_toughness", "盔甲韧性"));
-            defaults.custom.add(new AttributeEntry("minecraft:generic.max_health", "最大生命值"));
-            defaults.custom.add(new AttributeEntry("minecraft:generic.knockback_resistance", "击退抗性"));
-            return defaults;
-        }
+        private transient List<ConfiguredAttribute> attributes;
 
         private void prepare() {
-            parsedMode = Mode.parse(mode);
-            blacklist = blacklist == null ? new ArrayList<>() : blacklist;
             custom = custom == null ? new ArrayList<>() : custom;
-
-            allScale = new AttributeScale(
-                    Math.max(0.0D, sanitize(base_percent)),
-                    Math.max(0.0D, sanitize(per_wrath_percent)),
-                    sanitize(max_percent),
-                    operationValue(operation));
-
-            ImmutableList.Builder<ConfiguredAttribute> builder = ImmutableList.builder();
-            if (parsedMode == Mode.ALL) {
-                Set<ResourceLocation> blacklistedIds = parseBlacklist(blacklist);
-                for (Attribute attribute : ForgeRegistries.ATTRIBUTES) {
-                    ResourceLocation id = ForgeRegistries.ATTRIBUTES.getKey(attribute);
-                    if (id == null || blacklistedIds.contains(id)) {
-                        continue;
-                    }
-                    builder.add(ConfiguredAttribute.of(
-                            id,
-                            attribute,
-                            Component.translatable(ALL_ATTRIBUTES_LABEL_KEY),
-                            allScale,
-                            UUID.nameUUIDFromBytes(("goose_curios:lovins_wrath:all:" + id + ":" + allScale.operation().name().toLowerCase(Locale.ROOT))
-                                    .getBytes(StandardCharsets.UTF_8))));
-                }
-            } else {
-                for (AttributeEntry entry : custom) {
-                    ConfiguredAttribute configured = entry == null ? null : entry.resolve();
-                    if (configured != null) {
-                        builder.add(configured);
-                    }
-                }
-            }
-            attributes = builder.build();
+            attributes = null;
         }
 
-        private static Set<ResourceLocation> parseBlacklist(List<String> entries) {
-            ImmutableSet.Builder<ResourceLocation> builder = ImmutableSet.builder();
-            for (String entry : entries) {
-                ResourceLocation id = parseId(entry);
-                if (id != null) {
-                    builder.add(id);
+        private List<ConfiguredAttribute> resolveAttributes() {
+            ImmutableList.Builder<ConfiguredAttribute> builder = ImmutableList.builder();
+            Set<UUID> seen = new HashSet<>();
+            for (AttributeEntry entry : custom) {
+                ConfiguredAttribute configured = entry == null ? null : entry.resolve();
+                if (configured != null && seen.add(configured.uuid())) {
+                    builder.add(configured);
                 }
             }
             return builder.build();
         }
 
-        public Mode mode() {
-            return parsedMode;
-        }
-
-        public AttributeScale allScale() {
-            return allScale;
-        }
-
-        public List<ConfiguredAttribute> attributes() {
+        public synchronized List<ConfiguredAttribute> attributes() {
+            // Config loads during mod construction, before mod attributes are registered.
+            if (attributes == null) {
+                attributes = resolveAttributes();
+            }
             return attributes;
-        }
-    }
-
-    public enum Mode {
-        ALL,
-        CUSTOM;
-
-        private static Mode parse(String value) {
-            return "custom".equals(trimToEmpty(value).toLowerCase(Locale.ROOT)) ? CUSTOM : ALL;
         }
     }
 
@@ -379,20 +410,16 @@ public final class LovinsWrathConfig {
                                  double perWrathPercent,
                                  double maxPercent,
                                  AttributeModifier.Operation operation) {
-        private static AttributeScale defaults() {
-            return new AttributeScale(1000.0D, 500.0D, -1.0D, AttributeModifier.Operation.MULTIPLY_BASE);
-        }
-
         public boolean hasLimit() {
             return maxPercent >= 0.0D;
         }
 
         public double limit() {
-            return Math.max(basePercent, maxPercent);
+            return Math.max(0.0D, maxPercent);
         }
 
         public double value(int wrath) {
-            double value = basePercent + Math.max(0, wrath) * perWrathPercent;
+            double value = Math.min(Double.MAX_VALUE, basePercent + Math.max(0, wrath) * perWrathPercent);
             return hasLimit() ? Math.min(value, limit()) : value;
         }
 
@@ -414,11 +441,6 @@ public final class LovinsWrathConfig {
         private String operation = "multiply_base";
 
         private AttributeEntry() {
-        }
-
-        private AttributeEntry(String id, String label) {
-            this.id = id;
-            this.label = label;
         }
 
         private ConfiguredAttribute resolve() {
@@ -514,67 +536,60 @@ public final class LovinsWrathConfig {
         }
     }
 
-    private record GrowthMatcher(Map<ResourceLocation, Integer> ids, Map<TagKey<EntityType<?>>, Integer> tags) {
-        private static GrowthMatcher empty() {
-            return new GrowthMatcher(Map.of(), Map.of());
-        }
-
-        private static GrowthMatcher parse(List<String> entries) {
-            java.util.HashMap<ResourceLocation, Integer> ids = new java.util.HashMap<>();
-            java.util.HashMap<TagKey<EntityType<?>>, Integer> tags = new java.util.HashMap<>();
-            for (String entry : entries) {
-                GrowthTarget target = GrowthTarget.parse(entry);
-                if (target == null) {
-                    continue;
-                }
-                if (target.tag()) {
-                    tags.put(TagKey.create(Registries.ENTITY_TYPE, target.id()), target.points());
+    static List<GrowthTarget> parseGrowthTargets(List<JsonElement> entries) {
+        Map<String, GrowthTarget> targets = new LinkedHashMap<>();
+        for (JsonElement entry : entries) {
+            try {
+                String target;
+                int kills;
+                int wrath;
+                if (entry.isJsonPrimitive() && entry.getAsJsonPrimitive().isString()) {
+                    String[] legacy = entry.getAsString().split("=", -1);
+                    if (legacy.length > 2) {
+                        throw new IllegalArgumentException("Invalid legacy target");
+                    }
+                    target = legacy[0].trim();
+                    kills = 1;
+                    wrath = legacy.length == 2 ? Integer.parseInt(legacy[1].trim()) : DEFAULT_TARGET_POINTS;
                 } else {
-                    ids.put(target.id(), target.points());
+                    JsonObject object = entry.getAsJsonObject();
+                    target = object.get("id").getAsString().trim();
+                    kills = Integer.parseInt(object.get("kills").getAsString());
+                    wrath = Integer.parseInt(object.get("wrath").getAsString());
                 }
-            }
-            return new GrowthMatcher(Map.copyOf(ids), Map.copyOf(tags));
-        }
-
-        private boolean matches(EntityType<?> entityType) {
-            return points(entityType) > 0;
-        }
-
-        private int points(EntityType<?> entityType) {
-            ResourceLocation id = EntityType.getKey(entityType);
-            Integer exact = ids.get(id);
-            if (exact != null) {
-                return exact;
-            }
-            for (Map.Entry<TagKey<EntityType<?>>, Integer> entry : tags.entrySet()) {
-                if (entityType.is(entry.getKey())) {
-                    return entry.getValue();
+                ResourceLocation id = parseId(target);
+                if (id == null) {
+                    throw new IllegalArgumentException("Invalid entity ID");
                 }
+                Milestone milestone = new Milestone(kills, wrath);
+                GrowthTarget parsed = new GrowthTarget(id, isTagEntry(target), new ArrayList<>());
+                GrowthTarget existing = targets.computeIfAbsent(parsed.key(), key -> parsed);
+                if (existing.milestones().stream().anyMatch(value -> value.kills() == kills)) {
+                    throw new IllegalArgumentException("Duplicate threshold for " + target);
+                }
+                existing.milestones().add(milestone);
+            } catch (RuntimeException e) {
+                LOGGER.warn("Ignoring invalid Lovin's Wrath milestone {}: {}", entry, e.getMessage());
             }
-            return 0;
         }
+        return targets.values().stream()
+                .map(target -> new GrowthTarget(target.id(), target.tag(),
+                        target.milestones().stream().sorted(java.util.Comparator.comparingInt(Milestone::kills)).toList()))
+                .toList();
     }
 
-    private record GrowthTarget(ResourceLocation id, boolean tag, int points) {
-        private static GrowthTarget parse(String entry) {
-            String value = trimToEmpty(entry);
-            if (value.isEmpty()) {
-                return null;
-            }
+    public record GrowthTarget(ResourceLocation id, boolean tag, List<Milestone> milestones) {
+        public String key() {
+            return (tag ? "#" : "") + id;
+        }
 
-            int split = value.indexOf('=');
-            String idPart = split >= 0 ? value.substring(0, split).trim() : value;
-            int points = DEFAULT_TARGET_POINTS;
-            if (split >= 0 && split < value.length() - 1) {
-                try {
-                    points = Math.max(0, Integer.parseInt(value.substring(split + 1).trim()));
-                } catch (NumberFormatException ignored) {
-                    return null;
-                }
-            }
+        public boolean matches(EntityType<?> type) {
+            return tag ? type.is(TagKey.create(Registries.ENTITY_TYPE, id)) : id.equals(EntityType.getKey(type));
+        }
 
-            ResourceLocation id = parseId(idPart);
-            return id == null ? null : new GrowthTarget(id, isTagEntry(idPart), points);
+        public Component label() {
+            EntityType<?> type = BuiltInRegistries.ENTITY_TYPE.getOptional(id).orElse(null);
+            return tag || type == null ? Component.literal(key()) : type.getDescription();
         }
     }
 }

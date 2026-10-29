@@ -35,4 +35,3 @@ public class GoetyEventBridge {
         MinecraftForge.EVENT_BUS.addListener(EventPriority.NORMAL, false, CastingMagicEvent.class, handler::handleCastingMagic);
     }
 }
-

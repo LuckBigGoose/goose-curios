@@ -136,7 +136,7 @@ public class LovinsWrathRules {
         }
 
         stacks.setStackInSlot(slot, ItemStack.EMPTY);
-        stacks.setPreviousStackInSlot(slot, ItemStack.EMPTY);
+        // Preserve the previous stack so Curios removes its modifiers and calls onUnequip.
         drop(wearer, stack);
     }
 }

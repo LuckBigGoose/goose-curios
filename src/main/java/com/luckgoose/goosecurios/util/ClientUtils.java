@@ -35,6 +35,10 @@ public final class ClientUtils {
         return invokeDouble("getNineCalamitiesBaseBonusPercent", 0.0D);
     }
 
+    public static double getCyberPsychosisLuck() {
+        return invokeDouble("getCyberPsychosisLuck", 0.0D);
+    }
+
     private static boolean invokeBoolean(String methodName, boolean fallback) {
         Object result = invokeClientHook(methodName);
         return result instanceof Boolean value ? value : fallback;

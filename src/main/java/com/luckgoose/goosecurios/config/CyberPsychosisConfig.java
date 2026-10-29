@@ -11,6 +11,8 @@ public class CyberPsychosisConfig extends BaseGooseConfig {
     public static final ForgeConfigSpec.DoubleValue INITIAL_CHANCE;
     public static final ForgeConfigSpec.DoubleValue CHANCE_INCREMENT;
     public static final ForgeConfigSpec.DoubleValue MAX_CHANCE;
+    public static final ForgeConfigSpec.DoubleValue LUCK_PER_PENALTY_STEP;
+    public static final ForgeConfigSpec.DoubleValue INITIAL_CHANCE_REDUCTION_PER_STEP;
     public static final ForgeConfigSpec.IntValue RESET_AFTER_TICKS;
 
     static {
@@ -30,6 +32,17 @@ public class CyberPsychosisConfig extends BaseGooseConfig {
             "最大爆头概率，范围：0.0-1.0，推荐：0.6-1.0",
             "0.80 表示最高 80% 爆头率");
         MAX_CHANCE = builder.defineInRange("maxChance", 0.80D, 0.0D, 1.0D);
+
+        addComment(builder,
+            "每达到多少点幸运值计算一档调整，范围：0.01-1000.00，推荐：1.00",
+            "正幸运降低初始累计值，负幸运提高初始累计值");
+        LUCK_PER_PENALTY_STEP = builder.defineInRange("luckPerPenaltyStep", 1.00D, 0.01D, 1000.00D);
+
+        addComment(builder,
+            "每档调整的初始爆头累计值，范围：0.00-1.00，推荐：0.10",
+            "内部累计值允许低于 0，实际爆头概率仍限制在 0 到 maxChance");
+        INITIAL_CHANCE_REDUCTION_PER_STEP = builder.defineInRange(
+            "initialChanceReductionPerStep", 0.10D, 0.00D, 1.00D);
         
         addComment(builder,
             "累计概率重置时间（tick），范围：0-6000，推荐：100-400（5-20秒）",
@@ -39,4 +52,3 @@ public class CyberPsychosisConfig extends BaseGooseConfig {
         SPEC = build(builder);
     }
 }
-

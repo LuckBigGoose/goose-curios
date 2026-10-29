@@ -5,8 +5,8 @@ import com.luckgoose.goosecurios.init.ModEffects;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.effect.MobEffectInstance;
 
-import java.util.Set;
 import java.util.UUID;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 
@@ -31,6 +31,16 @@ public class BondWillState {
 
     /** 装备计数：玩家UUID → 装备数量 */
     private static final ConcurrentMap<UUID, Integer> EQUIPPED_COUNTS = new ConcurrentHashMap<>();
+
+    private static final Set<UUID> EQUIPMENT_REFRESHES = ConcurrentHashMap.newKeySet();
+
+    public static void requestEquipmentRefresh(UUID uuid) {
+        EQUIPMENT_REFRESHES.add(uuid);
+    }
+
+    public static boolean consumeEquipmentRefresh(UUID uuid) {
+        return EQUIPMENT_REFRESHES.remove(uuid);
+    }
     
     /** 伤害加成：玩家UUID → 加成百分比(0.0-1.0) */
     private static final ConcurrentMap<UUID, Double> BONUSES = new ConcurrentHashMap<>();
@@ -40,32 +50,40 @@ public class BondWillState {
     
     /** 最后造成有效枪械伤害时间：玩家UUID → 游戏刻 */
     private static final ConcurrentMap<UUID, Integer> LAST_DAMAGE_DEALT_TICKS = new ConcurrentHashMap<>();
+
+    /** 战斗版本：区分乱序命中的不同射击。 */
+    private static final ConcurrentMap<UUID, Long> COMBAT_VERSIONS = new ConcurrentHashMap<>();
     
-    /** 加成窗口内最后一次有效TACZ伤害时间：玩家UUID → 游戏刻 */
-    private static final ConcurrentMap<UUID, Integer> BONUS_CONSUMED_TICK = new ConcurrentHashMap<>();
+    /** 已消耗加成的射击：玩家UUID → 扳机ID → 加成快照 */
+    private static final ConcurrentMap<UUID, ConcurrentMap<Long, ShotContext>> SHOT_CONTEXTS = new ConcurrentHashMap<>();
 
-    /** 加成清空延迟：最后一段TACZ伤害后延迟2 tick清空 */
-    private static final int BONUS_CLEAR_DELAY_TICKS = 2;
+    /** 射击上下文保留30秒，覆盖远距离弹道和延迟爆炸。 */
+    private static final int SHOT_CONTEXT_TTL_TICKS = 600;
 
-    /**
-     * 攻击追踪信息
-     * 用于判断玩家是否击杀了攻击目标（一击必杀不进战斗）
-     */
-    private static class AttackTracking {
-        /** 正在攻击的目标UUID集合 */
-        final Set<UUID> targets = ConcurrentHashMap.newKeySet();
-        /** 已击杀的目标UUID集合 */
-        final Set<UUID> killedTargets = ConcurrentHashMap.newKeySet();
-        /** 攻击开始时间 */
-        int startTick;
-        
-        AttackTracking(int tick) {
-            this.startTick = tick;
+    /** 一次扳机内全部弹丸共享的加成快照。 */
+    static final class ShotContext {
+        private final double bonus;
+        private final long combatVersion;
+        private volatile int lastHitTick;
+
+        private ShotContext(double bonus, long combatVersion, int lastHitTick) {
+            this.bonus = bonus;
+            this.combatVersion = combatVersion;
+            this.lastHitTick = lastHitTick;
+        }
+
+        double bonus() {
+            return bonus;
+        }
+
+        long combatVersion() {
+            return combatVersion;
+        }
+
+        private void touch(int currentTick) {
+            lastHitTick = currentTick;
         }
     }
-
-    /** 攻击追踪：玩家UUID → 攻击追踪信息 */
-    private static final ConcurrentMap<UUID, AttackTracking> ATTACK_TRACKING = new ConcurrentHashMap<>();
 
     /** 检查玩家是否装备邦德的意志 */
     public static boolean isEquipped(UUID uuid) {
@@ -84,22 +102,6 @@ public class BondWillState {
         } else {
             EQUIPPED_COUNTS.remove(uuid);
         }
-    }
-
-    /** 增加装备计数，使用原子操作保证线程安全 */
-    public static void addEquipped(UUID uuid) {
-        EQUIPPED_COUNTS.merge(uuid, 1, Integer::sum);
-    }
-
-    /**
-     * 减少装备计数，使用原子操作保证线程安全
-     * 
-     * <p>当计数减至0时自动移除记录以节省内存
-     * 
-     * @param uuid 玩家UUID
-     */
-    public static void removeEquipped(UUID uuid) {
-        EQUIPPED_COUNTS.compute(uuid, (id, count) -> count == null || count <= 1 ? null : count - 1);
     }
 
     /**
@@ -158,8 +160,9 @@ public class BondWillState {
      * @param uuid 玩家UUID
      * @param currentTick 当前游戏刻
      */
-    public static void markDamageDealt(UUID uuid, int currentTick) {
+    public static long markDamageDealt(UUID uuid, int currentTick) {
         LAST_DAMAGE_DEALT_TICKS.put(uuid, currentTick);
+        return COMBAT_VERSIONS.merge(uuid, 1L, Long::sum);
     }
 
     /**
@@ -280,116 +283,36 @@ public class BondWillState {
         LAST_BONUS_TICKS.remove(uuid);
     }
 
-    /**
-     * 标记加成已被TACZ伤害使用
-     * 
-     * 每一段有效TACZ伤害都会刷新时间，使后续多段伤害共享同一份加成。
-     * 
-     * @param uuid 玩家UUID
-     * @param tick 消耗时的游戏刻
-     */
-    public static void markBonusConsumed(UUID uuid, int tick) {
-        BONUS_CONSUMED_TICK.put(uuid, tick);
-    }
-
-    /**
-     * 获取加成消耗时间
-     * 
-     * @param uuid 玩家UUID
-     * @return 消耗时的游戏刻，未消耗返回null
-     */
-    public static Integer getBonusConsumedTick(UUID uuid) {
-        return BONUS_CONSUMED_TICK.get(uuid);
-    }
-
-    /** 检查玩家是否仍处于TACZ多段伤害的加成窗口内。 */
-    public static boolean isBonusWindowActive(UUID uuid, int currentTick) {
-        Integer lastDamageTick = BONUS_CONSUMED_TICK.get(uuid);
-        return lastDamageTick != null && currentTick - lastDamageTick < BONUS_CLEAR_DELAY_TICKS;
-    }
-
-    /**
-     * 清除加成消耗标记
-     * 
-     * @param uuid 玩家UUID
-     */
-    public static void clearBonusConsumed(UUID uuid) {
-        BONUS_CONSUMED_TICK.remove(uuid);
-    }
-
-    /**
-     * 清理战斗历史记录
-     * 
-     * 在完美击杀后调用，清除所有战斗标记，奖励玩家立即脱战
-     * 这是对"刺客"玩法的奖励机制：一击必杀，无痕无踪
-     * 
-     * @param uuid 玩家UUID
-     */
-    public static void clearCombatHistory(UUID uuid) {
-        LAST_DAMAGE_DEALT_TICKS.remove(uuid);
-    }
-
-    /**
-     * 标记玩家正在攻击目标
-     * 
-     * 用于击杀判定：如果目标在2 tick内死亡，视为一击必杀
-     * 
-     * @param playerUuid 玩家UUID
-     * @param targetUuid 目标实体UUID
-     * @param tick 当前游戏刻
-     */
-    public static void markAttacking(UUID playerUuid, UUID targetUuid, int tick) {
-        AttackTracking tracking = ATTACK_TRACKING.computeIfAbsent(playerUuid, k -> new AttackTracking(tick));
-        tracking.targets.add(targetUuid);
-    }
-
-    /**
-     * 检查玩家是否正在攻击指定目标
-     * 
-     * @param playerUuid 玩家UUID
-     * @param targetUuid 目标实体UUID
-     * @return 是否正在攻击该目标
-     */
-    public static boolean isAttackingTarget(UUID playerUuid, UUID targetUuid) {
-        AttackTracking tracking = ATTACK_TRACKING.get(playerUuid);
-        return tracking != null && tracking.targets.contains(targetUuid);
-    }
-
-    /**
-     * 标记玩家击杀了目标
-     * 
-     * 在实体死亡事件中调用
-     * 
-     * @param playerUuid 玩家UUID
-     * @param targetUuid 目标实体UUID
-     */
-    public static void markKilledTarget(UUID playerUuid, UUID targetUuid) {
-        AttackTracking tracking = ATTACK_TRACKING.get(playerUuid);
-        if (tracking != null) {
-            tracking.killedTargets.add(targetUuid);
+    /** 获取并续期指定扳机的加成快照。 */
+    public static ShotContext getShotContext(UUID uuid, long shotId, int currentTick) {
+        ConcurrentMap<Long, ShotContext> contexts = SHOT_CONTEXTS.get(uuid);
+        if (contexts == null) {
+            return null;
         }
+        ShotContext context = contexts.get(shotId);
+        if (context != null) {
+            context.touch(currentTick);
+        }
+        return context;
     }
 
-    /**
-     * 检查玩家是否在本次攻击中击杀了目标
-     * 
-     * @param playerUuid 玩家UUID
-     * @return 是否击杀了目标（一击必杀）
-     */
-    public static boolean hasKilledRecently(UUID playerUuid) {
-        AttackTracking tracking = ATTACK_TRACKING.get(playerUuid);
-        return tracking != null && !tracking.killedTargets.isEmpty();
+    /** 记录首次有效命中消耗的加成。 */
+    public static void putShotContext(UUID uuid, long shotId, double bonus,
+                                      long combatVersion, int currentTick) {
+        SHOT_CONTEXTS.computeIfAbsent(uuid, ignored -> new ConcurrentHashMap<>())
+                .put(shotId, new ShotContext(bonus, combatVersion, currentTick));
     }
 
-    /**
-     * 清除攻击追踪信息
-     * 
-     * 在延迟清空完成后调用
-     * 
-     * @param playerUuid 玩家UUID
-     */
-    public static void clearAttackTracking(UUID playerUuid) {
-        ATTACK_TRACKING.remove(playerUuid);
+    /** 清除玩家尚未结算完的射击。 */
+    public static void clearShotContexts(UUID uuid) {
+        SHOT_CONTEXTS.remove(uuid);
+    }
+
+    /** 仅清除该射击建立的战斗状态。 */
+    public static void clearCombatHistory(UUID uuid, long combatVersion) {
+        if (COMBAT_VERSIONS.getOrDefault(uuid, 0L) == combatVersion) {
+            LAST_DAMAGE_DEALT_TICKS.remove(uuid);
+        }
     }
 
     /**
@@ -407,20 +330,14 @@ public class BondWillState {
         clearActiveState(player);
         EQUIPPED_COUNTS.remove(uuid);
         LAST_DAMAGE_DEALT_TICKS.remove(uuid);
-        BONUS_CONSUMED_TICK.remove(uuid);
-        ATTACK_TRACKING.remove(uuid);
+        EQUIPMENT_REFRESHES.remove(uuid);
+        COMBAT_VERSIONS.remove(uuid);
+        SHOT_CONTEXTS.remove(uuid);
     }
     
     /**
-     * 定期清理过期数据，防止内存泄漏
-     * 
-     * 清理策略：
-     * 1. 清理超过阈值时间未更新的时间戳记录
-     * 2. 清理已卸下装备但仍有加成数据的玩家
-     * 
-     * 调用频率：由 BondWillTaczEvents 每60秒调用一次
-     * 阈值默认为5分钟（6000 tick）
-     * 
+     * 定期清理过期状态，避免离线数据长期占用内存。
+     *
      * @param currentTick 当前游戏刻
      * @param staleThreshold 过期阈值（tick）
      */
@@ -432,19 +349,21 @@ public class BondWillState {
         LAST_BONUS_TICKS.entrySet().removeIf(
             entry -> currentTick - entry.getValue() > staleThreshold
         );
-        
-        // 清理过期的加成消耗标记
-        BONUS_CONSUMED_TICK.entrySet().removeIf(
-            entry -> currentTick - entry.getValue() > staleThreshold
-        );
-        
-        // 清理过期的攻击追踪
-        ATTACK_TRACKING.entrySet().removeIf(
-            entry -> currentTick - entry.getValue().startTick > staleThreshold
-        );
+        COMBAT_VERSIONS.keySet().removeIf(uuid ->
+                !LAST_DAMAGE_DEALT_TICKS.containsKey(uuid) && !SHOT_CONTEXTS.containsKey(uuid));
         
         // 清理没有装备但仍有数据的UUID（玩家已卸下装备）
         BONUSES.keySet().removeIf(uuid -> !EQUIPPED_COUNTS.containsKey(uuid));
+    }
+
+    /** 清理已经不可能继续命中的射击上下文。 */
+    public static void cleanupShotContexts(int currentTick) {
+        SHOT_CONTEXTS.entrySet().removeIf(playerEntry -> {
+            ConcurrentMap<Long, ShotContext> contexts = playerEntry.getValue();
+            contexts.entrySet().removeIf(entry ->
+                    (long) currentTick - entry.getValue().lastHitTick > SHOT_CONTEXT_TTL_TICKS);
+            return contexts.isEmpty();
+        });
     }
 }
 

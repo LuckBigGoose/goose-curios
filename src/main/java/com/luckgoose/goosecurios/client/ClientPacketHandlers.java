@@ -36,6 +36,10 @@ public final class ClientPacketHandlers {
         ShortStatusMessageClient.show(message, durationTicks);
     }
 
+    public static void handleLovinsWrathConfig(String json) {
+        com.luckgoose.goosecurios.config.LovinsWrathConfig.acceptServerConfig(json);
+    }
+
     /**
      * 处理九魔·九厄施法加成同步
      */
@@ -65,4 +69,5 @@ public final class ClientPacketHandlers {
     public static void handleBondWillFreeze(int entityId, UUID entityUuid, boolean frozen, double x, double y, double z, float xRot, float yRot) {
         ClientBondWillFreezeState.sync(entityId, entityUuid, frozen, x, y, z, xRot, yRot);
     }
+
 }

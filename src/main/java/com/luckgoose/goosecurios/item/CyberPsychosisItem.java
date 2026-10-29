@@ -1,5 +1,6 @@
 package com.luckgoose.goosecurios.item;
 
+import com.luckgoose.goosecurios.compat.tacz.CyberPsychosisState;
 import com.luckgoose.goosecurios.config.CyberPsychosisConfig;
 import com.luckgoose.goosecurios.util.ClientUtils;
 import com.luckgoose.goosecurios.util.ComponentUtils;
@@ -107,9 +108,21 @@ public class CyberPsychosisItem extends Item implements ICurioItem {
                 percentValue(CyberPsychosisConfig.INITIAL_CHANCE.get())));
         tooltip.add(Component.translatable("tooltip.goose_curios.cyber_psychosis.effect.3", 
                 ComponentUtils.seconds(CyberPsychosisConfig.RESET_AFTER_TICKS.get())));
+        tooltip.add(Component.translatable("tooltip.goose_curios.cyber_psychosis.effect.4",
+                decimalValue(CyberPsychosisConfig.LUCK_PER_PENALTY_STEP.get()),
+                precisePercentValue(CyberPsychosisConfig.INITIAL_CHANCE_REDUCTION_PER_STEP.get()),
+                precisePercentValue(CyberPsychosisState.getLuckReduction(ClientUtils.getCyberPsychosisLuck()))));
     }
 
     private static Component percentValue(double value) {
         return ComponentUtils.gold(String.format(Locale.ROOT, "%.0f", value * 100.0D));
+    }
+
+    private static Component decimalValue(double value) {
+        return ComponentUtils.gold(String.format(Locale.ROOT, "%.2f", value));
+    }
+
+    private static Component precisePercentValue(double value) {
+        return ComponentUtils.gold(String.format(Locale.ROOT, "%.2f", value * 100.0D));
     }
 }

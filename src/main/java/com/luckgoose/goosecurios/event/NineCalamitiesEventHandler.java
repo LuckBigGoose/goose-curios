@@ -559,7 +559,7 @@ public class NineCalamitiesEventHandler {
         CompoundTag tag = player.getPersistentData();
         tag.remove(CAST_BONUS_UNTIL);
         tag.remove(CAST_BONUS_TYPES);
-        tag.remove(CAST_BONUS_VERSION);
+        // Keep the connection's ordering watermark after the effect expires.
     }
 
     private static long nextCastBonusVersion(Player player) {

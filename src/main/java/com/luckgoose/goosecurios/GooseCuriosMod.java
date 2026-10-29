@@ -32,7 +32,7 @@ import org.slf4j.LoggerFactory;
  * - 赛博精神病（Cyber Psychosis）：TACZ附属，移除原版的爆头，累计叠加触发爆头
  * 
  * @author luckgoose
- * @version 1.0.6
+ * @version 1.0.10
  */
 @Mod(GooseCuriosMod.MOD_ID)
 public class GooseCuriosMod {
@@ -51,7 +51,7 @@ public class GooseCuriosMod {
      * 执行顺序：注册器 → 网络 → 配置 → 事件
      */
     public GooseCuriosMod() {
-        LOGGER.info("Initializing Goose Curios Mod v1.0.6");
+        LOGGER.info("Initializing Goose Curios Mod v1.0.10");
         
         try {
             IEventBus modBus = FMLJavaModLoadingContext.get().getModEventBus();

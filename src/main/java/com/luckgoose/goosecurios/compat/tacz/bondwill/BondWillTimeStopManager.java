@@ -11,15 +11,12 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.entity.LivingEntity;
-import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import net.minecraftforge.entity.PartEntity;
 import net.minecraftforge.network.PacketDistributor;
 import net.minecraftforge.registries.ForgeRegistries;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 import java.util.HashMap;
 import java.util.HashSet;
@@ -45,7 +42,7 @@ import java.util.UUID;
  * <ul>
  *   <li>通过Mixin取消被冻结实体的tick逻辑</li>
  *   <li>每tick锁定实体位置防止物理引擎推动</li>
- *   <li>使用实体过滤器减少50-70%的无效检查</li>
+ *   <li>实体过滤器排除玩家和死亡实体</li>
  * </ul>
  *
  * <p>线程安全：服务端主线程运行，无并发问题
@@ -57,12 +54,10 @@ import java.util.UUID;
  */
 public final class BondWillTimeStopManager {
 
-    private static final Logger LOGGER = LoggerFactory.getLogger(BondWillTimeStopManager.class);
-
     /** 活跃的时停实例:玩家UUID → 时停范围实例 */
     private static final Map<UUID, BondWillTimeStopInstance> INSTANCES = new HashMap<>();
 
-    /** 被冻结的实体：实体UUID → 冻结状态快照（快照内含 owner UUID 以区分归属） */
+    /** 被冻结的实体：实体UUID → 冻结状态快照 */
     private static final Map<UUID, BondWillFrozenEntityState> FROZEN = new HashMap<>();
 
     private BondWillTimeStopManager() {
@@ -95,35 +90,48 @@ public final class BondWillTimeStopManager {
     /**
      * 移除指定玩家的时停实例
      *
-     * <p>S1 修复：只解冻属于该玩家的冻结实体，避免误解冻其他玩家时停的实体。
-     * 此前实现遍历并解冻全部 FROZEN，在多玩家同时停时会让先结束的一方
-     * 把另一方冻结的实体也解冻，造成 1~4 tick 的解冻间隙与视觉抖动。
+     * <p>其他时停仍覆盖的实体保留原快照，不解冻后再重新冻结。
      *
      * @param player 玩家
      */
     public static void removeInstance(ServerPlayer player) {
-        UUID playerUUID = player.getUUID();
-        INSTANCES.remove(playerUUID);
-
-        // S1 修复：仅解冻归属该玩家的实体，跳过其他玩家冻结的实体
+        if (INSTANCES.remove(player.getUUID()) == null) {
+            return;
+        }
         Iterator<Map.Entry<UUID, BondWillFrozenEntityState>> iterator = FROZEN.entrySet().iterator();
-        int unfrozenCount = 0;
         while (iterator.hasNext()) {
             Map.Entry<UUID, BondWillFrozenEntityState> entry = iterator.next();
-            if (!playerUUID.equals(entry.getValue().owner())) {
+            Entity entity = findEntity(player.server, entry.getValue());
+            if (entity != null && isAffected(entity)) {
                 continue;
             }
-            Entity entity = findEntity(player.server, entry.getValue());
             if (entity != null && entity.isAlive()) {
                 unfreezeEntity(entity, entry.getValue());
-                unfrozenCount++;
             }
             iterator.remove();
         }
+    }
 
-        if (unfrozenCount > 0) {
-            LOGGER.debug("Removed time stop for player {}, unfroze {} entities",
-                player.getName().getString(), unfrozenCount);
+    private static boolean isAffected(Entity entity) {
+        for (BondWillTimeStopInstance instance : INSTANCES.values()) {
+            if (instance.contains(entity) && canFreeze(entity, instance)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public static void onEntityLeave(Entity entity) {
+        BondWillFrozenEntityState state = FROZEN.remove(entity.getUUID());
+        if (state != null) {
+            entity.setDeltaMovement(state.motion());
+            syncFreeze(entity, false);
+        }
+    }
+
+    public static void syncToTracker(ServerPlayer player, Entity entity) {
+        if (shouldCancelEntityTick(entity)) {
+            ModNetwork.CHANNEL.send(PacketDistributor.PLAYER.with(() -> player), freezePacket(entity, true));
         }
     }
 
@@ -158,7 +166,7 @@ public final class BondWillTimeStopManager {
      * @return true表示应该取消该实体的tick
      */
     public static boolean shouldCancelEntityTick(Entity entity) {
-        return entity != null && FROZEN.containsKey(entity.getUUID());
+        return entity != null && entity.isAlive() && FROZEN.containsKey(entity.getUUID());
     }
 
     /**
@@ -183,7 +191,6 @@ public final class BondWillTimeStopManager {
      * <p>性能优化：
      * <ul>
      *   <li>使用实体过滤器提前排除玩家、非生物、死亡实体</li>
-     *   <li>减少50-70%的无效检查</li>
      * </ul>
      */
     private static void updateFrozenEntities(MinecraftServer server) {
@@ -204,12 +211,12 @@ public final class BondWillTimeStopManager {
             double radius = instance.radius();
             AABB area = new AABB(center.x - radius, center.y - radius, center.z - radius, center.x + radius, center.y + radius, center.z + radius);
 
-            // 使用过滤器版本的getEntities，减少50-70%的无效检查
+            // Query only living, non-player entities in this instance's bounds.
             for (Entity entity : level.getEntities((Entity)null, area, entityFilter)) {
                 Entity target = normalizeFreezeTarget(entity);
                 if (!instance.contains(target) || !canFreeze(target, instance)) continue;
                 shouldRemainFrozen.add(target.getUUID());
-                freezeEntity(target, instance.owner());
+                freezeEntity(target);
             }
         }
         unfreezeEntitiesNoLongerAffected(server, shouldRemainFrozen);
@@ -244,15 +251,12 @@ public final class BondWillTimeStopManager {
         return id != null && "touhou_little_maid".equals(id.getNamespace()) && "maid".equals(id.getPath());
     }
 
-    private static void freezeEntity(Entity entity, UUID owner) {
+    static void freezeEntity(Entity entity) {
         if (FROZEN.containsKey(entity.getUUID())) return;
-        BondWillFrozenEntityState state = new BondWillFrozenEntityState(entity, owner);
+        BondWillFrozenEntityState state = new BondWillFrozenEntityState(entity);
         FROZEN.put(entity.getUUID(), state);
         entity.setDeltaMovement(Vec3.ZERO);
-        entity.setNoGravity(true);
-        if (entity instanceof Mob mob) {
-            mob.setNoAi(true);
-        }
+        // Tick cancellation pauses AI and gravity without persisting temporary flags.
         entity.hurtMarked = true;
         syncFreeze(entity, true);
     }
@@ -272,7 +276,6 @@ public final class BondWillTimeStopManager {
 
     private static void lockFrozenEntity(Entity entity, BondWillFrozenEntityState state) {
         state.pose().lock(entity);
-        entity.setNoGravity(true);
         // 【有意设计】时停是"输出窗口"而非单纯控制：清零无敌帧让玩家在时停期间
         // 对冻结实体造成满额高频伤害，配合 TACZ 高射速枪械实现爆发输出。
         // hurtTime=0 同时清除受击红闪动画，保持冻结视觉的纯净。
@@ -280,9 +283,6 @@ public final class BondWillTimeStopManager {
         entity.invulnerableTime = 0;
         if (entity instanceof LivingEntity living) {
             living.hurtTime = 0;
-        }
-        if (entity instanceof Mob mob) {
-            mob.setNoAi(true);
         }
         PartEntity<?>[] parts = entity.getParts();
         if (parts == null || parts.length == 0) return;
@@ -328,16 +328,17 @@ public final class BondWillTimeStopManager {
 
     private static void unfreezeEntity(Entity entity, BondWillFrozenEntityState state) {
         entity.setDeltaMovement(state.motion());
-        entity.setNoGravity(state.hadNoGravity());
-        if (entity instanceof Mob mob) {
-            mob.setNoAi(state.wasNoAi());
-        }
         entity.hurtMarked = true;
         syncFreeze(entity, false);
     }
 
     private static void syncFreeze(Entity entity, boolean frozen) {
         if (!(entity.level() instanceof ServerLevel)) return;
-        ModNetwork.CHANNEL.send(PacketDistributor.TRACKING_ENTITY.with(() -> entity), new BondWillFreezeSyncPacket(entity.getId(), entity.getUUID(), frozen, entity.getX(), entity.getY(), entity.getZ(), entity.getXRot(), entity.getYRot()));
+        ModNetwork.CHANNEL.send(PacketDistributor.TRACKING_ENTITY.with(() -> entity), freezePacket(entity, frozen));
+    }
+
+    private static BondWillFreezeSyncPacket freezePacket(Entity entity, boolean frozen) {
+        return new BondWillFreezeSyncPacket(entity.getId(), entity.getUUID(), frozen,
+                entity.getX(), entity.getY(), entity.getZ(), entity.getXRot(), entity.getYRot());
     }
 }

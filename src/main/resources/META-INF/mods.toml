@@ -46,3 +46,17 @@ versionRange="[1.1.4,)"
 ordering="AFTER"
 side="BOTH"
 
+[[dependencies.goose_curios]]
+modId="irons_spellbooks"
+mandatory=false
+versionRange="[1.20.1-3.0.0,)"
+ordering="AFTER"
+side="BOTH"
+
+[[dependencies.goose_curios]]
+modId="slashblade"
+mandatory=false
+versionRange="[0.6.0,)"
+ordering="AFTER"
+side="BOTH"
+

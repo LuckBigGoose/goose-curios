@@ -57,6 +57,7 @@ minecraft {
 sourceSets.main.resources { srcDir 'src/generated/resources' }
 
 processResources {
+    inputs.property 'version', project.version
     duplicatesStrategy = DuplicatesStrategy.EXCLUDE
     filesMatching('META-INF/mods.toml') {
         expand 'version': project.version
@@ -64,6 +65,7 @@ processResources {
 }
 
 repositories {
+    mavenCentral()
     flatDir { dirs 'libs' }
     maven { url = 'https://maven.minecraftforge.net/' }
     maven { url = 'https://maven.theillusivec4.top/' }
@@ -79,6 +81,13 @@ dependencies {
     runtimeOnly fg.deobf('top.theillusivec4.curios:curios-forge:5.14.1+1.20.1')
     compileOnly fg.deobf('curse.maven:goety-586095:7057602')
     runtimeOnly fg.deobf('curse.maven:goety-586095:7057602')
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.10.2'
+    testImplementation 'org.mockito:mockito-core:5.14.2'
+    testImplementation fg.deobf('top.theillusivec4.curios:curios-forge:5.14.1+1.20.1')
+}
+
+test {
+    useJUnitPlatform()
 }
 
 mixin {

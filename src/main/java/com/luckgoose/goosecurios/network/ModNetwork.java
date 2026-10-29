@@ -29,7 +29,7 @@ import java.util.Optional;
  */
 public class ModNetwork {
 
-    private static final String PROTOCOL_VERSION = "1";
+    private static final String PROTOCOL_VERSION = "4";
     private static final Logger LOGGER = LoggerFactory.getLogger(ModNetwork.class);
 
     public static final SimpleChannel CHANNEL = NetworkRegistry.newSimpleChannel(
@@ -79,7 +79,11 @@ public class ModNetwork {
                     BondWillSettingsUpdatePacket::decode,
                     BondWillSettingsUpdatePacket::handle,
                     Optional.of(NetworkDirection.PLAY_TO_SERVER));
-            
+            CHANNEL.registerMessage(id++, LovinsWrathConfigPacket.class,
+                    LovinsWrathConfigPacket::encode,
+                    LovinsWrathConfigPacket::decode,
+                    LovinsWrathConfigPacket::handle,
+                    Optional.of(NetworkDirection.PLAY_TO_CLIENT));
             LOGGER.info("Successfully registered {} network packets", id);
         } catch (Exception e) {
             LOGGER.error("Failed to register network packets", e);

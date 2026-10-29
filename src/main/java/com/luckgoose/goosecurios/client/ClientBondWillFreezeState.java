@@ -52,6 +52,9 @@ public final class ClientBondWillFreezeState {
     
     /** 实体ID映射：实体ID → UUID */
     private static final Map<Integer, UUID> IDS = new ConcurrentHashMap<>();
+
+    /** A tracking packet can precede the entity's spawn packet. */
+    private static final Map<UUID, Integer> PENDING_SPAWNS = new ConcurrentHashMap<>();
     
     /** 脏标记集合：标记需要在下次tick锁定的实体 */
     private static final Set<UUID> DIRTY_ENTITIES = ConcurrentHashMap.newKeySet();
@@ -88,13 +91,22 @@ public final class ClientBondWillFreezeState {
             FROZEN.remove(entityUuid);
             IDS.remove(entityId);
             DIRTY_ENTITIES.remove(entityUuid);
+            PENDING_SPAWNS.remove(entityUuid);
             return;
         }
         
         Entity entity = minecraft.level.getEntity(entityId);
+        if (entity != null && !entityUuid.equals(entity.getUUID())) {
+            entity = null;
+        }
         FrozenSnapshot snapshot = createSnapshot(entityId, entityUuid, new Vec3(x, y, z), xRot, yRot, entity);
         FROZEN.put(entityUuid, snapshot);
         IDS.put(entityId, entityUuid);
+        if (entity == null) {
+            PENDING_SPAWNS.put(entityUuid, 100);
+        } else {
+            PENDING_SPAWNS.remove(entityUuid);
+        }
         
         // 新冻结的实体标记为脏，下次tick立即锁定
         DIRTY_ENTITIES.add(entityUuid);
@@ -117,9 +129,7 @@ public final class ClientBondWillFreezeState {
     public static void tick() {
         Minecraft minecraft = Minecraft.getInstance();
         if (minecraft.level == null) {
-            FROZEN.clear();
-            IDS.clear();
-            DIRTY_ENTITIES.clear();
+            clear();
             return;
         }
         
@@ -136,11 +146,26 @@ public final class ClientBondWillFreezeState {
             FrozenSnapshot snapshot = entry.getValue();
             
             Entity entity = minecraft.level.getEntity(snapshot.entityId());
-            if (entity == null || !entity.isAlive()) {
+            if (entity == null || !uuid.equals(entity.getUUID())) {
+                Integer remaining = PENDING_SPAWNS.get(uuid);
+                if (remaining != null && remaining > 0) {
+                    PENDING_SPAWNS.put(uuid, remaining - 1);
+                    continue;
+                }
+            }
+            if (entity == null || !uuid.equals(entity.getUUID()) || !entity.isAlive()) {
                 IDS.remove(snapshot.entityId());
                 DIRTY_ENTITIES.remove(uuid);
+                PENDING_SPAWNS.remove(uuid);
                 iterator.remove();
                 continue;
+            }
+
+            if (PENDING_SPAWNS.remove(uuid) != null) {
+                snapshot = createSnapshot(snapshot.entityId(), uuid, snapshot.position(),
+                        snapshot.xRot(), snapshot.yRot(), entity);
+                FROZEN.put(uuid, snapshot);
+                DIRTY_ENTITIES.add(uuid);
             }
             
             boolean needLock = false;
@@ -168,6 +193,21 @@ public final class ClientBondWillFreezeState {
 
     public static boolean isFrozen(Entity entity) {
         return entity != null && FROZEN.containsKey(entity.getUUID());
+    }
+
+    public static void clear() {
+        FROZEN.clear();
+        IDS.clear();
+        DIRTY_ENTITIES.clear();
+        PENDING_SPAWNS.clear();
+        lastPositionCheckTick = 0;
+    }
+
+    public static void remove(Entity entity) {
+        FROZEN.remove(entity.getUUID());
+        IDS.remove(entity.getId(), entity.getUUID());
+        DIRTY_ENTITIES.remove(entity.getUUID());
+        PENDING_SPAWNS.remove(entity.getUUID());
     }
     
     /**

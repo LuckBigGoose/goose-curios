@@ -3,6 +3,7 @@ package com.luckgoose.goosecurios.compat.tacz;
 import com.luckgoose.goosecurios.config.CyberPsychosisConfig;
 
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 
@@ -12,11 +13,12 @@ import java.util.concurrent.ConcurrentMap;
  * <p>职责：
  * <ul>
  *   <li>装备状态：记录玩家装备数量</li>
- *   <li>触发概率：记录当前的暴击触发概率</li>
- *   <li>伤害时间：追踪最后造成伤害的时间点</li>
+ *   <li>累计分数：记录允许低于0的当前爆头累计值</li>
+ *   <li>射击上下文：同一次扳机产生的全部弹丸共享判定并只结算一次</li>
+ *   <li>伤害时间：追踪最后一次有效伤害的时间点</li>
  * </ul>
  * 
- * <p>概率机制：每次造成伤害后增加触发概率，超时后重置
+ * <p>概率机制：每次有效射击未触发时增加累计分数，超时后重置
  * 
  * <p>线程安全：使用ConcurrentHashMap保证多线程环境下的数据安全
  * 
@@ -28,11 +30,50 @@ public class CyberPsychosisState {
     /** 装备计数：玩家UUID → 装备数量 */
     private static final ConcurrentMap<UUID, Integer> EQUIPPED_COUNTS = new ConcurrentHashMap<>();
     
-    /** 触发概率：玩家UUID → 概率值(0.0-1.0) */
+    /** 内部累计分数：允许低于0，但不会高于配置的最大概率。 */
     private static final ConcurrentMap<UUID, Double> CHANCES = new ConcurrentHashMap<>();
     
     /** 最后造成伤害时间：玩家UUID → 游戏刻 */
     private static final ConcurrentMap<UUID, Integer> LAST_DAMAGE_TICKS = new ConcurrentHashMap<>();
+
+    /** 玩家最后一次仍在线且佩戴饰品的时间。 */
+    private static final ConcurrentMap<UUID, Integer> LAST_SEEN_TICKS = new ConcurrentHashMap<>();
+
+    /** 玩家UUID → 射击键 → 本次射击共享判定。 */
+    private static final ConcurrentMap<UUID, ConcurrentMap<String, ShotContext>> SHOT_CONTEXTS =
+            new ConcurrentHashMap<>();
+
+    private static final int SHOT_CONTEXT_TTL_TICKS = 600;
+
+    static final class ShotContext {
+        private final boolean headshot;
+        private final double initialScore;
+        private final AtomicBoolean committed = new AtomicBoolean();
+        private volatile int lastAccessTick;
+
+        private ShotContext(boolean headshot, double initialScore, int currentTick) {
+            this.headshot = headshot;
+            this.initialScore = initialScore;
+            this.lastAccessTick = currentTick;
+        }
+
+        boolean headshot() {
+            return headshot;
+        }
+
+        double initialScore() {
+            return initialScore;
+        }
+
+        private void touch(int currentTick) {
+            lastAccessTick = currentTick;
+        }
+
+        private boolean tryCommit(int currentTick) {
+            touch(currentTick);
+            return committed.compareAndSet(false, true);
+        }
+    }
 
     /** 检查玩家是否装备赛博精神病 */
     public static boolean isEquipped(UUID uuid) {
@@ -46,33 +87,65 @@ public class CyberPsychosisState {
      * @param count 装备数量，小于等于0时移除记录
      */
     public static void setEquippedCount(UUID uuid, int count) {
+        setEquippedCount(uuid, count, getInitialChance());
+    }
+
+    /** 设置装备数量，并使用指定的有效初始概率初始化状态。 */
+    public static void setEquippedCount(UUID uuid, int count, double initialChance) {
         if (count > 0) {
             EQUIPPED_COUNTS.put(uuid, count);
-            initChance(uuid);
+            initChance(uuid, initialChance);
         } else {
-            EQUIPPED_COUNTS.remove(uuid);
+            clear(uuid);
         }
     }
 
     /** 增加装备计数并初始化触发概率 */
     public static void addEquipped(UUID uuid) {
+        addEquipped(uuid, getInitialChance());
+    }
+
+    /** 增加装备计数并使用指定的有效初始概率初始化触发概率。 */
+    public static void addEquipped(UUID uuid, double initialChance) {
         EQUIPPED_COUNTS.merge(uuid, 1, Integer::sum);
-        initChance(uuid);
+        initChance(uuid, initialChance);
     }
 
     /** 减少装备计数，使用原子操作保证线程安全 */
     public static void removeEquipped(UUID uuid) {
         EQUIPPED_COUNTS.compute(uuid, (id, count) -> count == null || count <= 1 ? null : count - 1);
+        if (!EQUIPPED_COUNTS.containsKey(uuid)) {
+            CHANCES.remove(uuid);
+            LAST_DAMAGE_TICKS.remove(uuid);
+            LAST_SEEN_TICKS.remove(uuid);
+            SHOT_CONTEXTS.remove(uuid);
+        }
     }
 
     /** 初始化玩家的触发概率为配置的初始值 */
     public static void initChance(UUID uuid) {
-        CHANCES.computeIfAbsent(uuid, id -> getInitialChance());
+        initChance(uuid, getInitialChance());
+    }
+
+    /** 初始化玩家的触发概率为指定的有效初始值。 */
+    public static void initChance(UUID uuid, double initialChance) {
+        CHANCES.putIfAbsent(uuid, initialChance);
     }
 
     /** 获取玩家当前的触发概率 */
     public static double getChance(UUID uuid) {
-        return CHANCES.computeIfAbsent(uuid, id -> getInitialChance());
+        return getChance(uuid, getInitialChance());
+    }
+
+    /** 获取玩家当前的触发概率，缺少状态时使用指定的有效初始值。 */
+    public static double getChance(UUID uuid, double initialChance) {
+        Double chance = CHANCES.get(uuid);
+        if (chance != null) {
+            return chance;
+        }
+
+        Double previous = CHANCES.putIfAbsent(uuid, initialChance);
+        return previous == null ? initialChance : previous;
     }
 
     /**
@@ -84,10 +157,15 @@ public class CyberPsychosisState {
      * @param currentTick 当前游戏刻
      */
     public static void resetChanceIfExpired(UUID uuid, int currentTick) {
+        resetChanceIfExpired(uuid, currentTick, getInitialChance());
+    }
+
+    /** 检查并使用指定的有效初始概率重置过期状态。 */
+    public static void resetChanceIfExpired(UUID uuid, int currentTick, double initialChance) {
         Integer lastTick = LAST_DAMAGE_TICKS.get(uuid);
         int resetAfterTicks = CyberPsychosisConfig.RESET_AFTER_TICKS.get();
-        if (resetAfterTicks > 0 && lastTick != null && currentTick - lastTick > resetAfterTicks) {
-            resetChance(uuid);
+        if (CyberPsychosisMath.isExpired(lastTick, currentTick, resetAfterTicks)) {
+            resetChance(uuid, initialChance);
         }
     }
 
@@ -98,12 +176,38 @@ public class CyberPsychosisState {
 
     /** 重置玩家的触发概率为初始值 */
     public static void resetChance(UUID uuid) {
-        CHANCES.put(uuid, getInitialChance());
+        resetChance(uuid, getInitialChance());
+    }
+
+    /** 重置玩家的触发概率为指定的有效初始值。 */
+    public static void resetChance(UUID uuid, double initialChance) {
+        CHANCES.put(uuid, initialChance);
     }
 
     /** 增加玩家的触发概率，不超过最大值 */
     public static void increaseChance(UUID uuid) {
-        CHANCES.compute(uuid, (id, chance) -> Math.min((chance == null ? getInitialChance() : chance) + CyberPsychosisConfig.CHANCE_INCREMENT.get(), CyberPsychosisConfig.MAX_CHANCE.get()));
+        increaseChance(uuid, getInitialChance());
+    }
+
+    /** 增加玩家的触发概率，不超过最大值。 */
+    public static void increaseChance(UUID uuid, double initialChance) {
+        double chanceIncrement = CyberPsychosisConfig.CHANCE_INCREMENT.get();
+        double maxChance = CyberPsychosisConfig.MAX_CHANCE.get();
+        while (true) {
+            Double chance = CHANCES.get(uuid);
+            double nextChance = CyberPsychosisMath.increaseScore(
+                    chance == null ? Double.NaN : chance,
+                    initialChance,
+                    chanceIncrement,
+                    maxChance);
+            if (chance == null) {
+                if (CHANCES.putIfAbsent(uuid, nextChance) == null) {
+                    return;
+                }
+            } else if (CHANCES.replace(uuid, chance, nextChance)) {
+                return;
+            }
+        }
     }
 
     /** 清除玩家的所有状态数据 */
@@ -111,6 +215,58 @@ public class CyberPsychosisState {
         EQUIPPED_COUNTS.remove(uuid);
         CHANCES.remove(uuid);
         LAST_DAMAGE_TICKS.remove(uuid);
+        LAST_SEEN_TICKS.remove(uuid);
+        SHOT_CONTEXTS.remove(uuid);
+    }
+
+    /** 记录玩家仍在线且佩戴饰品，用于清理异常遗留的静态状态。 */
+    public static void markSeen(UUID uuid, int currentTick) {
+        if (isEquipped(uuid)) {
+            LAST_SEEN_TICKS.put(uuid, currentTick);
+        }
+    }
+
+    /** 获取并续期指定射击的判定上下文。 */
+    public static ShotContext getShotContext(UUID uuid, String shotKey, int currentTick) {
+        ConcurrentMap<String, ShotContext> contexts = SHOT_CONTEXTS.get(uuid);
+        if (contexts == null) {
+            return null;
+        }
+        ShotContext context = contexts.get(shotKey);
+        if (context != null) {
+            context.touch(currentTick);
+        }
+        return context;
+    }
+
+    /** 创建指定射击的共享判定；并发重复创建时返回已存在的上下文。 */
+    public static ShotContext putShotContext(UUID uuid, String shotKey, boolean headshot,
+                                             double initialScore, int currentTick) {
+        ConcurrentMap<String, ShotContext> contexts = SHOT_CONTEXTS.computeIfAbsent(
+                uuid, ignored -> new ConcurrentHashMap<>());
+        ShotContext proposed = new ShotContext(headshot, initialScore, currentTick);
+        ShotContext existing = contexts.putIfAbsent(shotKey, proposed);
+        return existing == null ? proposed : existing;
+    }
+
+    /** 首次有效伤害提交成功时返回true，同一射击的后续命中返回false。 */
+    public static boolean tryCommitShot(UUID uuid, String shotKey, int currentTick) {
+        ShotContext context = getShotContext(uuid, shotKey, currentTick);
+        return context != null && context.tryCommit(currentTick);
+    }
+
+    public static void clearShotContexts(UUID uuid) {
+        SHOT_CONTEXTS.remove(uuid);
+    }
+
+    /** 清理已不可能继续产生有效命中的射击上下文。 */
+    public static void cleanupShotContexts(int currentTick) {
+        SHOT_CONTEXTS.entrySet().removeIf(playerEntry -> {
+            ConcurrentMap<String, ShotContext> contexts = playerEntry.getValue();
+            contexts.entrySet().removeIf(entry ->
+                    (long) currentTick - entry.getValue().lastAccessTick > SHOT_CONTEXT_TTL_TICKS);
+            return contexts.isEmpty();
+        });
     }
 
     /**
@@ -122,17 +278,50 @@ public class CyberPsychosisState {
      * @param staleThreshold 过期阈值（tick）
      */
     public static void cleanupStaleData(int currentTick, int staleThreshold) {
-        // 清理过期的伤害时间戳
-        LAST_DAMAGE_TICKS.entrySet().removeIf(
-            entry -> currentTick - entry.getValue() > staleThreshold
-        );
-        
-        // 清理没有装备但仍有数据的UUID
+        EQUIPPED_COUNTS.keySet().removeIf(uuid -> {
+            Integer lastSeenTick = LAST_SEEN_TICKS.get(uuid);
+            boolean stale = lastSeenTick == null
+                    || (long) currentTick - lastSeenTick > staleThreshold;
+            if (stale) {
+                CHANCES.remove(uuid);
+                LAST_DAMAGE_TICKS.remove(uuid);
+                LAST_SEEN_TICKS.remove(uuid);
+                SHOT_CONTEXTS.remove(uuid);
+            }
+            return stale;
+        });
+
+        LAST_DAMAGE_TICKS.keySet().removeIf(uuid -> !EQUIPPED_COUNTS.containsKey(uuid));
         CHANCES.keySet().removeIf(uuid -> !EQUIPPED_COUNTS.containsKey(uuid));
+        LAST_SEEN_TICKS.keySet().removeIf(uuid -> !EQUIPPED_COUNTS.containsKey(uuid));
+        SHOT_CONTEXTS.keySet().removeIf(uuid -> !EQUIPPED_COUNTS.containsKey(uuid));
+    }
+
+    /** 计算幸运值造成的有符号初始分数调整量；负值表示负幸运带来的提升。 */
+    public static double getLuckReduction(double luck) {
+        return CyberPsychosisMath.getLuckAdjustment(
+                luck,
+                CyberPsychosisConfig.LUCK_PER_PENALTY_STEP.get(),
+                CyberPsychosisConfig.INITIAL_CHANCE_REDUCTION_PER_STEP.get());
+    }
+
+    /** 计算幸运值影响后的内部初始分数，允许低于0但不会超过最大爆头概率。 */
+    public static double getEffectiveInitialChance(double luck) {
+        return CyberPsychosisMath.getInitialScore(
+                CyberPsychosisConfig.INITIAL_CHANCE.get(),
+                CyberPsychosisConfig.MAX_CHANCE.get(),
+                luck,
+                CyberPsychosisConfig.LUCK_PER_PENALTY_STEP.get(),
+                CyberPsychosisConfig.INITIAL_CHANCE_REDUCTION_PER_STEP.get());
+    }
+
+    /** 将内部累计分数转换为真正参与随机判定的概率。 */
+    public static double getRollChance(double score) {
+        return CyberPsychosisMath.getRollChance(score, CyberPsychosisConfig.MAX_CHANCE.get());
     }
 
     private static double getInitialChance() {
         return Math.min(CyberPsychosisConfig.INITIAL_CHANCE.get(), CyberPsychosisConfig.MAX_CHANCE.get());
     }
-}
 
+}

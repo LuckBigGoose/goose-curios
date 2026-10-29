@@ -5,7 +5,6 @@
   "refmap": "goose_curios.refmap.json",
   "mixins": [
     "BondVanishingVisibilityMixin",
-    "BondWillContainerRightClickMixin",
     "LovinsWrathArmorSlotMixin",
     "LovinsWrathArmorUseMixin",
     "LovinsWrathElytraUseMixin",
@@ -13,6 +12,7 @@
     "SlimeAccessor"
   ],
   "client": [
+    "client.LovinsWrathContainerScreenMixin",
     "client.BondWillContainerScreenRightClickMixin",
     "client.LivingEntityRendererCloakMixin",
     "client.HumanoidArmorLayerCloakMixin",
@@ -25,6 +25,7 @@
     "client.AnimationStateAccessor",
     "client.WardenClientAccessor",
     "client.BondWillEntityClientFreezeMixin",
+    "client.BondWillClientLevelEntityTickMixin",
     "client.BondWillEntityRenderDispatcherFreezeMixin",
     "client.BondWillLivingEntityRendererFreezeMixin",
     "client.BondWillEnderDragonRendererFreezeMixin"

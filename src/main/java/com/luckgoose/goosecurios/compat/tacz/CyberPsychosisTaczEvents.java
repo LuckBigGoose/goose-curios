@@ -1,12 +1,21 @@
 package com.luckgoose.goosecurios.compat.tacz;
 
 import com.luckgoose.goosecurios.init.ModItems;
+import com.tacz.guns.api.entity.IGunOperator;
 import com.tacz.guns.api.event.common.EntityHurtByGunEvent;
+import com.tacz.guns.entity.EntityKineticBullet;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.world.damagesource.DamageSource;
+import net.minecraft.world.entity.Entity;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.entity.ai.attributes.Attributes;
+import net.minecraft.world.entity.projectile.Projectile;
+import net.minecraftforge.event.TickEvent;
+import net.minecraftforge.event.entity.EntityJoinLevelEvent;
+import net.minecraftforge.event.entity.living.LivingDamageEvent;
 import net.minecraftforge.event.entity.player.PlayerEvent;
 import net.minecraftforge.eventbus.api.EventPriority;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
-import top.theillusivec4.curios.api.CuriosApi;
 import top.theillusivec4.curios.api.event.CurioChangeEvent;
 
 import java.util.UUID;
@@ -26,26 +35,48 @@ import java.util.UUID;
  */
 public class CyberPsychosisTaczEvents {
 
+    /** 同一次扳机生成的全部弹丸共享此射击ID。 */
+    private static final String SHOT_ID_TAG = "goose_curios:cyber_psychosis_shot_id";
+
+    @SubscribeEvent
+    public void onEntityJoinLevel(EntityJoinLevelEvent event) {
+        if (event.getLevel().isClientSide() || event.loadedFromDisk()) {
+            return;
+        }
+
+        Entity entity = event.getEntity();
+        if (!(entity instanceof Projectile projectile)
+                || !(projectile.getOwner() instanceof ServerPlayer player)
+                || !CyberPsychosisState.isEquipped(player.getUUID())
+                || entity.getPersistentData().contains(SHOT_ID_TAG)) {
+            return;
+        }
+        if (!(entity instanceof EntityKineticBullet) && !isTaczEntity(entity)) {
+            return;
+        }
+
+        long shotId = IGunOperator.fromLivingEntity(player).getDataHolder().shootTimestamp;
+        entity.getPersistentData().putLong(SHOT_ID_TAG, shotId);
+    }
+
     /**
-     * 处理枪械伤害事件，实现概率爆头机制
+     * 为本次射击建立或复用共享爆头判定，状态只在有效伤害阶段提交。
      * 
      * <p>逻辑流程：
      * <ol>
-     *   <li>检查并重置过期的触发概率</li>
-     *   <li>强制取消原始爆头判定</li>
-     *   <li>根据当前概率随机决定是否触发爆头</li>
-     *   <li>触发成功：设置爆头并重置概率</li>
-     *   <li>触发失败：增加下次触发概率</li>
+     *   <li>检查并重置过期的内部累计分数</li>
+     *   <li>用本次射击的共享结果覆盖原始爆头判定</li>
+     *   <li>同一次射击只随机一次，全部弹丸共享结果</li>
+     *   <li>等待LivingDamageEvent确认有效伤害后再提交结果</li>
      * </ol>
      * 
-     * <p>优先级说明：使用LOW优先级，在大多数默认优先级处理器之后执行，
-     * 确保本饰品的"累积概率爆头"机制能覆盖其他mod/原版的爆头判定结果
-     * （setHeadshot(false) 先清除原始判定，再按自身概率重新判定）。
+     * <p>优先级说明：使用LOWEST优先级，在其他常规处理器之后执行，
+     * 确保本饰品的"累积概率爆头"机制能覆盖其他mod/原版的爆头判定结果。
      * 若与其他爆头mod冲突，可考虑调整优先级或配置开关。
      *
      * @param event 枪械伤害事件
      */
-    @SubscribeEvent(priority = EventPriority.LOW)
+    @SubscribeEvent(priority = EventPriority.LOWEST)
     public void onGunHurt(EntityHurtByGunEvent.Pre event) {
         if (!(event.getAttacker() instanceof ServerPlayer player)) {
             return;
@@ -56,21 +87,59 @@ public class CyberPsychosisTaczEvents {
             return;
         }
 
+        double initialScore = CyberPsychosisState.getEffectiveInitialChance(
+            player.getAttributeValue(Attributes.LUCK));
         int currentTick = player.server.getTickCount();
-        CyberPsychosisState.resetChanceIfExpired(uuid, currentTick);
-        CyberPsychosisState.updateLastDamageTick(uuid, currentTick);
-        
-        // 强制取消原始爆头，使用自己的概率系统
-        event.setHeadshot(false);
+        String shotKey = getShotKey(event.getBullet());
+        if (shotKey == null) {
+            return;
+        }
 
-        double chance = CyberPsychosisState.getChance(uuid);
-        if (player.getRandom().nextDouble() < chance) {
-            // 触发爆头，重置概率
-            event.setHeadshot(true);
-            CyberPsychosisState.resetChance(uuid);
+        CyberPsychosisState.ShotContext context = CyberPsychosisState.getShotContext(
+                uuid, shotKey, currentTick);
+        if (context == null) {
+            CyberPsychosisState.resetChanceIfExpired(uuid, currentTick, initialScore);
+            double score = CyberPsychosisState.getChance(uuid, initialScore);
+            double rollChance = CyberPsychosisState.getRollChance(score);
+            boolean headshot = player.getRandom().nextDouble() < rollChance;
+            context = CyberPsychosisState.putShotContext(
+                    uuid, shotKey, headshot, initialScore, currentTick);
+        }
+
+        event.setHeadshot(context.headshot());
+    }
+
+    /** 首次有效伤害结算本次射击；多段命中只提交一次。 */
+    @SubscribeEvent(priority = EventPriority.LOWEST, receiveCanceled = true)
+    public void onLivingDamage(LivingDamageEvent event) {
+        if (event.isCanceled() || event.getAmount() <= 0.0F) {
+            return;
+        }
+
+        DamageSource source = event.getSource();
+        ServerPlayer player = resolveGunPlayer(source);
+        if (player == null || !CyberPsychosisState.isEquipped(player.getUUID())) {
+            return;
+        }
+
+        String shotKey = getShotKey(source.getDirectEntity());
+        if (shotKey == null) {
+            return;
+        }
+
+        UUID uuid = player.getUUID();
+        int currentTick = player.server.getTickCount();
+        CyberPsychosisState.ShotContext context = CyberPsychosisState.getShotContext(
+                uuid, shotKey, currentTick);
+        if (context == null || !CyberPsychosisState.tryCommitShot(uuid, shotKey, currentTick)) {
+            return;
+        }
+
+        CyberPsychosisState.updateLastDamageTick(uuid, currentTick);
+        if (context.headshot()) {
+            CyberPsychosisState.resetChance(uuid, context.initialScore());
         } else {
-            // 未触发，增加下次概率
-            CyberPsychosisState.increaseChance(uuid);
+            CyberPsychosisState.increaseChance(uuid, context.initialScore());
         }
     }
 
@@ -92,20 +161,55 @@ public class CyberPsychosisTaczEvents {
         }
 
         UUID uuid = player.getUUID();
-        // 修复：先检查再操作，避免不必要的状态修改
-        if (fromCyberPsychosis && !toCyberPsychosis) {
-            CyberPsychosisState.removeEquipped(uuid);
-        } else if (!fromCyberPsychosis && toCyberPsychosis) {
-            CyberPsychosisState.addEquipped(uuid);
+        double initialScore = CyberPsychosisState.getEffectiveInitialChance(
+            player.getAttributeValue(Attributes.LUCK));
+        CyberPsychosisState.setEquippedCount(uuid, countEquipped(player), initialScore);
+        if (CyberPsychosisState.isEquipped(uuid)) {
+            CyberPsychosisState.markSeen(uuid, player.server.getTickCount());
+        } else {
+            CyberPsychosisState.clearShotContexts(uuid);
         }
-        // 如果是替换（from和to都是赛博精神病），无需操作
     }
 
     /** 处理玩家登录事件，初始化装备状态 */
     @SubscribeEvent
     public void onPlayerLoggedIn(PlayerEvent.PlayerLoggedInEvent event) {
         if (event.getEntity() instanceof ServerPlayer player) {
-            CyberPsychosisState.setEquippedCount(player.getUUID(), countEquipped(player));
+            double initialScore = CyberPsychosisState.getEffectiveInitialChance(
+                player.getAttributeValue(Attributes.LUCK));
+            CyberPsychosisState.setEquippedCount(player.getUUID(), countEquipped(player), initialScore);
+            CyberPsychosisState.markSeen(player.getUUID(), player.server.getTickCount());
+        }
+    }
+
+    /** 持续记录在线佩戴者。 */
+    @SubscribeEvent
+    public void onPlayerTick(TickEvent.PlayerTickEvent event) {
+        if (event.phase != TickEvent.Phase.END || !(event.player instanceof ServerPlayer player)) {
+            return;
+        }
+
+        int currentTick = player.server.getTickCount();
+        CyberPsychosisState.markSeen(player.getUUID(), currentTick);
+    }
+
+    /** Static-state cleanup cadence and inactivity threshold. */
+    private static final int CLEANUP_INTERVAL_TICKS = 36000;
+    private static final int STALE_DATA_THRESHOLD_TICKS = 72000;
+
+    /** 每秒清理一次已经不可能继续命中的射击上下文。 */
+    @SubscribeEvent
+    public void onServerTick(TickEvent.ServerTickEvent event) {
+        if (event.phase != TickEvent.Phase.END) {
+            return;
+        }
+
+        int currentTick = event.getServer().getTickCount();
+        if (currentTick % 20 == 0) {
+            CyberPsychosisState.cleanupShotContexts(currentTick);
+        }
+        if (currentTick % CLEANUP_INTERVAL_TICKS == 0) {
+            CyberPsychosisState.cleanupStaleData(currentTick, STALE_DATA_THRESHOLD_TICKS);
         }
     }
 
@@ -117,9 +221,52 @@ public class CyberPsychosisTaczEvents {
         }
     }
 
+    /** A projectile cannot survive a dimension transfer as a valid continuation of the old shot. */
+    @SubscribeEvent
+    public void onPlayerChangedDimension(PlayerEvent.PlayerChangedDimensionEvent event) {
+        if (event.getEntity() instanceof ServerPlayer player) {
+            CyberPsychosisState.clearShotContexts(player.getUUID());
+        }
+    }
+
+    /** Respawn invalidates any projectile contexts left by the previous player entity. */
+    @SubscribeEvent
+    public void onPlayerRespawn(PlayerEvent.PlayerRespawnEvent event) {
+        if (event.getEntity() instanceof ServerPlayer player) {
+            CyberPsychosisState.clearShotContexts(player.getUUID());
+        }
+    }
+
     /** 统计玩家装备的赛博精神病数量 */
     private static int countEquipped(ServerPlayer player) {
         return com.luckgoose.goosecurios.util.CuriosUtils.countEquippedCurios(player, ModItems.CYBER_PSYCHOSIS.get());
+    }
+
+    private static String getShotKey(Entity projectile) {
+        if (!(projectile instanceof Projectile)) {
+            return null;
+        }
+        if (projectile.getPersistentData().contains(SHOT_ID_TAG)) {
+            return "shot:" + projectile.getPersistentData().getLong(SHOT_ID_TAG);
+        }
+        return "projectile:" + projectile.getUUID();
+    }
+
+    private static ServerPlayer resolveGunPlayer(DamageSource source) {
+        if (source.getEntity() instanceof ServerPlayer sourcePlayer) {
+            return sourcePlayer;
+        }
+        if (source.getDirectEntity() instanceof Projectile projectile
+                && projectile.getOwner() instanceof ServerPlayer ownerPlayer) {
+            return ownerPlayer;
+        }
+        return null;
+    }
+
+    private static boolean isTaczEntity(Entity entity) {
+        net.minecraft.resources.ResourceLocation entityTypeId =
+                BuiltInRegistries.ENTITY_TYPE.getKey(entity.getType());
+        return entityTypeId != null && "tacz".equals(entityTypeId.getNamespace());
     }
 }
 

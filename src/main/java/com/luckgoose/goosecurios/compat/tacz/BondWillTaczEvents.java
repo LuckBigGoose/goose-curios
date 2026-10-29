@@ -16,10 +16,9 @@ import net.minecraft.nbt.CompoundTag;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.entity.Entity;
-import net.minecraft.world.entity.LivingEntity;
-import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.entity.projectile.Projectile;
 import net.minecraftforge.event.TickEvent;
+import net.minecraftforge.event.entity.EntityJoinLevelEvent;
 import net.minecraftforge.event.entity.living.LivingDamageEvent;
 import net.minecraftforge.event.entity.player.PlayerEvent;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
@@ -35,7 +34,7 @@ import java.util.UUID;
  * <p>实现核心游戏机制：
  * <ul>
  *   <li>隐身蓄力系统：脱战状态下累积伤害加成</li>
- *   <li>伤害加成应用：首次有效枪械伤害触发，立即清空加成值</li>
+ *   <li>伤害加成应用：首次有效命中消耗蓄力，同一次扳机共享快照</li>
  *   <li>时停效果触发：满蓄力时可触发范围时停</li>
  * </ul>
  *
@@ -44,6 +43,9 @@ import java.util.UUID;
  * @see BondWillTimeStopManager 时停管理器
  */
 public class BondWillTaczEvents {
+
+    /** 弹丸持久数据中的扳机ID。 */
+    private static final String SHOT_ID_TAG = "goose_curios:bond_will_shot_id";
 
     /** 状态同步间隔：每5个tick同步一次，平衡实时性与带宽 */
     private static final int SYNC_INTERVAL_TICKS = 5;
@@ -59,11 +61,10 @@ public class BondWillTaczEvents {
      *
      * 执行流程：
      * 1. 验证玩家是否装备邦德的意志
-     * 2. 处理延迟的加成清空（穿甲弹处理完毕后）
-     * 3. 判断是否满足隐身条件
-     * 4. 更新伤害加成累积值
-     * 5. 处理时停效果逻辑
-     * 6. 同步状态到客户端
+     * 2. 判断是否满足隐身条件
+     * 3. 更新伤害加成累积值
+     * 4. 处理时停效果逻辑
+     * 5. 同步状态到客户端
      */
     @SubscribeEvent
     public void onPlayerTick(TickEvent.PlayerTickEvent event) {
@@ -72,39 +73,20 @@ public class BondWillTaczEvents {
         }
 
         UUID uuid = player.getUUID();
+        if (BondWillState.consumeEquipmentRefresh(uuid)) {
+            BondWillState.setEquippedCount(uuid, countEquipped(player));
+            if (!BondWillState.isEquipped(uuid)) {
+                cancel(player, false);
+                BondWillState.clearShotContexts(uuid);
+            }
+            sync(player, BondWillState.isStealthActive(player));
+        }
         if (!BondWillState.isEquipped(uuid)) {
             cancel(player, true);
             return;
         }
 
         int currentTick = player.server.getTickCount();
-
-        // 处理延迟的加成清空和战斗判定（2 tick内由每段TACZ伤害续期）
-        Integer consumedTick = BondWillState.getBonusConsumedTick(uuid);
-        if (BondWillState.isBonusWindowActive(uuid, currentTick)) {
-            // 保持当前加成快照，避免玩家状态波动在多段伤害中途清空加成。
-            return;
-        }
-        if (consumedTick != null) {
-            // 检查是否击杀了目标
-            boolean killedTarget = BondWillState.hasKilledRecently(uuid);
-
-            // 清空加成
-            BondWillState.clearActiveState(player);
-
-            // 根据击杀状态决定是否标记战斗
-            if (!killedTarget) {
-                // 未击杀：标记战斗，进入冷却期
-                BondWillState.markDamageDealt(uuid, currentTick);
-            } else {
-                // 击杀：清理所有旧战斗记录，奖励完美刺杀
-                BondWillState.clearCombatHistory(uuid);
-            }
-
-            // 清理追踪信息
-            BondWillState.clearBonusConsumed(uuid);
-            BondWillState.clearAttackTracking(uuid);
-        }
 
         if (!canStealth(player, uuid, currentTick)) {
             cancel(player, false);
@@ -123,28 +105,40 @@ public class BondWillTaczEvents {
         }
     }
 
+    /** 为一次扳机生成的全部弹丸写入相同ID。 */
+    @SubscribeEvent
+    public void onEntityJoinLevel(EntityJoinLevelEvent event) {
+        if (event.getLevel().isClientSide() || event.loadedFromDisk()) {
+            return;
+        }
+        Entity entity = event.getEntity();
+        if (!(entity instanceof Projectile projectile)
+                || !(projectile.getOwner() instanceof ServerPlayer player)
+                || !BondWillState.isEquipped(player.getUUID())
+                || entity.getPersistentData().contains(SHOT_ID_TAG)) {
+            return;
+        }
+        if (!(entity instanceof EntityKineticBullet) && !isTaczEntity(entity)) {
+            return;
+        }
+
+        long shotId = IGunOperator.fromLivingEntity(player).getDataHolder().shootTimestamp;
+        entity.getPersistentData().putLong(SHOT_ID_TAG, shotId);
+    }
+
     /**
      * 处理生物伤害事件：应用邦德的意志加成或冷却惩罚
      *
      * 此时伤害已经过护甲、抗性等计算，加成为最终独立乘区
-     *
-     * 逻辑：
-     * - 有加成且最终伤害大于0：应用加成伤害，并刷新2 tick滑动窗口
-     * - 窗口期内：所有后续TACZ伤害共享同一份加成
-     * - 无加成且战斗中：应用冷却惩罚（-90%伤害）
-     * - 最终伤害为0：不消耗加成，不标记战斗
      *
      * @param event 生物伤害事件
      */
     @SubscribeEvent
     public void onLivingDamage(LivingDamageEvent event) {
         DamageSource source = event.getSource();
+        boolean gunDamage = isGunDamage(source);
 
-        // 非TACZ伤害不应使用或刷新加成窗口。
-        if (!isGunDamage(source)) {
-            return;
-        }
-
+        // 同时供枪械逻辑和冷却惩罚解析攻击者。
         ServerPlayer player = resolveGunPlayer(source);
         if (player == null) {
             return;
@@ -156,52 +150,56 @@ public class BondWillTaczEvents {
         }
 
         int currentTick = player.server.getTickCount();
-        boolean continuingBonusWindow = BondWillState.isBonusWindowActive(uuid, currentTick);
-        double bonus = BondWillState.getBonus(uuid);
         boolean outOfCombat = BondWillState.isOutOfCombat(uuid, currentTick);
 
+        // 冷却惩罚适用于所有可追溯到玩家的伤害。
+        if (!gunDamage) {
+            if (!outOfCombat) {
+                applyCooldownDamageReduction(event);
+            }
+            return;
+        }
+
+        long shotId = getShotId(source);
+        BondWillState.ShotContext shotContext = shotId == Long.MIN_VALUE
+                ? null
+                : BondWillState.getShotContext(uuid, shotId, currentTick);
+        if (shotContext != null) {
+            applyBonus(event, shotContext.bonus());
+            return;
+        }
+
+        double bonus = BondWillState.getBonus(uuid);
         if (bonus > 0.0D) {
-            // 应用伤害加成
-            event.setAmount((float) (event.getAmount() * (1.0D + bonus)));
-            // 0伤害命中不算暴露：不消耗加成、不追踪目标、不进入战斗。
+            applyBonus(event, bonus);
+            // 0伤害不消耗蓄力，也不建立射击上下文。
             if (!hasEffectiveDamage(event)) {
                 return;
             }
 
-            // 只在接近满值时触发冲击波特效（进度 >= 0.95）
             double progress = BondWillState.getProgress(uuid);
-            if (!continuingBonusWindow && progress >= 0.95 && event.getEntity() != null) {
+            if (progress >= 0.95 && event.getEntity() != null) {
                 ModNetwork.CHANNEL.send(
                     PacketDistributor.TRACKING_ENTITY_AND_SELF.with(() -> event.getEntity()),
                     new BondWillImpactPacket(event.getEntity().getId(), (float) progress)
                 );
             }
 
-            // 标记正在攻击目标（用于击杀判定）
-            if (event.getEntity() instanceof LivingEntity) {
-                LivingEntity target = (LivingEntity) event.getEntity();
-                BondWillState.markAttacking(uuid, target.getUUID(), currentTick);
+            long combatVersion = BondWillState.markDamageDealt(uuid, currentTick);
+            if (shotId != Long.MIN_VALUE) {
+                BondWillState.putShotContext(uuid, shotId, bonus, combatVersion, currentTick);
             }
-
-            // 每段有效TACZ伤害都续期窗口，并共享当前加成。
-            BondWillState.markBonusConsumed(uuid, currentTick);
+            // 只清当前蓄力，保留仍在飞行的旧射击上下文。
+            cancel(player, true);
             return;
         }
 
         if (!outOfCombat) {
             // 冷却期间应用伤害削减
-            double multiplier = 1.0D - BondWillConfig.COOLDOWN_DAMAGE_REDUCTION.get();
-            event.setAmount((float) (event.getAmount() * multiplier));
+            applyCooldownDamageReduction(event);
         }
 
         if (!hasEffectiveDamage(event)) {
-            return;
-        }
-
-        // 再次检查是否在延迟窗口内（避免重复标记战斗）
-        if (continuingBonusWindow) {
-            // 在延迟窗口内，可能是穿甲弹后续伤害或击杀判定窗口
-            // 不标记战斗，等待延迟清空时统一判定击杀状态
             return;
         }
 
@@ -210,8 +208,17 @@ public class BondWillTaczEvents {
         cancel(player, true);
     }
 
+    private static void applyCooldownDamageReduction(LivingDamageEvent event) {
+        double multiplier = 1.0D - BondWillConfig.COOLDOWN_DAMAGE_REDUCTION.get();
+        event.setAmount((float) (event.getAmount() * multiplier));
+    }
+
     private static boolean hasEffectiveDamage(LivingDamageEvent event) {
         return event.getAmount() > 0.0F;
+    }
+
+    private static void applyBonus(LivingDamageEvent event, double bonus) {
+        event.setAmount((float) (event.getAmount() * (1.0D + bonus)));
     }
 
     /**
@@ -235,12 +242,8 @@ public class BondWillTaczEvents {
         }
 
         // 兼容TACZ其他投射物和枪包自定义伤害。
-        if (directEntity != null) {
-            net.minecraft.resources.ResourceLocation entityTypeId =
-                net.minecraft.core.registries.BuiltInRegistries.ENTITY_TYPE.getKey(directEntity.getType());
-            if (entityTypeId != null && "tacz".equals(entityTypeId.getNamespace())) {
-                return true;
-            }
+        if (directEntity != null && isTaczEntity(directEntity)) {
+            return true;
         }
 
         // 检查伤害源类型是否包含枪械相关关键字
@@ -260,12 +263,22 @@ public class BondWillTaczEvents {
         return null;
     }
 
-    /**
-     * 处理实体死亡事件
-     *
-     * 用于判定一击必杀：如果玩家击杀了正在攻击的目标，标记为击杀成功
-     * 击杀成功的玩家不会进入战斗状态，可以继续连续暗杀
-     */
+    private static boolean isTaczEntity(Entity entity) {
+        net.minecraft.resources.ResourceLocation entityTypeId =
+                net.minecraft.core.registries.BuiltInRegistries.ENTITY_TYPE.getKey(entity.getType());
+        return entityTypeId != null && "tacz".equals(entityTypeId.getNamespace());
+    }
+
+    /** 无标记的自定义伤害按单次命中处理，不猜测归组。 */
+    private static long getShotId(DamageSource source) {
+        Entity directEntity = source.getDirectEntity();
+        if (directEntity == null || !directEntity.getPersistentData().contains(SHOT_ID_TAG)) {
+            return Long.MIN_VALUE;
+        }
+        return directEntity.getPersistentData().getLong(SHOT_ID_TAG);
+    }
+
+    /** 击杀成功时，仅撤销本次射击建立的战斗状态。 */
     @SubscribeEvent
     public void onLivingDeath(net.minecraftforge.event.entity.living.LivingDeathEvent event) {
         DamageSource source = event.getSource();
@@ -283,11 +296,15 @@ public class BondWillTaczEvents {
             return;
         }
 
-        // 检查死亡的实体是否是玩家正在攻击的目标
-        UUID targetUuid = event.getEntity().getUUID();
-        if (BondWillState.isAttackingTarget(playerUuid, targetUuid)) {
-            // 标记击杀成功
-            BondWillState.markKilledTarget(playerUuid, targetUuid);
+        long shotId = getShotId(source);
+        if (shotId == Long.MIN_VALUE) {
+            return;
+        }
+        BondWillState.ShotContext context = BondWillState.getShotContext(
+                playerUuid, shotId, player.server.getTickCount());
+        if (context != null) {
+            // 旧弹丸不能清除它之后的新战斗记录。
+            BondWillState.clearCombatHistory(playerUuid, context.combatVersion());
         }
     }
 
@@ -306,10 +323,7 @@ public class BondWillTaczEvents {
             return;
         }
 
-        BondWillState.setEquippedCount(player.getUUID(), countEquipped(player));
-        if (!BondWillState.isEquipped(player.getUUID())) {
-            cancel(player, true);
-        }
+        BondWillState.requestEquipmentRefresh(player.getUUID());
     }
 
     /**
@@ -318,6 +332,7 @@ public class BondWillTaczEvents {
     @SubscribeEvent
     public void onPlayerChangedDimension(PlayerEvent.PlayerChangedDimensionEvent event) {
         if (event.getEntity() instanceof ServerPlayer player) {
+            BondWillState.clearShotContexts(player.getUUID());
             BondWillState.setEquippedCount(player.getUUID(), countEquipped(player));
             if (!BondWillState.isEquipped(player.getUUID())) {
                 cancel(player, true);
@@ -332,6 +347,16 @@ public class BondWillTaczEvents {
     public void onPlayerLoggedIn(PlayerEvent.PlayerLoggedInEvent event) {
         if (event.getEntity() instanceof ServerPlayer player) {
             BondWillState.setEquippedCount(player.getUUID(), countEquipped(player));
+            sync(player, false);
+        }
+    }
+
+    @SubscribeEvent
+    public void onPlayerRespawn(PlayerEvent.PlayerRespawnEvent event) {
+        if (event.getEntity() instanceof ServerPlayer player) {
+            BondWillState.clearShotContexts(player.getUUID());
+            BondWillState.setEquippedCount(player.getUUID(), countEquipped(player));
+            cancel(player, false);
             sync(player, false);
         }
     }
@@ -360,9 +385,12 @@ public class BondWillTaczEvents {
 
         int currentTick = event.getServer().getTickCount();
 
+        if (currentTick % 20 == 0) {
+            BondWillState.cleanupShotContexts(currentTick);
+        }
+
         if (currentTick % CLEANUP_INTERVAL_TICKS == 0) {
             BondWillState.cleanupStaleData(currentTick, STALE_DATA_THRESHOLD_TICKS);
-            CyberPsychosisState.cleanupStaleData(currentTick, STALE_DATA_THRESHOLD_TICKS);
         }
     }
 

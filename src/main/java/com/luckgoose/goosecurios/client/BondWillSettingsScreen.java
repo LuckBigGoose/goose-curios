@@ -1,6 +1,7 @@
 package com.luckgoose.goosecurios.client;
 
 import com.luckgoose.goosecurios.compat.tacz.bondwill.BondWillSettings;
+import com.luckgoose.goosecurios.item.BondWillItem;
 import com.luckgoose.goosecurios.network.BondWillSettingsUpdatePacket;
 import com.luckgoose.goosecurios.network.ModNetwork;
 import net.minecraft.client.gui.GuiGraphics;
@@ -8,9 +9,8 @@ import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.item.ItemStack;
-
-import javax.annotation.Nullable;
-import java.util.function.Consumer;
+import net.minecraft.world.inventory.AbstractContainerMenu;
+import net.minecraft.world.inventory.Slot;
 
 /**
  * 邦德的意志设置界面
@@ -48,19 +48,20 @@ public class BondWillSettingsScreen extends Screen {
 
     private final Screen parent;
     private final ItemStack stack;
-    @Nullable
-    private final Consumer<ItemStack> changeListener;
+    private final AbstractContainerMenu menu;
+    private final Slot slot;
     private Button desaturationButton;
     private Button distortionButton;
     private Button shotSoundButton;
     private Button shotEffectButton;
     private Button hitboxDisplayButton;  // 新增碰撞箱按钮
 
-    public BondWillSettingsScreen(Screen parent, ItemStack stack, @Nullable Consumer<ItemStack> changeListener) {
+    public BondWillSettingsScreen(Screen parent, AbstractContainerMenu menu, Slot slot) {
         super(Component.translatable("gui.goose_curios.bond_will_settings.title"));
         this.parent = parent;
-        this.stack = stack.copy();
-        this.changeListener = changeListener;
+        this.menu = menu;
+        this.slot = slot;
+        this.stack = slot.getItem().copy();
         BondWillSettings.writeDefaultsIfMissing(this.stack);
     }
 
@@ -100,7 +101,22 @@ public class BondWillSettingsScreen extends Screen {
 
     @Override
     public void onClose() {
-        if (minecraft != null) minecraft.setScreen(parent);
+        if (minecraft != null) {
+            minecraft.setScreen(minecraft.player != null && minecraft.player.containerMenu == menu ? parent : null);
+        }
+    }
+
+    @Override
+    public boolean isPauseScreen() {
+        return false;
+    }
+
+    @Override
+    public void tick() {
+        if (minecraft == null || minecraft.player == null || minecraft.player.containerMenu != menu
+                || !(slot.getItem().getItem() instanceof BondWillItem)) {
+            onClose();
+        }
     }
 
     public ItemStack getConfiguredStack() {
@@ -149,11 +165,10 @@ public class BondWillSettingsScreen extends Screen {
     }
 
     private void notifyChanged() {
-        if (changeListener != null) {
-            changeListener.accept(stack.copy());
+        if (minecraft != null && minecraft.player != null && minecraft.player.containerMenu == menu) {
+            ModNetwork.CHANNEL.sendToServer(new BondWillSettingsUpdatePacket(
+                    menu.containerId, slot.index, BondWillSettings.copySettings(stack)));
         }
-        // 发送网络包到服务器保存设置
-        ModNetwork.CHANNEL.sendToServer(new BondWillSettingsUpdatePacket(BondWillSettings.copySettings(stack)));
     }
 }
 

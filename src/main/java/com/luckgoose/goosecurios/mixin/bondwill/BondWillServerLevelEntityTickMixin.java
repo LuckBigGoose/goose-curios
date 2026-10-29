@@ -23,5 +23,12 @@ public abstract class BondWillServerLevelEntityTickMixin {
             ci.cancel();
         }
     }
+
+    @Inject(method = "tickPassenger", at = @At("HEAD"), cancellable = true)
+    private void goose_curios$cancelBondWillFrozenPassengerTick(Entity vehicle, Entity passenger, CallbackInfo ci) {
+        if (BondWillTimeStopManager.shouldCancelEntityTick(passenger)) {
+            ci.cancel();
+        }
+    }
 }
 

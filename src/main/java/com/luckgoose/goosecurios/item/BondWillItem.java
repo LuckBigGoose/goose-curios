@@ -1,10 +1,7 @@
 package com.luckgoose.goosecurios.item;
 
 import com.luckgoose.goosecurios.compat.tacz.BondWillState;
-import com.luckgoose.goosecurios.compat.tacz.bondwill.BondWillSettings;
 import com.luckgoose.goosecurios.config.BondWillConfig;
-import com.luckgoose.goosecurios.network.BondWillSyncPacket;
-import com.luckgoose.goosecurios.network.ModNetwork;
 import com.luckgoose.goosecurios.util.ClientUtils;
 import com.luckgoose.goosecurios.util.ComponentUtils;
 import net.minecraft.ChatFormatting;
@@ -61,6 +58,24 @@ public class BondWillItem extends Item implements ICurioItem {
     @Override
     public boolean canEquipFromUse(SlotContext slotContext, ItemStack stack) {
         return true;
+    }
+
+    @Override
+    public void onEquip(SlotContext context, ItemStack previous, ItemStack stack) {
+        requestEquipmentRefresh(context);
+    }
+
+    @Override
+    public void onUnequip(SlotContext context, ItemStack next, ItemStack stack) {
+        requestEquipmentRefresh(context);
+    }
+
+    private static void requestEquipmentRefresh(SlotContext context) {
+        if (context.entity() instanceof ServerPlayer player) {
+            // Curios also calls this while shrinking slots, before removing the stack.
+            // Recount once after all callbacks have finished instead of incrementing/decrementing.
+            BondWillState.requestEquipmentRefresh(player.getUUID());
+        }
     }
 
     /**
@@ -149,71 +164,4 @@ public class BondWillItem extends Item implements ICurioItem {
                 ComponentUtils.gold(String.format(Locale.ROOT, "%.2f", BondWillConfig.OUT_OF_COMBAT_TICKS.get() / 20.0))));
     }
 
-    /**
-     * 装备饰品时触发
-     * 
-     * 【功能】
-     * 将玩家UUID添加到装备计数器中，允许同时装备多个该饰品
-     * （虽然通常饰品槽位有限，但这样设计支持未来扩展）
-     */
-    @Override
-    public void onEquip(SlotContext slotContext, ItemStack prevStack, ItemStack stack) {
-        if (slotContext.entity() instanceof ServerPlayer player) {
-            BondWillState.addEquipped(player.getUUID());
-            sendSettingsPacketToClient(player, stack);
-        }
-    }
-
-    /**
-     * 卸下饰品时触发
-     * 
-     * 【清理逻辑】
-     * 1. 减少装备计数
-     * 2. 如果玩家不再装备任何该饰品，清除所有状态：
-     *    - 取消隐身效果
-     *    - 清空伤害加成
-     *    - 清除时停状态
-     * 3. 向客户端发送清理包，同步UI显示
-     * 
-     * 【重要】
-     * 必须清理服务端和客户端两边的状态，否则会出现UI残留或状态不同步的问题
-     */
-    @Override
-    public void onUnequip(SlotContext slotContext, ItemStack newStack, ItemStack stack) {
-        if (slotContext.entity() instanceof ServerPlayer player) {
-            BondWillState.removeEquipped(player.getUUID());
-            if (!BondWillState.isEquipped(player.getUUID())) {
-                BondWillState.clearActiveState(player);
-                // 清理客户端状态
-                sendClearPacketToClient(player);
-            }
-        }
-    }
-    
-    /**
-     * 向客户端发送清理包
-     * 
-     * 【数据包内容】
-     * 将所有状态值重置为初始状态：
-     * - 进度、加成、最大值：0.0F
-     * - 激活状态、装备状态：false
-     * - 冷却时间：0
-     * 
-     * 这确保客户端HUD显示正确清除
-     */
-    private void sendClearPacketToClient(ServerPlayer player) {
-        ModNetwork.CHANNEL.sendTo(
-            new BondWillSyncPacket(0.0F, 0.0F, 0.0F, false, false, 0, false, 0.0F, new net.minecraft.nbt.CompoundTag()),
-            player.connection.connection,
-            net.minecraftforge.network.NetworkDirection.PLAY_TO_CLIENT
-        );
-    }
-
-    private void sendSettingsPacketToClient(ServerPlayer player, ItemStack stack) {
-        ModNetwork.CHANNEL.sendTo(
-            new BondWillSyncPacket(0.0F, 0.0F, BondWillConfig.MAX_BONUS.get().floatValue(), false, true, 0, false, 0.0F, BondWillSettings.copySettings(stack)),
-            player.connection.connection,
-            net.minecraftforge.network.NetworkDirection.PLAY_TO_CLIENT
-        );
-    }
 }

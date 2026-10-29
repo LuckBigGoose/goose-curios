@@ -5,7 +5,6 @@ import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
-import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.monster.Slime;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.phys.Vec3;
@@ -21,13 +20,12 @@ import java.util.UUID;
  *
  * <p>
  * 保存实体被时停冻结前的所有状态，以便在时停结束时恢复。
- * 包括位置、旋转、速度、AI状态、重力状态等。
+ * 包括位置、旋转和速度；不修改实体持久化的AI和重力开关。
  * </p>
  *
  * <p><b>状态保存策略：</b></p>
  * <ul>
  *   <li>基础状态：位置、旋转、速度</li>
- *   <li>实体属性：AI状态、重力状态</li>
  *   <li>多部件实体：保存每个部件的状态（如末影龙）</li>
  *   <li>特殊实体：史莱姆的挤压动画</li>
  * </ul>
@@ -43,9 +41,6 @@ import java.util.UUID;
  * @see BondWillTimeStopManager 时停管理器
  */
 public class BondWillFrozenEntityState {
-    /** 时停拥有者UUID（用于多玩家时停时区分冻结实体归属，见 S1 修复） */
-    private final UUID owner;
-
     /** 实体UUID */
     private final UUID entityUuid;
 
@@ -57,12 +52,6 @@ public class BondWillFrozenEntityState {
 
     /** 实体姿态状态 */
     private final EntityPoseState pose;
-
-    /** 冻结前的AI状态（仅Mob） */
-    private final boolean wasNoAi;
-
-    /** 冻结前的重力状态 */
-    private final boolean hadNoGravity;
 
     /** 多部件实体的部件姿态列表 */
     private final List<EntityPoseState> partPoses;
@@ -78,22 +67,14 @@ public class BondWillFrozenEntityState {
      * </p>
      *
      * @param entity 要冻结的实体
-     * @param owner 触发时停的玩家UUID（用于多玩家时停时区分归属）
      */
-    public BondWillFrozenEntityState(Entity entity, UUID owner) {
-        this.owner = owner;
+    public BondWillFrozenEntityState(Entity entity) {
         this.entityUuid = entity.getUUID();
         this.dimension = entity.level().dimension();
         this.motion = entity.getDeltaMovement();
         this.pose = new EntityPoseState(entity);
-        this.wasNoAi = entity instanceof Mob mob && mob.isNoAi();
-        this.hadNoGravity = entity.isNoGravity();
         this.partPoses = captureParts(entity);
         this.entityRef = new WeakReference<>(entity);
-    }
-
-    public UUID owner() {
-        return owner;
     }
 
     public UUID entityUuid() {
@@ -110,14 +91,6 @@ public class BondWillFrozenEntityState {
 
     public EntityPoseState pose() {
         return pose;
-    }
-
-    public boolean wasNoAi() {
-        return wasNoAi;
-    }
-
-    public boolean hadNoGravity() {
-        return hadNoGravity;
     }
 
     public List<EntityPoseState> partPoses() {
