@@ -4,99 +4,818 @@ import com.luckgoose.goosecurios.compat.tacz.bondwill.BondWillSettings;
 import com.luckgoose.goosecurios.item.BondWillItem;
 import com.luckgoose.goosecurios.network.BondWillSettingsUpdatePacket;
 import com.luckgoose.goosecurios.network.ModNetwork;
+import com.mojang.blaze3d.vertex.PoseStack;
 import net.minecraft.client.gui.GuiGraphics;
-import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.resources.sounds.SimpleSoundInstance;
 import net.minecraft.network.chat.Component;
-import net.minecraft.world.item.ItemStack;
+import net.minecraft.sounds.SoundEvents;
+import net.minecraft.util.Mth;
+import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.inventory.AbstractContainerMenu;
 import net.minecraft.world.inventory.Slot;
+import net.minecraft.world.item.ItemStack;
+import org.lwjgl.glfw.GLFW;
+import top.theillusivec4.curios.common.inventory.CurioSlot;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
 
 /**
- * 邦德的意志设置界面
- * 
- * <p>提供游戏内UI界面让玩家配置邦德的意志饰品的特效开关
- * 
- * <p>可配置选项：
- * <ul>
- *   <li>时停降饱和度：是否显示时停的灰度效果</li>
- *   <li>时停扭曲：是否显示时停的模糊扭曲效果</li>
- *   <li>射击音效：是否播放射击冲击音效</li>
- *   <li>射击特效：是否显示射击冲击特效</li>
- *   <li>爆头准星：是否显示爆头辅助准星</li>
- * </ul>
- * 
- * <p>界面特点：
- * <ul>
- *   <li>暖色调复古风格</li>
- *   <li>实时保存配置</li>
- *   <li>通过NBT存储在物品上</li>
- * </ul>
- * 
- * @author luckgoose
+ * 承载着邦德的意志特效设置界面（双翼 3D 战术悬浮卡片风格，与罪业怒火 UI 保持统一视觉语言）。
  */
 public class BondWillSettingsScreen extends Screen {
-    private static final int PANEL_WIDTH = 320;
-    private static final int PANEL_HEIGHT = 274;  // 增加高度以容纳第5个选项
-    private static final int BORDER = 0xCC2A1810;
-    private static final int PANEL = 0xEE1C1512;
-    private static final int ROW = 0xFF2D221C;
-    private static final int ROW_ALT = 0xFF382A22;
-    private static final int ACCENT = 0xFFFFB347;
-    private static final int TEXT = 0xFFFFF3D0;
-    private static final int MUTED = 0xFFBFAE91;
+    private static final String PREFIX = "gui.goose_curios.bond_will_settings.";
+
+    // Shared tactical obsidian + crimson + emerald palette
+    private static final int CARD_BG = 0xFF0D1015;
+    private static final int CARD_BG_TOP = 0xFF131720;
+    private static final int CARD_BORDER = 0xFF2B313C;
+    private static final int CARD_BEVEL = 0xFF475060;
+    private static final int DIVIDER = 0xFF232833;
+    private static final int ROW_BG = 0xFF151922;
+    private static final int ROW_HOVER = 0xFF202735;
+    private static final int SLOT_BG = 0xFF0A0C11;
+    private static final int BTN_BG = 0xFF141820;
+    private static final int BTN_HOVER = 0xFF212836;
+    private static final int ACCENT = 0xFFFF4D5A;
+    private static final int ACCENT_SOFT = 0xFF33171D;
+    private static final int ACCENT_TEXT = 0xFF140708;
+    private static final int COMPLETE = 0xFF6EE7B7;
+    private static final int COMPLETE_SOFT = 0xFF132D26;
+    private static final int TEXT = 0xFFE9EDF2;
+    private static final int MUTED = 0xFF9AA3B2;
+    private static final int DIM = 0xFF646E7E;
+    private static final int LED_EMPTY = 0xFF222731;
+
+    private static final int[][] NAV_GLYPHS = {
+            {1, 1, 1, 1, 0, 1, 1, 1, 1}, // ALL FX
+            {0, 1, 0, 1, 1, 1, 0, 1, 0}, // TIME STOP
+            {1, 0, 0, 1, 1, 0, 1, 1, 1}, // COMBAT FX
+            {1, 0, 1, 0, 1, 0, 1, 0, 1}, // BACK
+    };
+
+    enum SettingOption {
+        DESATURATION("01", "desaturation", "desaturation_hint", 1, true),
+        DISTORTION("02", "distortion", "distortion_hint", 1, true),
+        SHOT_SOUND("03", "shot_sound", "shot_sound_hint", 2, true),
+        SHOT_EFFECT("04", "shot_effect", "shot_effect_hint", 2, true),
+        HITBOX_DISPLAY("05", "hitbox_display", "hitbox_display_hint", 2, false);
+
+        final String code;
+        final String labelKey;
+        final String hintKey;
+        final int categoryTab;
+        final boolean defaultValue;
+
+        SettingOption(String code, String labelKey, String hintKey, int categoryTab, boolean defaultValue) {
+            this.code = code;
+            this.labelKey = labelKey;
+            this.hintKey = hintKey;
+            this.categoryTab = categoryTab;
+            this.defaultValue = defaultValue;
+        }
+
+        boolean isEnabled(ItemStack stack) {
+            return switch (this) {
+                case DESATURATION -> BondWillSettings.isTimeStopDesaturationEnabled(stack);
+                case DISTORTION -> BondWillSettings.isTimeStopDistortionEnabled(stack);
+                case SHOT_SOUND -> BondWillSettings.isShotSoundEnabled(stack);
+                case SHOT_EFFECT -> BondWillSettings.isShotEffectEnabled(stack);
+                case HITBOX_DISPLAY -> BondWillSettings.isHitboxDisplayEnabled(stack);
+            };
+        }
+
+        void setEnabled(ItemStack stack, boolean enabled) {
+            switch (this) {
+                case DESATURATION -> BondWillSettings.setTimeStopDesaturationEnabled(stack, enabled);
+                case DISTORTION -> BondWillSettings.setTimeStopDistortionEnabled(stack, enabled);
+                case SHOT_SOUND -> BondWillSettings.setShotSoundEnabled(stack, enabled);
+                case SHOT_EFFECT -> BondWillSettings.setShotEffectEnabled(stack, enabled);
+                case HITBOX_DISPLAY -> BondWillSettings.setHitboxDisplayEnabled(stack, enabled);
+            }
+        }
+    }
 
     private final Screen parent;
     private final ItemStack stack;
     private final AbstractContainerMenu menu;
     private final Slot slot;
-    private Button desaturationButton;
-    private Button distortionButton;
-    private Button shotSoundButton;
-    private Button shotEffectButton;
-    private Button hitboxDisplayButton;  // 新增碰撞箱按钮
+    private final TacticalPanelTarget panelTarget = new TacticalPanelTarget();
+
+    private int tab;
+    private boolean use3D = true;
+    private boolean spacious = true;
+    private int stageW;
+    private int topX, topY, topW, topH;
+    private int leftX, coreY, leftW, coreH;
+    private int navTopY, navCardH, navGap;
+    private int mainX, mainY, mainW, mainH;
+    private int listTop, listBottom;
+    private int totalContentHeight;
+    private double scroll;
+    private double scrollTarget;
+    private boolean draggingScrollbar;
+
+    private Rect resetButtonRect = new Rect(0, 0, 0, 0);
+    private final List<RowLayout> visibleRows = new ArrayList<>();
+
+    // Motion & animation state
+    private float elapsedSeconds;
+    private float tabTransition = 1.0F;
+    private float contentFade = 1.0F;
+    private float activeRatioAnim;
+    private final float[] navHoverAnim = new float[4];
+    private final float[] navActiveAnim = {1.0F, 0.0F, 0.0F, 0.0F};
+    private final float[] rowHoverAnim = new float[SettingOption.values().length];
+    private final float[] toggleAnim = new float[SettingOption.values().length];
+    private float resetHoverAnim;
+    private float tiltOffsetX;
+    private float tiltOffsetY;
+    private long lastFrameNanos;
+    private boolean enteredOnce;
+
+    // Frame projections
+    private TacticalPanelProjection topProjection;
+    private TacticalPanelProjection coreProjection;
+    private final TacticalPanelProjection[] navProjections = new TacticalPanelProjection[4];
+    private TacticalPanelProjection mainProjection;
 
     public BondWillSettingsScreen(Screen parent, AbstractContainerMenu menu, Slot slot) {
-        super(Component.translatable("gui.goose_curios.bond_will_settings.title"));
+        super(Component.translatable("item.goose_curios.bond_will"));
         this.parent = parent;
         this.menu = menu;
         this.slot = slot;
-        this.stack = slot.getItem().copy();
-        BondWillSettings.writeDefaultsIfMissing(this.stack);
+        ItemStack source = slot != null ? slot.getItem() : ItemStack.EMPTY;
+        this.stack = source != null ? source.copy() : ItemStack.EMPTY;
+        if (!this.stack.isEmpty()) {
+            BondWillSettings.writeDefaultsIfMissing(this.stack);
+        }
+        syncInitialToggleAnimations();
+    }
+
+    private void syncInitialToggleAnimations() {
+        int enabled = 0;
+        for (SettingOption option : SettingOption.values()) {
+            boolean on = isOptionEnabled(option);
+            toggleAnim[option.ordinal()] = on ? 1.0F : 0.0F;
+            if (on) {
+                enabled++;
+            }
+        }
+        activeRatioAnim = (float) enabled / SettingOption.values().length;
     }
 
     @Override
     protected void init() {
-        int panelX = (width - PANEL_WIDTH) / 2;
-        int panelY = (height - PANEL_HEIGHT) / 2;
-        desaturationButton = Button.builder(valueLabel(BondWillSettings.isTimeStopDesaturationEnabled(stack)), button -> toggleDesaturation()).bounds(panelX + 190, panelY + 48, 92, 20).build();
-        distortionButton = Button.builder(valueLabel(BondWillSettings.isTimeStopDistortionEnabled(stack)), button -> toggleDistortion()).bounds(panelX + 190, panelY + 84, 92, 20).build();
-        shotSoundButton = Button.builder(valueLabel(BondWillSettings.isShotSoundEnabled(stack)), button -> toggleShotSound()).bounds(panelX + 190, panelY + 120, 92, 20).build();
-        shotEffectButton = Button.builder(valueLabel(BondWillSettings.isShotEffectEnabled(stack)), button -> toggleShotEffect()).bounds(panelX + 190, panelY + 156, 92, 20).build();
-        hitboxDisplayButton = Button.builder(valueLabel(BondWillSettings.isHitboxDisplayEnabled(stack)), button -> toggleHitboxDisplay()).bounds(panelX + 190, panelY + 192, 92, 20).build();
-        addRenderableWidget(desaturationButton);
-        addRenderableWidget(distortionButton);
-        addRenderableWidget(shotSoundButton);
-        addRenderableWidget(shotEffectButton);
-        addRenderableWidget(hitboxDisplayButton);
-        addRenderableWidget(Button.builder(Component.translatable("gui.goose_curios.bond_will_settings.done"), button -> onClose()).bounds(panelX + 92, panelY + 238, 136, 20).build());
+        clearWidgets();
+        computeLayout();
+        if (!enteredOnce) {
+            enteredOnce = true;
+            elapsedSeconds = 0.0F;
+            tabTransition = 1.0F;
+            contentFade = 1.0F;
+            activeRatioAnim = 0.0F;
+            lastFrameNanos = 0L;
+        }
+        rebuildRows();
+        rebuildProjections();
+        scrollTarget = Mth.clamp(scrollTarget, 0, maxScroll());
+        scroll = Mth.clamp(scroll, 0, maxScroll());
+    }
+
+    private void computeLayout() {
+        use3D = width >= 430 && height >= 230;
+        spacious = width >= 540 && height >= 300;
+        int outerPadX = spacious ? 28 : 16;
+        int outerPadY = spacious ? 22 : 14;
+        stageW = Math.min(548, Math.max(250, width - outerPadX * 2));
+        int stageH = Math.min(316, Math.max(168, height - outerPadY * 2));
+        int stageLeft = (width - stageW) / 2;
+        int stageTop = (height - stageH) / 2;
+
+        topH = 34;
+        topW = Math.min(stageW, Math.max(232, stageW * 58 / 100));
+        topX = stageLeft;
+        topY = stageTop;
+
+        int topGap = stageH >= 275 ? 16 : stageH >= 225 ? 11 : 7;
+        int bodyTop = topY + topH + topGap;
+        int bodyH = Math.max(110, stageH - topH - topGap);
+        int colGap = spacious ? 24 : use3D ? 16 : 8;
+        leftW = Math.min(144, Math.max(106, stageW * 26 / 100));
+        leftX = stageLeft;
+        coreY = bodyTop;
+
+        int coreGap = bodyH >= 225 ? 13 : bodyH >= 180 ? 9 : 5;
+        navGap = bodyH >= 225 ? 8 : bodyH >= 180 ? 6 : 3;
+        int minNavTotal = 4 * 16 + 3 * navGap;
+        coreH = Math.min(82, Math.max(46, Math.min(bodyH * 34 / 100, bodyH - minNavTotal - coreGap)));
+
+        navTopY = coreY + coreH + coreGap;
+        int availNavH = Math.max(64, (coreY + bodyH) - navTopY);
+        navCardH = Math.min(31, Math.max(15, (availNavH - navGap * 3) / 4));
+
+        mainX = leftX + leftW + colGap;
+        mainY = bodyTop;
+        mainW = Math.max(136, stageW - leftW - colGap);
+        mainH = bodyH;
+
+        int headerBottom = 43;
+        listTop = headerBottom + 6;
+        listBottom = Math.max(listTop, mainH - 18);
+
+        int resetW = Math.max(48, font.width(Component.translatable(PREFIX + "reset")) + 12);
+        resetButtonRect = new Rect(mainW - 10 - resetW, 17, resetW, 15);
+    }
+
+    private void rebuildRows() {
+        visibleRows.clear();
+        List<SettingOption> options = optionsForTab(tab);
+        int rowH = spacious ? 33 : 29;
+        int rowGap = spacious ? 5 : 4;
+        int y = 1;
+        for (SettingOption option : options) {
+            visibleRows.add(new RowLayout(option, y, rowH));
+            y += rowH + rowGap;
+        }
+        totalContentHeight = Math.max(0, y - (options.isEmpty() ? 0 : rowGap) + 2);
+        scrollTarget = Mth.clamp(scrollTarget, 0, maxScroll());
+        scroll = Mth.clamp(scroll, 0, maxScroll());
+    }
+
+    static List<SettingOption> optionsForTab(int tab) {
+        List<SettingOption> result = new ArrayList<>();
+        for (SettingOption option : SettingOption.values()) {
+            if (tab == 0 || option.categoryTab == tab) {
+                result.add(option);
+            }
+        }
+        return List.copyOf(result);
+    }
+
+    private void rebuildProjections() {
+        float focal = Math.max(360.0F, Math.max(stageW, 340) * 1.08F);
+        float baseLeftYaw = use3D ? 10.0F + tiltOffsetX : 0.0F;
+        float baseMainYaw = use3D ? -6.5F + tiltOffsetX : 0.0F;
+        float basePitch = use3D ? 1.1F + tiltOffsetY : 0.0F;
+
+        float topIn = entranceCurve(0.00F);
+        topProjection = new TacticalPanelProjection(width, height,
+                topX - (1.0F - topIn) * 18.0F, topY - (1.0F - topIn) * 6.0F,
+                topW, topH, 1.0F, 0.5F,
+                baseLeftYaw + (use3D ? (1.0F - topIn) * 8.0F : 0.0F), basePitch, focal);
+
+        float coreIn = entranceCurve(0.04F);
+        coreProjection = new TacticalPanelProjection(width, height,
+                leftX - (1.0F - coreIn) * 20.0F, coreY,
+                leftW, coreH, 1.0F, 0.5F,
+                baseLeftYaw + (use3D ? (1.0F - coreIn) * 8.0F : 0.0F), basePitch, focal);
+
+        int backY = Math.max(navTopY + 3 * (navCardH + navGap), coreY + mainH - navCardH);
+        for (int i = 0; i < 4; i++) {
+            int y = i == 3 ? backY : navTopY + i * (navCardH + navGap);
+            float navIn = entranceCurve(0.08F + i * 0.035F);
+            float slideRight = navHoverAnim[i] * 3.0F + navActiveAnim[i] * 4.5F;
+            float navYaw = baseLeftYaw
+                    + (use3D ? (1.0F - navIn) * 9.0F - navHoverAnim[i] * 1.4F - navActiveAnim[i] * 1.6F : 0.0F);
+            navProjections[i] = new TacticalPanelProjection(width, height,
+                    leftX - (1.0F - navIn) * 22.0F + slideRight, y,
+                    leftW, navCardH, 1.0F, 0.5F, navYaw, basePitch, focal);
+        }
+
+        float mainIn = entranceCurve(0.05F);
+        float tabEase = easeOutCubic(tabTransition);
+        float mainOffsetX = (1.0F - mainIn) * 24.0F + (1.0F - tabEase) * 10.0F;
+        float mainOffsetY = (1.0F - tabEase) * 7.0F;
+        float mainYaw = baseMainYaw
+                - (use3D ? (1.0F - mainIn) * 8.0F + (1.0F - tabEase) * 5.0F : 0.0F);
+        mainProjection = new TacticalPanelProjection(width, height,
+                mainX + mainOffsetX, mainY + mainOffsetY, mainW, mainH,
+                0.0F, 0.5F, mainYaw, basePitch, focal);
+    }
+
+    @Override
+    public void tick() {
+        if (minecraft == null || minecraft.player == null || minecraft.player.containerMenu != menu
+                || slot == null || !(slot.getItem().getItem() instanceof BondWillItem)) {
+            onClose();
+        }
     }
 
     @Override
     public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
-        renderBackground(graphics);
-        int panelX = (width - PANEL_WIDTH) / 2;
-        int panelY = (height - PANEL_HEIGHT) / 2;
-        graphics.fill(panelX - 2, panelY - 2, panelX + PANEL_WIDTH + 2, panelY + PANEL_HEIGHT + 2, BORDER);
-        graphics.fill(panelX, panelY, panelX + PANEL_WIDTH, panelY + PANEL_HEIGHT, PANEL);
-        graphics.fill(panelX, panelY, panelX + PANEL_WIDTH, panelY + 2, ACCENT);
-        graphics.drawCenteredString(font, title, width / 2, panelY + 16, TEXT);
-        drawRow(graphics, panelX + 20, panelY + 42, ROW, Component.translatable("gui.goose_curios.bond_will_settings.desaturation"), Component.translatable("gui.goose_curios.bond_will_settings.desaturation_hint"));
-        drawRow(graphics, panelX + 20, panelY + 78, ROW_ALT, Component.translatable("gui.goose_curios.bond_will_settings.distortion"), Component.translatable("gui.goose_curios.bond_will_settings.distortion_hint"));
-        drawRow(graphics, panelX + 20, panelY + 114, ROW, Component.translatable("gui.goose_curios.bond_will_settings.shot_sound"), Component.translatable("gui.goose_curios.bond_will_settings.shot_sound_hint"));
-        drawRow(graphics, panelX + 20, panelY + 150, ROW_ALT, Component.translatable("gui.goose_curios.bond_will_settings.shot_effect"), Component.translatable("gui.goose_curios.bond_will_settings.shot_effect_hint"));
-        drawRow(graphics, panelX + 20, panelY + 186, ROW, Component.translatable("gui.goose_curios.bond_will_settings.hitbox_display"), Component.translatable("gui.goose_curios.bond_will_settings.hitbox_display_hint"));
-        super.render(graphics, mouseX, mouseY, partialTick);
+        float dt = updateMotion(mouseX, mouseY);
+        rebuildProjections();
+
+        // Atmospheric backdrop
+        graphics.fillGradient(0, 0, width, height, 0xCC06080C, 0xD80A0D13);
+        int bgGlowW = Math.min(width, stageW + 140);
+        int bgGlowX = (width - bgGlowW) / 2;
+        graphics.fillGradient(bgGlowX, Math.max(0, topY - 24), bgGlowX + bgGlowW,
+                Math.min(height, mainY + mainH + 24), 0x16FF4D5A, 0x00000000);
+
+        TacticalPanelProjection.LocalPoint mainLocal = mainProjection.hitTest(mouseX, mouseY);
+        int localMx = mainLocal != null ? (int) mainLocal.x() : -10000;
+        int localMy = mainLocal != null ? (int) mainLocal.y() : -10000;
+
+        float fast = 1.0F - (float) Math.exp(-dt * 16.0F);
+        boolean resetHovered = resetButtonRect.contains(localMx, localMy);
+        resetHoverAnim += ((resetHovered ? 1.0F : 0.0F) - resetHoverAnim) * fast;
+
+        int hoveredRowIndex = -1;
+        if (localMx >= 8 && localMx < mainW - 10 && localMy >= listTop && localMy < listBottom) {
+            double contentY = localMy - listTop + scroll;
+            for (RowLayout row : visibleRows) {
+                if (contentY >= row.y() && contentY < row.y() + row.height()) {
+                    hoveredRowIndex = row.option().ordinal();
+                    break;
+                }
+            }
+        }
+        for (int i = 0; i < rowHoverAnim.length; i++) {
+            float target = i == hoveredRowIndex ? 1.0F : 0.0F;
+            rowHoverAnim[i] += (target - rowHoverAnim[i]) * fast;
+        }
+
+        // Render floating 3D cards (staggered entrance alpha + inward dual-wing perspective)
+        final int hoveredRow = hoveredRowIndex;
+        float topAlpha = 0.94F * entranceCurve(0.00F);
+        panelTarget.renderCard(graphics, minecraft, width, height, topProjection, -4.0F, 6.0F, topAlpha, use3D,
+                (ox, oy) -> drawTopIdentityCard(graphics, ox, oy));
+
+        float coreAlpha = 0.94F * entranceCurve(0.04F);
+        panelTarget.renderCard(graphics, minecraft, width, height, coreProjection, -5.0F, 7.0F, coreAlpha, use3D,
+                (ox, oy) -> drawCoreCard(graphics, ox, oy, hoveredRow));
+
+        for (int i = 0; i < 4; i++) {
+            final int idx = i;
+            float navAlpha = 0.93F * entranceCurve(0.08F + i * 0.035F);
+            panelTarget.renderCard(graphics, minecraft, width, height, navProjections[i], -4.0F, 6.0F, navAlpha, use3D,
+                    (ox, oy) -> drawNavCard(graphics, ox, oy, idx));
+        }
+
+        float mainAlpha = 0.95F * entranceCurve(0.05F) * (0.35F + 0.65F * easeOutCubic(tabTransition));
+        panelTarget.renderCard(graphics, minecraft, width, height, mainProjection, 6.0F, 8.0F, mainAlpha, use3D,
+                (ox, oy) -> drawMainCard(graphics, ox, oy, localMx, localMy));
+    }
+
+    private float updateMotion(int mouseX, int mouseY) {
+        long now = System.nanoTime();
+        float dt = lastFrameNanos == 0L ? 0.016F : Mth.clamp((now - lastFrameNanos) / 1_000_000_000.0F, 0.001F, 0.05F);
+        lastFrameNanos = now;
+
+        elapsedSeconds += dt;
+        tabTransition = Math.min(1.0F, tabTransition + dt / 0.24F);
+        contentFade = Math.min(1.0F, contentFade + dt / 0.18F);
+
+        int hoveredNav = -1;
+        for (int i = 0; i < 4; i++) {
+            if (navProjections[i] != null && navProjections[i].hitTest(mouseX, mouseY) != null) {
+                hoveredNav = i;
+                break;
+            }
+        }
+
+        float smooth = 1.0F - (float) Math.exp(-dt * 12.0F);
+        float fast = 1.0F - (float) Math.exp(-dt * 16.0F);
+
+        float targetX = use3D && width > 0 ? Mth.clamp(((float) mouseX / width - 0.5F) * 2.0F, -1.0F, 1.0F) * 2.2F : 0.0F;
+        float targetY = use3D && height > 0 ? Mth.clamp(((float) mouseY / height - 0.5F) * 2.0F, -1.0F, 1.0F) * -1.4F : 0.0F;
+        tiltOffsetX += (targetX - tiltOffsetX) * smooth;
+        tiltOffsetY += (targetY - tiltOffsetY) * smooth;
+
+        for (int i = 0; i < 4; i++) {
+            float targetHover = hoveredNav == i ? 1.0F : 0.0F;
+            float targetActive = (i < 3 && tab == i) ? 1.0F : 0.0F;
+            navHoverAnim[i] += (targetHover - navHoverAnim[i]) * fast;
+            navActiveAnim[i] += (targetActive - navActiveAnim[i]) * smooth;
+        }
+
+        int enabled = 0;
+        for (SettingOption option : SettingOption.values()) {
+            boolean on = isOptionEnabled(option);
+            if (on) {
+                enabled++;
+            }
+            float targetToggle = on ? 1.0F : 0.0F;
+            int idx = option.ordinal();
+            toggleAnim[idx] += (targetToggle - toggleAnim[idx]) * fast;
+            if (Math.abs(targetToggle - toggleAnim[idx]) < 0.004F) {
+                toggleAnim[idx] = targetToggle;
+            }
+        }
+        float targetRatio = (float) enabled / SettingOption.values().length;
+        activeRatioAnim += (targetRatio - activeRatioAnim) * (1.0F - (float) Math.exp(-dt * 8.0F));
+
+        if (!draggingScrollbar) {
+            scrollTarget = Mth.clamp(scrollTarget, 0, maxScroll());
+            scroll += (scrollTarget - scroll) * fast;
+            if (Math.abs(scrollTarget - scroll) < 0.15D) {
+                scroll = scrollTarget;
+            }
+        }
+        return dt;
+    }
+
+    private void drawTopIdentityCard(GuiGraphics graphics, int ox, int oy) {
+        drawCardFrame(graphics, ox, oy, topW, topH, true);
+        if (!stack.isEmpty()) {
+            graphics.renderItem(stack, ox + 8, oy + 3);
+        }
+        drawFitted(graphics, Component.translatable("item.goose_curios.bond_will"),
+                ox + 28, oy + 7, topW - 36, TEXT);
+        graphics.fill(ox + 8, oy + 21, ox + topW - 10, oy + 22, DIVIDER);
+
+        String holder = minecraft != null && minecraft.player != null ? minecraft.player.getName().getString() : "-";
+        String slotTag = formatSlotTag();
+        String syncTag = "SYNC // LIVE";
+        float pulse = 0.70F + 0.30F * (float) Math.sin(elapsedSeconds * 3.5F);
+        int syncColor = lerpColor(0xFF9E333C, ACCENT, pulse);
+
+        int infoY = oy + 24;
+        int syncW = scaledWidth(syncTag, 0.72F);
+        int leftAvail = Math.max(20, topW - 18 - syncW - 10);
+        drawIdentityMeta(graphics, ox + 8, infoY, leftAvail, holder, slotTag, 0.72F);
+        int dotX = ox + topW - 8 - syncW - 6;
+        graphics.fill(dotX, infoY + 1, dotX + 3, infoY + 4, syncColor);
+        drawScaledString(graphics, syncTag, ox + topW - 8 - syncW, infoY, syncColor, 0.72F);
+    }
+
+    private void drawIdentityMeta(GuiGraphics graphics, int x, int y, int maxWidth,
+                                  String holder, String slotTag, float scale) {
+        String holderLabel = "HOLDER";
+        String slotLabel = "SLOT";
+        String sep = " // ";
+        int holderLabelW = scaledWidth(holderLabel, scale);
+        int slotLabelW = scaledWidth(slotLabel, scale);
+        int sepW = scaledWidth(sep, scale);
+        int gap = 7;
+
+        int cursor = x;
+        int maxRight = x + maxWidth;
+
+        if (cursor + holderLabelW <= maxRight) {
+            drawScaledString(graphics, holderLabel, cursor, y, ACCENT, scale);
+            cursor += holderLabelW;
+        }
+        if (cursor + sepW <= maxRight) {
+            drawScaledString(graphics, sep, cursor, y, DIM, scale);
+            cursor += sepW;
+        }
+
+        int slotBlockMin = gap + slotLabelW + sepW + Math.min(scaledWidth(slotTag, scale), 34);
+        int holderBudget = Math.max(12, maxRight - cursor - slotBlockMin);
+        int holderNatural = scaledWidth(holder, scale);
+        if (holderNatural <= holderBudget) {
+            drawScaledString(graphics, holder, cursor, y, TEXT, scale);
+            cursor += holderNatural;
+        } else {
+            drawScaledFitted(graphics, holder, cursor, y, holderBudget, TEXT, scale);
+            cursor += holderBudget;
+        }
+
+        cursor += gap;
+        if (cursor + slotLabelW >= maxRight) {
+            return;
+        }
+        drawScaledString(graphics, slotLabel, cursor, y, ACCENT, scale);
+        cursor += slotLabelW;
+        if (cursor + sepW >= maxRight) {
+            return;
+        }
+        drawScaledString(graphics, sep, cursor, y, DIM, scale);
+        cursor += sepW;
+
+        int slotAvail = maxRight - cursor;
+        if (slotAvail > 4) {
+            drawScaledFitted(graphics, slotTag, cursor, y, slotAvail, TEXT, scale);
+        }
+    }
+
+    private String formatSlotTag() {
+        if (slot instanceof CurioSlot curioSlot) {
+            return "CURIOS:" + curioSlot.getIdentifier().toUpperCase(Locale.ROOT) + "[" + curioSlot.getSlotIndex() + "]";
+        }
+        if (slot != null && slot.container instanceof Inventory) {
+            return "INV[" + slot.getContainerSlot() + "]";
+        }
+        return "SLOT[" + (slot != null ? slot.index : 0) + "]";
+    }
+
+    private void drawCoreCard(GuiGraphics graphics, int ox, int oy, int hoveredRowIndex) {
+        drawCardFrame(graphics, ox, oy, leftW, coreH, true);
+        drawAccentBadge(graphics, ox, oy, "BOND // CORE");
+
+        int enabled = enabledCount();
+        int total = SettingOption.values().length;
+        boolean defaultProfile = isDefaultProfile();
+
+        int labelY = oy + 19;
+        drawScaledString(graphics, Component.translatable(PREFIX + "active_label").getString(), ox + 9, labelY, MUTED, 0.78F);
+        String profileLabel = Component.translatable(PREFIX + "profile_label").getString();
+        drawScaledString(graphics, profileLabel, ox + leftW - 9 - scaledWidth(profileLabel, 0.78F), labelY, MUTED, 0.78F);
+
+        int numY = oy + 29;
+        String numStr = Integer.toString(enabled);
+        drawScaledString(graphics, numStr, ox + 9, numY, TEXT, 1.55F);
+        drawScaledString(graphics, " / " + total, ox + 9 + scaledWidth(numStr, 1.55F), numY + 4, MUTED, 0.90F);
+
+        String profileValue = Component.translatable(PREFIX + (defaultProfile ? "profile_default" : "profile_custom")).getString();
+        drawScaledString(graphics, profileValue, ox + leftW - 9 - font.width(profileValue), numY + 4,
+                defaultProfile ? COMPLETE : ACCENT, 1.0F);
+
+        int barY = oy + coreH - 12;
+        if (coreH >= 64) {
+            drawScaledString(graphics, "MODULES", ox + 9, barY - 8, DIM, 0.72F);
+            String pctText = Math.round(activeRatioAnim * 100.0F) + "%";
+            drawScaledString(graphics, pctText, ox + leftW - 9 - scaledWidth(pctText, 0.75F), barY - 8, TEXT, 0.75F);
+        }
+        drawModuleLedBar(graphics, ox + 9, barY, leftW - 18, 5, hoveredRowIndex);
+    }
+
+    private void drawModuleLedBar(GuiGraphics graphics, int x, int y, int w, int h, int hoveredRowIndex) {
+        int segments = SettingOption.values().length;
+        int gap = 3;
+        int segW = Math.max(4, (w - gap * (segments - 1)) / segments);
+        for (int i = 0; i < segments; i++) {
+            int sx = x + i * (segW + gap);
+            int right = i == segments - 1 ? x + w : Math.min(x + w, sx + segW);
+            float on = toggleAnim[i];
+            int fill = lerpColor(LED_EMPTY, COMPLETE, on);
+            if (i == hoveredRowIndex) {
+                fill = lerpColor(fill, 0xFFFFFFFF, 0.25F);
+            }
+            graphics.fill(sx, y, right, y + h, fill);
+        }
+    }
+
+    private void drawNavCard(GuiGraphics graphics, int ox, int oy, int index) {
+        float h = navHoverAnim[index];
+        float a = navActiveAnim[index];
+
+        int bg = lerpColor(lerpColor(CARD_BG, BTN_HOVER, h), ACCENT_SOFT, a);
+        int border = lerpColor(lerpColor(CARD_BORDER, CARD_BEVEL, h), ACCENT, a);
+        int accentBar = lerpColor(lerpColor(CARD_BORDER, CARD_BEVEL, h), ACCENT, a);
+
+        graphics.fill(ox, oy, ox + leftW, oy + navCardH, bg);
+        drawOutline(graphics, ox, oy, leftW, navCardH, border);
+        graphics.fill(ox, oy, ox + 3, oy + navCardH, accentBar);
+
+        String titleKey = switch (index) {
+            case 0 -> "tab_all";
+            case 1 -> "tab_timestop";
+            case 2 -> "tab_combat";
+            default -> "back";
+        };
+        String subCode = switch (index) {
+            case 0 -> "01 // ALL FX";
+            case 1 -> "02 // TIME STOP";
+            case 2 -> "03 // COMBAT";
+            default -> "ESC // BACK";
+        };
+
+        int textX = ox + 10;
+        int textMaxW = leftW - 30;
+        int titleColor = lerpColor(TEXT, 0xFFFFFFFF, Math.max(h, a));
+        if (navCardH >= 24) {
+            drawScaledString(graphics, subCode, textX, oy + 4, lerpColor(DIM, ACCENT, a), 0.72F);
+            drawFitted(graphics, Component.translatable(PREFIX + titleKey), textX, oy + navCardH - 12, textMaxW, titleColor);
+        } else {
+            drawFitted(graphics, Component.translatable(PREFIX + titleKey), textX, oy + (navCardH - 8) / 2, textMaxW, titleColor);
+        }
+
+        drawDotGlyph(graphics, ox + leftW - 15, oy + (navCardH - 9) / 2, NAV_GLYPHS[index],
+                lerpColor(lerpColor(DIM, MUTED, h), ACCENT, a));
+    }
+
+    private void drawMainCard(GuiGraphics graphics, int ox, int oy, int localMx, int localMy) {
+        drawCardFrame(graphics, ox, oy, mainW, mainH, true);
+        drawAccentBadge(graphics, ox, oy, String.format(Locale.ROOT, "MODULE // 0%d", tab + 1));
+
+        String headerTitleKey = switch (tab) {
+            case 1 -> "tab_timestop";
+            case 2 -> "tab_combat";
+            default -> "tab_all";
+        };
+        drawFitted(graphics, Component.translatable(PREFIX + headerTitleKey),
+                ox + 10, oy + 20, Math.max(40, resetButtonRect.x() - 18), TEXT);
+
+        // Tactical Reset-to-Defaults button
+        boolean isDefault = isDefaultProfile();
+        int resetBg = lerpColor(isDefault ? BTN_BG : ACCENT_SOFT, BTN_HOVER, resetHoverAnim);
+        int resetBorder = lerpColor(isDefault ? CARD_BORDER : ACCENT, isDefault ? CARD_BEVEL : 0xFFFFFFFF, resetHoverAnim * 0.65F);
+        int rx = ox + resetButtonRect.x();
+        int ry = oy + resetButtonRect.y();
+        graphics.fill(rx, ry, rx + resetButtonRect.w(), ry + resetButtonRect.h(), resetBg);
+        drawOutline(graphics, rx, ry, resetButtonRect.w(), resetButtonRect.h(), resetBorder);
+        Component resetText = Component.translatable(PREFIX + "reset");
+        int rtw = font.width(resetText);
+        graphics.drawString(font, resetText, rx + (resetButtonRect.w() - rtw) / 2, ry + 4,
+                isDefault ? lerpColor(MUTED, TEXT, resetHoverAnim) : lerpColor(ACCENT, 0xFFFFFFFF, resetHoverAnim), false);
+
+        graphics.fill(ox + 9, oy + 43, ox + mainW - 9, oy + 44, DIVIDER);
+
+        // Scrollable Setting Cards List
+        int viewTop = oy + listTop;
+        int viewBottom = oy + listBottom;
+        int contentLeft = ox + 9;
+        int contentRight = ox + mainW - (maxScroll() > 0 ? 15 : 9);
+        int contentW = Math.max(40, contentRight - contentLeft);
+
+        if (viewBottom > viewTop) {
+            graphics.enableScissor(ox + 1, viewTop, ox + mainW - 1, viewBottom);
+            for (RowLayout row : visibleRows) {
+                int ryRow = viewTop + row.y() - (int) scroll;
+                if (ryRow + row.height() < viewTop || ryRow > viewBottom) {
+                    continue;
+                }
+                drawSettingRow(graphics, row.option(), contentLeft, ryRow, contentW, row.height());
+            }
+            graphics.disableScissor();
+        }
+
+        // Scrollbar when viewport is small
+        if (maxScroll() > 0 && viewBottom > viewTop) {
+            int trackX = ox + mainW - 8;
+            int visible = viewBottom - viewTop;
+            int handle = Math.min(visible, Math.max(12, visible * visible / Math.max(1, totalContentHeight)));
+            int hy = viewTop + (int) ((visible - handle) * scroll / maxScroll());
+            graphics.fill(trackX, viewTop, trackX + 3, viewBottom, LED_EMPTY);
+            graphics.fill(trackX, hy, trackX + 3, hy + handle, draggingScrollbar ? ACCENT : MUTED);
+        }
+
+        // Footer strip
+        graphics.fill(ox + 9, oy + mainH - 18, ox + mainW - 9, oy + mainH - 17, DIVIDER);
+        String footerHint = Component.translatable(PREFIX + "footer").getString();
+        String pageIndex = String.format(Locale.ROOT, "%02d / 03", tab + 1);
+        int pageW = scaledWidth(pageIndex, 0.80F);
+        drawScaledFitted(graphics, footerHint, ox + 10, oy + mainH - 12,
+                Math.max(30, mainW - 24 - pageW), DIM, 0.78F);
+        drawScaledString(graphics, pageIndex, ox + mainW - 10 - pageW, oy + mainH - 12, MUTED, 0.80F);
+    }
+
+    private void drawSettingRow(GuiGraphics graphics, SettingOption option, int x, int y, int w, int h) {
+        int idx = option.ordinal();
+        float hover = rowHoverAnim[idx];
+        float on = toggleAnim[idx];
+
+        int bg = lerpColor(ROW_BG, ROW_HOVER, hover);
+        int baseBorder = lerpColor(CARD_BORDER, 0xFF284840, on * 0.65F);
+        int border = lerpColor(baseBorder, lerpColor(CARD_BEVEL, COMPLETE, on * 0.45F), hover);
+        int strip = lerpColor(DIM, COMPLETE, on);
+
+        graphics.fill(x, y, x + w, y + h, bg);
+        drawOutline(graphics, x, y, w, h, border);
+        graphics.fill(x, y, x + 2, y + h, strip);
+
+        // Index code
+        drawScaledString(graphics, option.code, x + 8, y + 7, lerpColor(DIM, COMPLETE, on * 0.8F), 0.78F);
+
+        // Right-side animated tactical switch + ON/OFF label
+        int switchW = 28;
+        int switchH = 12;
+        int switchX = x + w - 10 - switchW;
+        int switchY = y + (h - switchH) / 2;
+
+        boolean enabled = isOptionEnabled(option);
+        Component stateLabel = Component.translatable(PREFIX + (enabled ? "on" : "off"));
+        int stateW = font.width(stateLabel);
+        int stateX = switchX - 8 - stateW;
+        int stateY = y + (h - 8) / 2;
+        graphics.drawString(font, stateLabel, stateX, stateY, lerpColor(DIM, COMPLETE, on), false);
+
+        int trackBg = lerpColor(SLOT_BG, COMPLETE_SOFT, on);
+        int trackBorder = lerpColor(CARD_BORDER, COMPLETE, on * 0.85F);
+        graphics.fill(switchX, switchY, switchX + switchW, switchY + switchH, trackBg);
+        drawOutline(graphics, switchX, switchY, switchW, switchH, trackBorder);
+
+        int thumbW = 10;
+        int thumbH = switchH - 4;
+        int thumbTravel = switchW - 4 - thumbW;
+        int thumbX = switchX + 2 + Math.round(thumbTravel * on);
+        int thumbY = switchY + 2;
+        int thumbColor = lerpColor(MUTED, COMPLETE, on);
+        graphics.fill(thumbX, thumbY, thumbX + thumbW, thumbY + thumbH, thumbColor);
+
+        // Title & description
+        int textX = x + 24;
+        int textMaxW = Math.max(30, stateX - textX - 10);
+        int titleY = h >= 32 ? y + 6 : y + 4;
+        int hintY = h >= 32 ? y + 19 : y + 16;
+        drawFitted(graphics, Component.translatable(PREFIX + option.labelKey), textX, titleY,
+                textMaxW, lerpColor(TEXT, 0xFFFFFFFF, hover));
+        drawScaledFitted(graphics, Component.translatable(PREFIX + option.hintKey).getString(),
+                textX, hintY, textMaxW, MUTED, 0.84F);
+    }
+
+    @Override
+    public boolean mouseClicked(double mouseX, double mouseY, int button) {
+        if (button != 0) {
+            return super.mouseClicked(mouseX, mouseY, button);
+        }
+
+        // Left navigation cards
+        for (int i = 0; i < 4; i++) {
+            if (navProjections[i] != null && navProjections[i].hitTest(mouseX, mouseY) != null) {
+                playClickSound();
+                if (i == 3) {
+                    onClose();
+                } else if (tab != i) {
+                    tab = i;
+                    tabTransition = 0.0F;
+                    contentFade = 0.0F;
+                    scroll = 0;
+                    scrollTarget = 0;
+                    rebuildRows();
+                }
+                return true;
+            }
+        }
+
+        // Main card hit-test
+        if (mainProjection != null) {
+            TacticalPanelProjection.LocalPoint local = mainProjection.hitTest(mouseX, mouseY);
+            if (local != null) {
+                double lx = local.x();
+                double ly = local.y();
+
+                if (resetButtonRect.contains(lx, ly)) {
+                    playClickSound();
+                    resetDefaults();
+                    return true;
+                }
+
+                if (ly >= listTop && ly < listBottom && lx >= 8 && lx < mainW - 2) {
+                    if (lx >= mainW - 10 && maxScroll() > 0) {
+                        draggingScrollbar = true;
+                        dragScrollbar(ly);
+                        return true;
+                    }
+                    double contentY = ly - listTop + scroll;
+                    for (RowLayout row : visibleRows) {
+                        if (contentY >= row.y() && contentY < row.y() + row.height()) {
+                            playClickSound();
+                            toggleOption(row.option());
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+
+        return super.mouseClicked(mouseX, mouseY, button);
+    }
+
+    @Override
+    public boolean mouseDragged(double mouseX, double mouseY, int button, double dx, double dy) {
+        if (draggingScrollbar && button == 0 && mainProjection != null) {
+            TacticalPanelProjection.LocalPoint local = mainProjection.unproject(mouseX, mouseY);
+            if (local != null) {
+                dragScrollbar(local.y());
+                return true;
+            }
+        }
+        return super.mouseDragged(mouseX, mouseY, button, dx, dy);
+    }
+
+    @Override
+    public boolean mouseReleased(double mouseX, double mouseY, int button) {
+        draggingScrollbar = false;
+        return super.mouseReleased(mouseX, mouseY, button);
+    }
+
+    @Override
+    public boolean mouseScrolled(double mouseX, double mouseY, double delta) {
+        if (mainProjection != null && mainProjection.hitTest(mouseX, mouseY) != null && maxScroll() > 0) {
+            scrollTarget = Mth.clamp(scrollTarget - delta * 24.0D, 0, maxScroll());
+            return true;
+        }
+        return super.mouseScrolled(mouseX, mouseY, delta);
+    }
+
+    @Override
+    public boolean keyPressed(int key, int scanCode, int modifiers) {
+        if (key == GLFW.GLFW_KEY_ESCAPE) {
+            onClose();
+            return true;
+        }
+        if ((key == GLFW.GLFW_KEY_PAGE_DOWN || key == GLFW.GLFW_KEY_PAGE_UP) && listBottom > listTop) {
+            scrollTarget = Mth.clamp(scrollTarget + (key == GLFW.GLFW_KEY_PAGE_DOWN ? 1 : -1) * (listBottom - listTop), 0, maxScroll());
+            return true;
+        }
+        if (minecraft != null && minecraft.options.keyInventory.matches(key, scanCode)) {
+            onClose();
+            return true;
+        }
+        return super.keyPressed(key, scanCode, modifiers);
+    }
+
+    @Override
+    public void removed() {
+        panelTarget.close();
+        super.removed();
     }
 
     @Override
@@ -111,64 +830,188 @@ public class BondWillSettingsScreen extends Screen {
         return false;
     }
 
-    @Override
-    public void tick() {
-        if (minecraft == null || minecraft.player == null || minecraft.player.containerMenu != menu
-                || !(slot.getItem().getItem() instanceof BondWillItem)) {
-            onClose();
-        }
-    }
-
     public ItemStack getConfiguredStack() {
         return stack.copy();
     }
 
-    private void drawRow(GuiGraphics graphics, int x, int y, int color, Component label, Component hint) {
-        graphics.fill(x, y, x + 280, y + 32, color);
-        graphics.fill(x, y, x + 3, y + 32, ACCENT);
-        graphics.drawString(font, label, x + 12, y + 6, TEXT, false);
-        graphics.drawString(font, hint, x + 12, y + 18, MUTED, false);
-    }
-
-    private void toggleDesaturation() {
-        BondWillSettings.setTimeStopDesaturationEnabled(stack, !BondWillSettings.isTimeStopDesaturationEnabled(stack));
-        desaturationButton.setMessage(valueLabel(BondWillSettings.isTimeStopDesaturationEnabled(stack)));
+    void toggleOption(SettingOption option) {
+        if (stack.isEmpty()) {
+            return;
+        }
+        option.setEnabled(stack, !option.isEnabled(stack));
         notifyChanged();
     }
 
-    private void toggleDistortion() {
-        BondWillSettings.setTimeStopDistortionEnabled(stack, !BondWillSettings.isTimeStopDistortionEnabled(stack));
-        distortionButton.setMessage(valueLabel(BondWillSettings.isTimeStopDistortionEnabled(stack)));
-        notifyChanged();
+    void resetDefaults() {
+        if (stack.isEmpty()) {
+            return;
+        }
+        boolean changed = false;
+        for (SettingOption option : SettingOption.values()) {
+            if (option.isEnabled(stack) != option.defaultValue) {
+                option.setEnabled(stack, option.defaultValue);
+                changed = true;
+            }
+        }
+        if (changed) {
+            notifyChanged();
+        }
     }
 
-    private void toggleShotSound() {
-        BondWillSettings.setShotSoundEnabled(stack, !BondWillSettings.isShotSoundEnabled(stack));
-        shotSoundButton.setMessage(valueLabel(BondWillSettings.isShotSoundEnabled(stack)));
-        notifyChanged();
+    boolean isOptionEnabled(SettingOption option) {
+        return stack.isEmpty() ? option.defaultValue : option.isEnabled(stack);
     }
 
-    private void toggleShotEffect() {
-        BondWillSettings.setShotEffectEnabled(stack, !BondWillSettings.isShotEffectEnabled(stack));
-        shotEffectButton.setMessage(valueLabel(BondWillSettings.isShotEffectEnabled(stack)));
-        notifyChanged();
+    int enabledCount() {
+        int count = 0;
+        for (SettingOption option : SettingOption.values()) {
+            if (isOptionEnabled(option)) {
+                count++;
+            }
+        }
+        return count;
     }
 
-    private void toggleHitboxDisplay() {
-        BondWillSettings.setHitboxDisplayEnabled(stack, !BondWillSettings.isHitboxDisplayEnabled(stack));
-        hitboxDisplayButton.setMessage(valueLabel(BondWillSettings.isHitboxDisplayEnabled(stack)));
-        notifyChanged();
-    }
-
-    private Component valueLabel(boolean enabled) {
-        return Component.translatable(enabled ? "gui.goose_curios.bond_will_settings.on" : "gui.goose_curios.bond_will_settings.off");
+    boolean isDefaultProfile() {
+        for (SettingOption option : SettingOption.values()) {
+            if (isOptionEnabled(option) != option.defaultValue) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private void notifyChanged() {
-        if (minecraft != null && minecraft.player != null && minecraft.player.containerMenu == menu) {
+        if (minecraft != null && minecraft.player != null && minecraft.player.containerMenu == menu && slot != null) {
             ModNetwork.CHANNEL.sendToServer(new BondWillSettingsUpdatePacket(
                     menu.containerId, slot.index, BondWillSettings.copySettings(stack)));
         }
     }
-}
 
+    private void playClickSound() {
+        if (minecraft != null) {
+            minecraft.getSoundManager().play(SimpleSoundInstance.forUI(SoundEvents.UI_BUTTON_CLICK, 1.0F));
+        }
+    }
+
+    private int maxScroll() {
+        return Math.max(0, totalContentHeight - Math.max(0, listBottom - listTop));
+    }
+
+    private void dragScrollbar(double localY) {
+        int visible = listBottom - listTop;
+        int max = maxScroll();
+        if (visible <= 0 || max <= 0) {
+            scroll = 0;
+            scrollTarget = 0;
+            return;
+        }
+        int handle = Math.min(visible, Math.max(12, visible * visible / Math.max(1, totalContentHeight)));
+        int track = Math.max(1, visible - handle);
+        scroll = Mth.clamp((localY - listTop - handle / 2.0D) / track, 0.0D, 1.0D) * max;
+        scrollTarget = scroll;
+    }
+
+    private float entranceCurve(float delaySeconds) {
+        return easeOutCubic((elapsedSeconds - delaySeconds) / 0.28F);
+    }
+
+    static float easeOutCubic(float t) {
+        float c = Mth.clamp(t, 0.0F, 1.0F);
+        float inv = 1.0F - c;
+        return 1.0F - inv * inv * inv;
+    }
+
+    private void drawCardFrame(GuiGraphics graphics, int x, int y, int w, int h, boolean accentTopLeft) {
+        graphics.fillGradient(x, y, x + w, y + h, CARD_BG_TOP, CARD_BG);
+        drawOutline(graphics, x, y, w, h, CARD_BORDER);
+        graphics.fill(x + 1, y + 1, x + w - 1, y + 2, 0x18FFFFFF);
+        if (accentTopLeft) {
+            graphics.fill(x, y, x + Math.min(28, w), y + 1, ACCENT);
+            graphics.fill(x, y, x + 1, y + Math.min(18, h), ACCENT);
+        }
+        graphics.fill(x + w - 7, y + h - 1, x + w, y + h, CARD_BEVEL);
+        graphics.fill(x + w - 1, y + h - 7, x + w, y + h, CARD_BEVEL);
+    }
+
+    private void drawAccentBadge(GuiGraphics graphics, int ox, int oy, String text) {
+        int w = scaledWidth(text, 0.72F) + 10;
+        graphics.fill(ox, oy, ox + w, oy + 11, ACCENT);
+        drawScaledString(graphics, text, ox + 5, oy + 3, ACCENT_TEXT, 0.72F);
+    }
+
+    private void drawDotGlyph(GuiGraphics graphics, int x, int y, int[] cells, int color) {
+        for (int i = 0; i < 9; i++) {
+            int gx = x + (i % 3) * 3;
+            int gy = y + (i / 3) * 3;
+            graphics.fill(gx, gy, gx + 2, gy + 2, cells[i] != 0 ? color : 0xFF1F242D);
+        }
+    }
+
+    private void drawOutline(GuiGraphics graphics, int x, int y, int w, int h, int color) {
+        graphics.fill(x, y, x + w, y + 1, color);
+        graphics.fill(x, y + h - 1, x + w, y + h, color);
+        graphics.fill(x, y, x + 1, y + h, color);
+        graphics.fill(x + w - 1, y, x + w, y + h, color);
+    }
+
+    private void drawFitted(GuiGraphics graphics, Component text, int x, int y, int maxWidth, int color) {
+        if (maxWidth <= 0) {
+            return;
+        }
+        String raw = text.getString();
+        if (font.width(raw) <= maxWidth) {
+            graphics.drawString(font, text, x, y, color, false);
+            return;
+        }
+        String ellipsis = "...";
+        int cut = Math.max(0, maxWidth - font.width(ellipsis));
+        graphics.drawString(font, font.plainSubstrByWidth(raw, cut) + ellipsis, x, y, color, false);
+    }
+
+    private int scaledWidth(String text, float scale) {
+        return Math.round(font.width(text) * scale);
+    }
+
+    private void drawScaledString(GuiGraphics graphics, String text, int x, int y, int color, float scale) {
+        PoseStack pose = graphics.pose();
+        pose.pushPose();
+        pose.translate(x, y, 0.0F);
+        pose.scale(scale, scale, 1.0F);
+        graphics.drawString(font, text, 0, 0, color, false);
+        pose.popPose();
+    }
+
+    private void drawScaledFitted(GuiGraphics graphics, String text, int x, int y, int maxWidth, int color, float scale) {
+        if (maxWidth <= 0 || text == null || text.isEmpty()) {
+            return;
+        }
+        int unscaledMax = Math.max(1, (int) (maxWidth / scale));
+        String fitted = text;
+        if (font.width(text) > unscaledMax) {
+            String ellipsis = "...";
+            int cut = Math.max(0, unscaledMax - font.width(ellipsis));
+            fitted = font.plainSubstrByWidth(text, cut) + ellipsis;
+        }
+        drawScaledString(graphics, fitted, x, y, color, scale);
+    }
+
+    private static int lerpColor(int a, int b, float t) {
+        float c = Mth.clamp(t, 0.0F, 1.0F);
+        int aa = (a >>> 24) & 0xFF, ar = (a >>> 16) & 0xFF, ag = (a >>> 8) & 0xFF, ab = a & 0xFF;
+        int ba = (b >>> 24) & 0xFF, br = (b >>> 16) & 0xFF, bg = (b >>> 8) & 0xFF, bb = b & 0xFF;
+        return ((int) (aa + (ba - aa) * c) << 24)
+                | ((int) (ar + (br - ar) * c) << 16)
+                | ((int) (ag + (bg - ag) * c) << 8)
+                | (int) (ab + (bb - ab) * c);
+    }
+
+    private record Rect(int x, int y, int w, int h) {
+        boolean contains(double px, double py) {
+            return px >= x && px < x + w && py >= y && py < y + h;
+        }
+    }
+
+    private record RowLayout(SettingOption option, int y, int height) {
+    }
+}

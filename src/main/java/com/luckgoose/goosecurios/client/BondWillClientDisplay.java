@@ -1,13 +1,12 @@
 package com.luckgoose.goosecurios.client;
 
-import com.luckgoose.goosecurios.GooseCuriosMod;
 import com.luckgoose.goosecurios.compat.tacz.bondwill.BondWillSettings;
 import com.luckgoose.goosecurios.init.ModItems;
+import com.mojang.blaze3d.vertex.PoseStack;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
-import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.item.ItemStack;
 import net.minecraftforge.client.event.RenderGuiEvent;
 
@@ -40,9 +39,6 @@ public class BondWillClientDisplay {
     
     /** 满蓄力颜色 */
     private static final int PROGRESS_FULL_COLOR = 0xFFFFE680;
-    
-    /** 图标材质 */
-    private static final ResourceLocation ICON = new ResourceLocation(GooseCuriosMod.MOD_ID, "textures/item/bond_will.png");
 
     /** 蓄力进度 */
     private static float progress;
@@ -188,7 +184,12 @@ public class BondWillClientDisplay {
         int x = width - 117;
         int y = height - 58;
         int textColor = cooldownTicks > 0 ? 0xFFFF7777 : 0xFFFFE680;
-        graphics.blit(ICON, x, y, 0, 0, 12, 12, 12, 12);
+        PoseStack pose = graphics.pose();
+        pose.pushPose();
+        pose.translate(x, y, 0.0F);
+        pose.scale(0.75F, 0.75F, 1.0F);
+        graphics.renderItem(SETTINGS, 0, 0);
+        pose.popPose();
         graphics.drawString(minecraft.font, text, x + 16, y + 2, textColor, true);
     }
 
