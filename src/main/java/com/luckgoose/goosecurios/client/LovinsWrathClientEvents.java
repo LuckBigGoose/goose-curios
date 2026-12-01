@@ -15,5 +15,6 @@ public final class LovinsWrathClientEvents {
     @SubscribeEvent
     public static void onLogout(ClientPlayerNetworkEvent.LoggingOut event) {
         LovinsWrathConfig.clearServerConfig();
+        LovinsWrathClientState.clear();
     }
 }

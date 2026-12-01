@@ -20,6 +20,9 @@ import java.util.UUID;
  *   <li>BondWillSyncPacket：邦德的意志状态同步</li>
  *   <li>BondWillImpactPacket：邦德的意志冲击特效</li>
  *   <li>BondWillFreezeSyncPacket：邦德的意志冻结同步</li>
+ *   <li>LovinsWrathConfigPacket：lovin的愤怒规则配置同步</li>
+ *   <li>LovinsWrathSummaryPacket：lovin的愤怒个人摘要同步</li>
+ *   <li>LovinsWrathProgressPacket：lovin的愤怒猎杀记录同步</li>
  * </ul>
  * 
  * @author luckgoose
@@ -38,6 +41,16 @@ public final class ClientPacketHandlers {
 
     public static void handleLovinsWrathConfig(String json) {
         com.luckgoose.goosecurios.config.LovinsWrathConfig.acceptServerConfig(json);
+    }
+
+    public static void handleLovinsWrathSummary(int wrath, int completed) {
+        LovinsWrathClientState.update(wrath, completed);
+    }
+
+    public static void handleLovinsWrathProgress(com.luckgoose.goosecurios.network.LovinsWrathProgressPacket packet) {
+        if (Minecraft.getInstance().screen instanceof LovinsWrathScreen screen) {
+            screen.acceptProgress(packet);
+        }
     }
 
     /**

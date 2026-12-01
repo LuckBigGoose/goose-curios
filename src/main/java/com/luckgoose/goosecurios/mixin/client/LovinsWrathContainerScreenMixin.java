@@ -22,7 +22,7 @@ public abstract class LovinsWrathContainerScreenMixin {
         if (button == 1 && Screen.hasShiftDown() && hoveredSlot != null
                 && LovinsWrathItem.isLovinsWrath(hoveredSlot.getItem())) {
             Minecraft minecraft = Minecraft.getInstance();
-            if (minecraft.player != null) {
+            if (minecraft.player != null && minecraft.player.containerMenu.getCarried().isEmpty()) {
                 minecraft.setScreen(new LovinsWrathScreen(minecraft.screen, minecraft.player.containerMenu, hoveredSlot));
                 callback.setReturnValue(true);
             }

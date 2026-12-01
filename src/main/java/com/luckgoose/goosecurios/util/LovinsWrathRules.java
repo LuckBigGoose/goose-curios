@@ -20,8 +20,6 @@ import java.util.Optional;
  * <p>物品、事件和Mixin统一调用此类，避免契约规则分散。
  */
 public class LovinsWrathRules {
-    public static final String RING_SLOT = "ring";
-
     public static boolean hasLovinsWrath(LivingEntity entity) {
         return getLovinsWrath(entity).isPresent();
     }

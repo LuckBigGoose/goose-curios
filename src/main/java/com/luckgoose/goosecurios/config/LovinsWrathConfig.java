@@ -5,7 +5,7 @@ import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
-import com.google.gson.JsonSyntaxException;
+import com.google.gson.JsonParseException;
 import com.luckgoose.goosecurios.util.LovinsWrathMilestones.Milestone;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.registries.Registries;
@@ -42,6 +42,7 @@ import java.util.UUID;
 public final class LovinsWrathConfig {
     private static final Logger LOGGER = LoggerFactory.getLogger(LovinsWrathConfig.class);
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
+    private static final Gson COMPACT_GSON = new Gson();
     private static final String CONFIG_DIR = "goose/goose-curios";
     private static final String CONFIG_FILE = "lovins-wrath.json";
     private static final int DEFAULT_TARGET_POINTS = 1;
@@ -49,11 +50,12 @@ public final class LovinsWrathConfig {
     private static final String DEFAULT_JSON = """
             {
               "initial_wrath": 0,
+              "block_irons_spells_damage": false,
 
               "allowed_curios": [],
 
               "allowed_weapons": [
-                "minecraft:wooden_sword"
+                "minecraft:diamond_sword"
               ],
 
               "allowed_armor": [
@@ -113,17 +115,56 @@ public final class LovinsWrathConfig {
 
     private static volatile ConfigData cachedConfig;
     private static volatile ConfigData remoteConfig;
-    private static volatile long cachedLastModified = Long.MIN_VALUE;
 
     private LovinsWrathConfig() {
     }
 
-    public static void load() {
-        reloadIfChanged();
+    public static synchronized void load() {
+        if (cachedConfig != null) {
+            return;
+        }
+        Path path = configPath();
+        ConfigData loaded = readConfig(path);
+        if (loaded == null) {
+            loaded = new ConfigData();
+        }
+        try {
+            loaded.prepare();
+        } catch (RuntimeException e) {
+            LOGGER.warn("Invalid Lovin's Wrath config; disabling growth and attribute bonuses: {}", path, e);
+            loaded = new ConfigData();
+            loaded.prepare();
+        }
+        cachedConfig = loaded;
     }
 
     public static Path configPath() {
         return FMLPaths.CONFIGDIR.get().resolve(CONFIG_DIR).resolve(CONFIG_FILE);
+    }
+
+    /** Explicit administrator action only; never called by a tick or config getter. */
+    public static synchronized boolean reload() {
+        return reload(configPath());
+    }
+
+    static synchronized boolean reload(Path path) {
+        ConfigData candidate = readConfig(path);
+        if (candidate == null) {
+            return false;
+        }
+        try {
+            candidate.prepare();
+            candidate.attribute_bonus.attributes();
+            cachedConfig = candidate;
+            return true;
+        } catch (RuntimeException e) {
+            LOGGER.warn("Invalid Lovin's Wrath reload; retaining previous rules: {}", path, e);
+            return false;
+        }
+    }
+
+    public static boolean blockIronsSpellsDamage() {
+        return config().block_irons_spells_damage;
     }
 
     public static int initialWrath() {
@@ -196,10 +237,14 @@ public final class LovinsWrathConfig {
     }
 
     public static void acceptServerConfig(String json) {
-        ConfigData parsed = GSON.fromJson(json, ConfigData.class);
-        if (parsed != null) {
-            parsed.prepare();
-            remoteConfig = parsed;
+        try {
+            ConfigData parsed = GSON.fromJson(json, ConfigData.class);
+            if (parsed != null) {
+                parsed.prepare();
+                remoteConfig = parsed;
+            }
+        } catch (RuntimeException e) {
+            LOGGER.warn("Ignoring invalid server Lovin's Wrath config", e);
         }
     }
 
@@ -212,49 +257,16 @@ public final class LovinsWrathConfig {
         if (remote != null && EffectiveSide.get().isClient()) {
             return remote;
         }
-        ConfigData current = cachedConfig;
-        if (current == null) {
-            load();
-            current = cachedConfig;
-        }
-        return current;
-    }
-
-    // Called by the server every 100 ticks, never by combat or tooltip getters.
-    public static synchronized boolean reloadIfChanged() {
-        Path path = configPath();
-        long modified = lastModified(path);
-        if (cachedConfig != null && modified == cachedLastModified) {
-            return false;
-        }
-        ConfigData loaded = readConfig(path);
-        cachedLastModified = lastModified(path);
-        if (loaded == null) {
-            if (cachedConfig != null) {
-                return false;
-            }
-            loaded = new ConfigData();
-        }
-        try {
-            loaded.prepare();
-            boolean changed = cachedConfig == null || !loaded.revision.equals(cachedConfig.revision);
-            cachedConfig = loaded;
-            return changed;
-        } catch (RuntimeException e) {
-            LOGGER.warn("Invalid Lovin's Wrath config; retaining previous rules: {}", path, e);
-            if (cachedConfig == null) {
-                ConfigData empty = new ConfigData();
-                empty.prepare();
-                cachedConfig = empty;
-            }
-            return false;
-        }
+        return java.util.Objects.requireNonNull(cachedConfig, "Lovin's Wrath config must be loaded during mod initialization");
     }
 
     private static ConfigData readConfig(Path path) {
         try {
             if (Files.notExists(path)) {
-                Files.createDirectories(path.getParent());
+                Path parent = path.getParent();
+                if (parent != null) {
+                    Files.createDirectories(parent);
+                }
                 Files.writeString(path, DEFAULT_JSON, StandardCharsets.UTF_8);
             }
 
@@ -263,18 +275,10 @@ public final class LovinsWrathConfig {
                 throw new IOException("Config exceeds the 262144 character sync limit");
             }
             ConfigData parsed = GSON.fromJson(json, ConfigData.class);
-            return parsed == null ? new ConfigData() : parsed;
-        } catch (IOException | JsonSyntaxException e) {
-            LOGGER.warn("Failed to read Lovin's Wrath config; retaining previous rules: {}", path, e);
+            return parsed;
+        } catch (IOException | JsonParseException e) {
+            LOGGER.warn("Failed to read Lovin's Wrath config: {}", path, e);
             return null;
-        }
-    }
-
-    private static long lastModified(Path path) {
-        try {
-            return Files.exists(path) ? Files.getLastModifiedTime(path).toMillis() : Long.MIN_VALUE;
-        } catch (IOException e) {
-            return Long.MIN_VALUE;
         }
     }
 
@@ -300,6 +304,7 @@ public final class LovinsWrathConfig {
 
     private static AttributeModifier.Operation operationValue(String value) {
         return switch (trimToEmpty(value).toLowerCase(Locale.ROOT)) {
+            case "addition", "add" -> AttributeModifier.Operation.ADDITION;
             case "multiply_total", "multiply" -> AttributeModifier.Operation.MULTIPLY_TOTAL;
             default -> AttributeModifier.Operation.MULTIPLY_BASE;
         };
@@ -307,6 +312,7 @@ public final class LovinsWrathConfig {
 
     private static final class ConfigData {
         private int initial_wrath = 0;
+        private boolean block_irons_spells_damage = false;
         private List<String> allowed_curios = new ArrayList<>();
         private List<String> allowed_weapons = defaultAllowedWeapons();
         private List<String> allowed_armor = defaultAllowedArmor();
@@ -322,10 +328,6 @@ public final class LovinsWrathConfig {
         private transient int milestoneCount;
         private transient String revision = "";
         private transient String syncJson = "";
-
-        private static ConfigData defaults() {
-            return GSON.fromJson(DEFAULT_JSON, ConfigData.class);
-        }
 
         private void prepare() {
             initial_wrath = Math.max(0, initial_wrath);
@@ -355,7 +357,7 @@ public final class LovinsWrathConfig {
             growthByTag = List.copyOf(byTag);
             attribute_bonus.prepare();
             milestoneCount = growthTargets.stream().mapToInt(target -> target.milestones().size()).sum();
-            syncJson = GSON.toJson(this);
+            syncJson = COMPACT_GSON.toJson(this);
             if (syncJson.length() > 262144) {
                 throw new IllegalArgumentException("Prepared config exceeds the network sync limit");
             }
@@ -363,7 +365,7 @@ public final class LovinsWrathConfig {
         }
 
         private static ArrayList<String> defaultAllowedWeapons() {
-            return new ArrayList<>(List.of("minecraft:wooden_sword"));
+            return new ArrayList<>(List.of("minecraft:diamond_sword"));
         }
 
         private static ArrayList<String> defaultAllowedArmor() {
@@ -424,7 +426,7 @@ public final class LovinsWrathConfig {
         }
 
         public String format(double value) {
-            return String.format(Locale.ROOT, "%.2f%%", value);
+            return String.format(Locale.ROOT, operation == AttributeModifier.Operation.ADDITION ? "%.2f" : "%.2f%%", value);
         }
 
         public String formatLimit() {
@@ -435,9 +437,12 @@ public final class LovinsWrathConfig {
     private static final class AttributeEntry {
         private String id = "";
         private String label = "";
-        private double base_percent = 1000.0D;
-        private double per_wrath_percent = 500.0D;
-        private double max_percent = -1.0D;
+        private Double base_percent;
+        private Double per_wrath_percent;
+        private Double max_percent;
+        private Double base_value;
+        private Double per_wrath_value;
+        private Double max_value;
         private String operation = "multiply_base";
 
         private AttributeEntry() {
@@ -454,11 +459,13 @@ public final class LovinsWrathConfig {
                 return null;
             }
 
+            AttributeModifier.Operation parsedOperation = operationValue(operation);
+            boolean addition = parsedOperation == AttributeModifier.Operation.ADDITION;
             AttributeScale scale = new AttributeScale(
-                    Math.max(0.0D, sanitize(base_percent)),
-                    Math.max(0.0D, sanitize(per_wrath_percent)),
-                    sanitize(max_percent),
-                    operationValue(operation));
+                    Math.max(0.0D, resolveValue(addition ? base_value : null, base_percent, addition ? 0.0D : 1000.0D)),
+                    Math.max(0.0D, resolveValue(addition ? per_wrath_value : null, per_wrath_percent, addition ? 0.0D : 500.0D)),
+                    resolveValue(addition ? max_value : null, max_percent, -1.0D),
+                    parsedOperation);
             return ConfiguredAttribute.of(
                     resourceLocation,
                     attribute,
@@ -471,6 +478,10 @@ public final class LovinsWrathConfig {
         private Component labelComponent(Attribute attribute) {
             String value = trimToEmpty(label);
             return value.isEmpty() ? Component.translatable(attribute.getDescriptionId()) : Component.literal(value);
+        }
+
+        private static double resolveValue(Double preferred, Double legacy, double fallback) {
+            return sanitize(preferred != null ? preferred : legacy != null ? legacy : fallback);
         }
     }
 
@@ -488,7 +499,11 @@ public final class LovinsWrathConfig {
         }
 
         public AttributeModifier modifier(int wrath) {
-            return new AttributeModifier(uuid, "Lovin " + id, displayValue(wrath) / 100.0D, scale.operation());
+            double amount = displayValue(wrath);
+            if (scale.operation() != AttributeModifier.Operation.ADDITION) {
+                amount /= 100.0D;
+            }
+            return new AttributeModifier(uuid, "Lovin " + id, amount, scale.operation());
         }
 
         public String format(double value) {

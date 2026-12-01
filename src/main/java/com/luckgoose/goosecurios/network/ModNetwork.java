@@ -23,13 +23,17 @@ import java.util.Optional;
  *   <li>BondWillFreezeSyncPacket：邦德的意志冻结同步（S→C）</li>
  *   <li>BondWillImpactPacket：邦德的意志冲击特效（S→C）</li>
  *   <li>BondWillSettingsUpdatePacket：邦德的意志设置更新（C→S）</li>
+ *   <li>LovinsWrathConfigPacket：lovin的愤怒规则配置同步（S→C）</li>
+ *   <li>LovinsWrathProgressRequest：lovin的愤怒猎杀记录订阅请求（C→S）</li>
+ *   <li>LovinsWrathProgressPacket：lovin的愤怒猎杀记录全量/增量包（S→C）</li>
+ *   <li>LovinsWrathSummaryPacket：lovin的愤怒个人摘要同步（S→C）</li>
  * </ul>
  * 
  * @author luckgoose
  */
 public class ModNetwork {
 
-    private static final String PROTOCOL_VERSION = "4";
+    private static final String PROTOCOL_VERSION = "6";
     private static final Logger LOGGER = LoggerFactory.getLogger(ModNetwork.class);
 
     public static final SimpleChannel CHANNEL = NetworkRegistry.newSimpleChannel(
@@ -84,6 +88,15 @@ public class ModNetwork {
                     LovinsWrathConfigPacket::decode,
                     LovinsWrathConfigPacket::handle,
                     Optional.of(NetworkDirection.PLAY_TO_CLIENT));
+            CHANNEL.registerMessage(id++, LovinsWrathProgressRequest.class,
+                    LovinsWrathProgressRequest::encode, LovinsWrathProgressRequest::decode,
+                    LovinsWrathProgressRequest::handle, Optional.of(NetworkDirection.PLAY_TO_SERVER));
+            CHANNEL.registerMessage(id++, LovinsWrathProgressPacket.class,
+                    LovinsWrathProgressPacket::encode, LovinsWrathProgressPacket::decode,
+                    LovinsWrathProgressPacket::handle, Optional.of(NetworkDirection.PLAY_TO_CLIENT));
+            CHANNEL.registerMessage(id++, LovinsWrathSummaryPacket.class,
+                    LovinsWrathSummaryPacket::encode, LovinsWrathSummaryPacket::decode,
+                    LovinsWrathSummaryPacket::handle, Optional.of(NetworkDirection.PLAY_TO_CLIENT));
             LOGGER.info("Successfully registered {} network packets", id);
         } catch (Exception e) {
             LOGGER.error("Failed to register network packets", e);

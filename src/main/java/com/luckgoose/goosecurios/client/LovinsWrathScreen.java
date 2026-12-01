@@ -2,6 +2,9 @@ package com.luckgoose.goosecurios.client;
 
 import com.luckgoose.goosecurios.config.LovinsWrathConfig;
 import com.luckgoose.goosecurios.item.LovinsWrathItem;
+import com.luckgoose.goosecurios.network.LovinsWrathProgressPacket;
+import com.luckgoose.goosecurios.network.LovinsWrathProgressRequest;
+import com.luckgoose.goosecurios.network.ModNetwork;
 import com.luckgoose.goosecurios.util.LovinsWrathMilestones;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
@@ -11,17 +14,18 @@ import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.util.Mth;
-import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.inventory.AbstractContainerMenu;
 import net.minecraft.world.inventory.Slot;
 import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.item.SpawnEggItem;
 import org.lwjgl.glfw.GLFW;
+import top.theillusivec4.curios.common.inventory.CurioSlot;
+import top.theillusivec4.curios.common.inventory.CosmeticCurioSlot;
 
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.UUID;
 
 public final class LovinsWrathScreen extends Screen {
     private static final String PREFIX = "gui.goose_curios.lovins_wrath.";
@@ -48,6 +52,11 @@ public final class LovinsWrathScreen extends Screen {
     private double scroll;
     private boolean draggingScrollbar;
     private Component summary = Component.empty();
+    private LovinsWrathProgressView progressView;
+    private LovinsWrathProgressRequest request;
+    private int heartbeatTicks;
+    private int summaryWrath = -1;
+    private int summaryCompleted = -1;
 
     public LovinsWrathScreen(Screen parent, AbstractContainerMenu menu, Slot slot) {
         super(Component.translatable(PREFIX + "title"));
@@ -58,13 +67,16 @@ public final class LovinsWrathScreen extends Screen {
 
     @Override
     protected void init() {
-        panelWidth = Math.min(500, width - 16);
-        panelHeight = Math.min(350, height - 16);
+        panelWidth = Math.max(0, Math.min(500, width - 16));
+        panelHeight = Math.max(0, Math.min(350, height - 16));
         left = (width - panelWidth) / 2;
         top = (height - panelHeight) / 2;
         listTop = top + 98;
-        listBottom = top + panelHeight - 34;
+        listBottom = Math.max(listTop, top + panelHeight - 34);
         buildControls();
+        if (request == null) {
+            requestProgress();
+        }
         refresh();
         scroll = Mth.clamp(scroll, 0, maxScroll());
     }
@@ -109,19 +121,84 @@ public final class LovinsWrathScreen extends Screen {
             onClose();
             return;
         }
+        if (request != null && (progressView == null || !progressView.unavailable()) && ++heartbeatTicks >= 100) {
+            heartbeatTicks = 0;
+            sendAction(LovinsWrathProgressRequest.KEEP_ALIVE);
+        }
         refresh();
     }
 
-    private void refresh() {
+    private void requestProgress() {
+        UUID viewId = UUID.randomUUID();
+        progressView = new LovinsWrathProgressView(viewId);
+        heartbeatTicks = 0;
+        if (slot instanceof CurioSlot curioSlot) {
+            request = new LovinsWrathProgressRequest(viewId, LovinsWrathProgressRequest.OPEN, menu.containerId,
+                    curioSlot.getSlotIndex(), false, curioSlot.getIdentifier(),
+                    curioSlot instanceof CosmeticCurioSlot || curioSlot.isCosmetic());
+            sendAction(LovinsWrathProgressRequest.OPEN);
+            return;
+        }
+        int inventoryIndex = -1;
+        if (minecraft != null && minecraft.player != null) {
+            for (int i = 0; i < minecraft.player.getInventory().getContainerSize(); i++) {
+                if (minecraft.player.getInventory().getItem(i) == slot.getItem()) {
+                    inventoryIndex = i;
+                    break;
+                }
+            }
+        }
+        int slotIndex = slot.index;
+        if (inventoryIndex < 0 && parent instanceof net.minecraft.client.gui.screens.inventory.CreativeModeInventoryScreen) {
+            // Creative catalog entries are previews, not server-owned items.
+            slotIndex = -1;
+        }
+        request = new LovinsWrathProgressRequest(viewId, LovinsWrathProgressRequest.OPEN, menu.containerId,
+                inventoryIndex >= 0 ? inventoryIndex : slotIndex, inventoryIndex >= 0);
+        sendAction(LovinsWrathProgressRequest.OPEN);
+    }
+
+    private void sendAction(int action) {
+        if (request != null && minecraft != null && minecraft.getConnection() != null) {
+            ModNetwork.CHANNEL.sendToServer(request.withAction(action));
+        }
+    }
+
+    public void acceptProgress(LovinsWrathProgressPacket packet) {
+        if (progressView == null) {
+            return;
+        }
+        var result = progressView.accept(packet);
+        if (result == LovinsWrathProgressView.Result.RESYNC) {
+            requestProgress();
+        } else if (result == LovinsWrathProgressView.Result.UPDATED) {
+            LovinsWrathClientState.update(progressView.wrath(), progressView.completed());
+        }
+        if (result == LovinsWrathProgressView.Result.UPDATED
+                || result == LovinsWrathProgressView.Result.UNAVAILABLE
+                || result == LovinsWrathProgressView.Result.RESYNC) {
+            if (!refresh()) {
+                rebuildRows();
+            }
+        }
+    }
+
+    private boolean refresh() {
         ItemStack current = slot.getItem();
         String currentRevision = LovinsWrathConfig.revision();
-        if (!ItemStack.matches(current, displayed) || !revision.equals(currentRevision)) {
+        int wrath = LovinsWrathClientState.wrath();
+        int completed = LovinsWrathClientState.completed();
+        if (!ItemStack.matches(current, displayed) || !revision.equals(currentRevision)
+                || wrath != summaryWrath || completed != summaryCompleted) {
             displayed = current.copy();
             revision = currentRevision;
-            summary = Component.translatable(PREFIX + "summary", LovinsWrathItem.getKillPoints(displayed),
-                    LovinsWrathItem.getCompletedMilestones(displayed), LovinsWrathConfig.milestoneCount());
+            summaryWrath = wrath;
+            summaryCompleted = completed;
+            summary = Component.translatable(PREFIX + "summary", wrath, completed, LovinsWrathConfig.milestoneCount());
             rebuildRows();
+            return true;
         }
+        return false;
     }
 
     private void rebuildRows() {
@@ -137,25 +214,29 @@ public final class LovinsWrathScreen extends Screen {
     }
 
     private void buildHunts() {
-        CompoundTag progress = LovinsWrathItem.milestoneProgress(displayed);
-        for (LovinsWrathConfig.GrowthTarget target : LovinsWrathConfig.growthTargets()) {
+        if (progressView == null || !progressView.ready()
+                || !revision.equals(progressView.configRevision())) {
+            return;
+        }
+        CompoundTag progress = progressView.progress();
+        for (LovinsWrathConfig.GrowthTarget target : LovinsWrathHuntRows.targets(LovinsWrathConfig.growthTargets(), progress, filter)) {
             int kills = LovinsWrathMilestones.kills(progress, target.key());
             var next = target.milestones().stream()
                     .filter(value -> !LovinsWrathMilestones.isClaimed(progress, target.key(), value.kills()))
                     .findFirst().orElse(null);
             boolean done = next == null;
-            if ((filter == 1 && done) || (filter == 2 && !done)) {
-                continue;
-            }
-            Component detail = done ? Component.translatable(PREFIX + "all_claimed")
+            int claimedCount = filter == 2 ? LovinsWrathHuntRows.milestones(target, progress, 2).size() : 0;
+            Component detail = filter == 2 ? Component.translatable(PREFIX + "claimed_count",
+                    claimedCount, target.milestones().size())
+                    : done ? Component.translatable(PREFIX + "all_claimed")
                     : Component.translatable(PREFIX + "next", Math.min(kills, next.kills()), next.kills(), next.wrath());
-            EntityType<?> type = target.tag() ? null : BuiltInRegistries.ENTITY_TYPE.getOptional(target.id()).orElse(null);
-            SpawnEggItem egg = type == null ? null : SpawnEggItem.byId(type);
-            ItemStack icon = egg == null ? displayed : new ItemStack(egg);
-            rows.add(new Row(target.label(), detail, List.of(Component.literal(target.key())), icon,
-                    done ? 1 : Math.min(1, (double) kills / next.kills()), done, target.key()));
+            double barProgress = filter == 2
+                    ? (target.milestones().isEmpty() ? 1.0D : (double) claimedCount / target.milestones().size())
+                    : LovinsWrathHuntRows.nextCompletion(target, progress);
+            rows.add(new Row(target.label(), detail, List.of(Component.literal(target.key())), ItemStack.EMPTY,
+                    barProgress, done, target.key()));
             if (expanded.contains(target.key())) {
-                for (var milestone : target.milestones()) {
+                for (var milestone : LovinsWrathHuntRows.milestones(target, progress, filter)) {
                     boolean claimed = LovinsWrathMilestones.isClaimed(progress, target.key(), milestone.kills());
                     rows.add(new Row(Component.translatable(PREFIX + "threshold", milestone.kills()),
                             Component.translatable(PREFIX + (claimed ? "claimed" : "reward"), milestone.wrath()),
@@ -166,7 +247,7 @@ public final class LovinsWrathScreen extends Screen {
     }
 
     private void buildAttributes() {
-        int wrath = LovinsWrathItem.getKillPoints(displayed);
+        int wrath = LovinsWrathClientState.wrath();
         for (var attribute : LovinsWrathConfig.attributes()) {
             var scale = attribute.scale();
             Component limit = scale.hasLimit() ? Component.literal(scale.formatLimit())
@@ -201,8 +282,15 @@ public final class LovinsWrathScreen extends Screen {
             ResourceLocation id = ResourceLocation.tryParse(tag ? value.substring(1).trim() : value);
             ItemStack icon = !tag && id != null ? BuiltInRegistries.ITEM.getOptional(id)
                     .map(ItemStack::new).orElse(ItemStack.EMPTY) : ItemStack.EMPTY;
-            Component label = icon.isEmpty() ? Component.literal(value) : icon.getHoverName();
-            rows.add(new Row(label, Component.literal(value), List.of(label, Component.literal(value)), icon, -1, false, null));
+            boolean gun = !icon.isEmpty() && net.minecraftforge.fml.ModList.get().isLoaded("tacz")
+                    && TaczClientCompat.isGun(icon);
+            Component label = gun ? Component.translatable(PREFIX + "tacz_guns")
+                    : icon.isEmpty() ? Component.literal(value) : icon.getHoverName();
+            Component detail = icon.isEmpty() ? Component.empty() : Component.literal(value);
+            if (gun) {
+                icon = TaczClientCompat.representativeGun(icon);
+            }
+            rows.add(new Row(label, detail, List.of(), icon, -1, false, null));
         }
     }
 
@@ -215,47 +303,58 @@ public final class LovinsWrathScreen extends Screen {
         drawFitted(graphics, title, left + 32, top + 10, panelWidth - 42, TEXT);
         drawFitted(graphics, summary, left + 32, top + 26, panelWidth - 42, MUTED);
         if (tab != 0) {
-            drawFitted(graphics, Component.translatable(PREFIX + (tab == 1 ? "attribute_scope" : "rule_scope")),
+            drawFitted(graphics, Component.translatable(PREFIX + (tab == 1 ? "attribute_scope"
+                            : LovinsWrathConfig.blockIronsSpellsDamage() ? "rule_scope" : "rule_scope_weapons_only")),
                     left + 12, top + 76, panelWidth - 24, MUTED);
         }
         Row hovered = null;
-        graphics.enableScissor(left + 8, listTop, left + panelWidth - 8, listBottom);
-        if (rows.isEmpty()) {
-            graphics.drawCenteredString(font, Component.translatable(PREFIX + "empty"), width / 2, listTop + 16, MUTED);
+        if (listBottom > listTop) {
+            graphics.enableScissor(left + 8, listTop, left + panelWidth - 8, listBottom);
+            if (rows.isEmpty()) {
+                String label = "empty";
+                if (tab == 0 && progressView != null) {
+                    if (progressView.unavailable()) {
+                        label = "unavailable";
+                    } else if (!progressView.ready() || !revision.equals(progressView.configRevision())) {
+                        label = "loading";
+                    }
+                }
+                drawFitted(graphics, Component.translatable(PREFIX + label), left + 16, listTop + 16, panelWidth - 32, MUTED);
+            }
+            int first = Math.max(0, (int) scroll / ROW_HEIGHT);
+            int last = Math.min(rows.size(), first + (listBottom - listTop) / ROW_HEIGHT + 2);
+            for (int index = first; index < last; index++) {
+                Row row = rows.get(index);
+                int y = listTop + index * ROW_HEIGHT - (int) scroll;
+                boolean over = mouseX >= left + 8 && mouseX < left + panelWidth - 16
+                        && mouseY >= Math.max(y, listTop) && mouseY < Math.min(y + ROW_HEIGHT - 2, listBottom);
+                graphics.fill(left + 8, y, left + panelWidth - 16, y + ROW_HEIGHT - 2,
+                        over ? 0xFF38383E : (index % 2 == 0 ? 0xFF29292D : 0xFF242428));
+                int textX = left + 16;
+                if (!row.icon().isEmpty()) {
+                    graphics.renderItem(row.icon(), textX, y + 8);
+                    textX += 24;
+                }
+                int available = left + panelWidth - 32 - textX;
+                drawFitted(graphics, row.title(), textX, y + 5, available, row.complete() ? COMPLETE : TEXT);
+                drawFitted(graphics, row.detail(), textX, y + 18, available, MUTED);
+                if (row.target() != null) {
+                    graphics.drawString(font, expanded.contains(row.target()) ? "-" : "+", left + panelWidth - 28, y + 5, MUTED, false);
+                }
+                if (row.progress() >= 0) {
+                    int barWidth = left + panelWidth - 26 - textX;
+                    graphics.fill(textX, y + 31, textX + barWidth, y + 33, 0xFF444448);
+                    graphics.fill(textX, y + 31, textX + (int) (barWidth * row.progress()), y + 33, row.complete() ? COMPLETE : ACCENT);
+                }
+                if (over) {
+                    hovered = row;
+                }
+            }
+            graphics.disableScissor();
         }
-        int first = Math.max(0, (int) scroll / ROW_HEIGHT);
-        int last = Math.min(rows.size(), first + (listBottom - listTop) / ROW_HEIGHT + 2);
-        for (int index = first; index < last; index++) {
-            Row row = rows.get(index);
-            int y = listTop + index * ROW_HEIGHT - (int) scroll;
-            boolean over = mouseX >= left + 8 && mouseX < left + panelWidth - 16
-                    && mouseY >= Math.max(y, listTop) && mouseY < Math.min(y + ROW_HEIGHT - 2, listBottom);
-            graphics.fill(left + 8, y, left + panelWidth - 16, y + ROW_HEIGHT - 2,
-                    over ? 0xFF38383E : (index % 2 == 0 ? 0xFF29292D : 0xFF242428));
-            int textX = left + 16;
-            if (!row.icon().isEmpty()) {
-                graphics.renderItem(row.icon(), textX, y + 8);
-                textX += 24;
-            }
-            int available = left + panelWidth - 32 - textX;
-            drawFitted(graphics, row.title(), textX, y + 5, available, row.complete() ? COMPLETE : TEXT);
-            drawFitted(graphics, row.detail(), textX, y + 18, available, MUTED);
-            if (row.target() != null) {
-                graphics.drawString(font, expanded.contains(row.target()) ? "-" : "+", left + panelWidth - 28, y + 5, MUTED, false);
-            }
-            if (row.progress() >= 0) {
-                int barWidth = left + panelWidth - 26 - textX;
-                graphics.fill(textX, y + 31, textX + barWidth, y + 33, 0xFF444448);
-                graphics.fill(textX, y + 31, textX + (int) (barWidth * row.progress()), y + 33, row.complete() ? COMPLETE : ACCENT);
-            }
-            if (over) {
-                hovered = row;
-            }
-        }
-        graphics.disableScissor();
         if (maxScroll() > 0) {
             int visible = listBottom - listTop;
-            int handle = Math.max(12, visible * visible / (rows.size() * ROW_HEIGHT));
+            int handle = Math.min(visible, Math.max(12, visible * visible / (rows.size() * ROW_HEIGHT)));
             int y = listTop + (int) ((visible - handle) * scroll / maxScroll());
             graphics.fill(left + panelWidth - 12, listTop, left + panelWidth - 9, listBottom, 0xFF444448);
             graphics.fill(left + panelWidth - 12, y, left + panelWidth - 9, y + handle, MUTED);
@@ -281,7 +380,8 @@ public final class LovinsWrathScreen extends Screen {
     }
 
     private int maxScroll() {
-        return Math.max(0, rows.size() * ROW_HEIGHT - (listBottom - listTop));
+        int visible = listBottom - listTop;
+        return visible <= 0 ? 0 : Math.max(0, rows.size() * ROW_HEIGHT - visible);
     }
 
     @Override
@@ -302,7 +402,7 @@ public final class LovinsWrathScreen extends Screen {
                 return true;
             }
             int index = (int) (y - listTop + scroll) / ROW_HEIGHT;
-            if (index < rows.size() && rows.get(index).target() != null) {
+            if (index >= 0 && index < rows.size() && rows.get(index).target() != null) {
                 String target = rows.get(index).target();
                 if (!expanded.add(target)) {
                     expanded.remove(target);
@@ -315,7 +415,12 @@ public final class LovinsWrathScreen extends Screen {
     }
 
     private void dragScrollbar(double y) {
-        scroll = Mth.clamp((y - listTop) / (listBottom - listTop), 0, 1) * maxScroll();
+        int visible = listBottom - listTop;
+        if (visible <= 0) {
+            scroll = 0;
+            return;
+        }
+        scroll = Mth.clamp((y - listTop) / visible, 0, 1) * maxScroll();
     }
 
     @Override
@@ -335,7 +440,7 @@ public final class LovinsWrathScreen extends Screen {
 
     @Override
     public boolean keyPressed(int key, int scanCode, int modifiers) {
-        if (key == GLFW.GLFW_KEY_PAGE_DOWN || key == GLFW.GLFW_KEY_PAGE_UP) {
+        if ((key == GLFW.GLFW_KEY_PAGE_DOWN || key == GLFW.GLFW_KEY_PAGE_UP) && listBottom > listTop) {
             scroll = Mth.clamp(scroll + (key == GLFW.GLFW_KEY_PAGE_DOWN ? 1 : -1) * (listBottom - listTop), 0, maxScroll());
             return true;
         }
@@ -349,6 +454,12 @@ public final class LovinsWrathScreen extends Screen {
     @Override
     public boolean isPauseScreen() {
         return false;
+    }
+
+    @Override
+    public void removed() {
+        sendAction(LovinsWrathProgressRequest.CLOSE);
+        super.removed();
     }
 
     @Override

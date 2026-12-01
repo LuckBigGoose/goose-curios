@@ -1,6 +1,8 @@
 package com.luckgoose.goosecurios.event;
 
 import com.luckgoose.goosecurios.config.LovinsWrathConfig;
+import com.luckgoose.goosecurios.data.LovinsWrathSavedData;
+import com.luckgoose.goosecurios.data.LovinsWrathProgressSync;
 import com.luckgoose.goosecurios.network.LovinsWrathConfigPacket;
 import com.luckgoose.goosecurios.item.LovinsWrathItem;
 import com.luckgoose.goosecurios.network.ModNetwork;
@@ -11,7 +13,9 @@ import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.tags.DamageTypeTags;
 import net.minecraft.world.damagesource.DamageSource;
+import net.minecraft.world.effect.MobEffects;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.LivingEntity;
@@ -25,6 +29,8 @@ import net.minecraftforge.event.entity.living.LivingEquipmentChangeEvent;
 import net.minecraftforge.event.entity.player.PlayerEvent;
 import net.minecraftforge.event.TickEvent;
 import net.minecraftforge.event.server.ServerStoppedEvent;
+import net.minecraftforge.event.RegisterCommandsEvent;
+import com.luckgoose.goosecurios.command.LovinsWrathCommands;
 import net.minecraftforge.network.PacketDistributor;
 import net.minecraftforge.server.ServerLifecycleHooks;
 import net.minecraftforge.eventbus.api.Event;
@@ -34,11 +40,9 @@ import top.theillusivec4.curios.api.event.CurioChangeEvent;
 import top.theillusivec4.curios.api.event.CurioEquipEvent;
 
 import javax.annotation.Nullable;
-import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
-import java.util.WeakHashMap;
 
 /**
  * lovin的愤怒事件处理器。
@@ -50,8 +54,12 @@ public class LovinsWrathEventHandler {
     private static final String DAMAGE_LOCK_MESSAGE_COOLDOWN = "goose_curios.lovins_wrath.damage_lock_cooldown";
     private static final long DAMAGE_LOCK_MESSAGE_COOLDOWN_TICKS = 20L * 3L;
     private static final int DAMAGE_LOCK_MESSAGE_DURATION_TICKS = 30;
-    private final Set<LivingEntity> wearers = Collections.newSetFromMap(new WeakHashMap<>());
     private final Set<LivingEntity> pendingRefresh = new HashSet<>();
+
+    @SubscribeEvent
+    public void onRegisterCommands(RegisterCommandsEvent event) {
+        LovinsWrathCommands.register(event.getDispatcher());
+    }
 
     @SubscribeEvent
     public void onLogin(PlayerEvent.PlayerLoggedInEvent event) {
@@ -59,6 +67,7 @@ public class LovinsWrathEventHandler {
             pendingRefresh.add(player);
             ModNetwork.CHANNEL.send(PacketDistributor.PLAYER.with(() -> player),
                     new LovinsWrathConfigPacket(LovinsWrathConfig.serverJson()));
+            LovinsWrathProgressSync.sendSummary(player);
         }
     }
 
@@ -69,11 +78,8 @@ public class LovinsWrathEventHandler {
             return;
         }
         var server = ServerLifecycleHooks.getCurrentServer();
-        if (event.phase == TickEvent.Phase.END && server != null && server.getTickCount() % 100 == 0
-                && LovinsWrathConfig.reloadIfChanged()) {
-            pendingRefresh.addAll(wearers);
-            ModNetwork.CHANNEL.send(PacketDistributor.ALL.noArg(),
-                    new LovinsWrathConfigPacket(LovinsWrathConfig.serverJson()));
+        if (server != null) {
+            LovinsWrathProgressSync.tick(server);
         }
     }
 
@@ -85,17 +91,18 @@ public class LovinsWrathEventHandler {
         pendingRefresh.clear();
         for (LivingEntity entity : pending) {
             if (entity.isRemoved()) {
-                wearers.remove(entity);
                 continue;
             }
             var equipped = LovinsWrathRules.getLovinsWrath(entity);
             if (equipped.isEmpty()) {
-                wearers.remove(entity);
                 continue;
             }
-            wearers.add(entity);
             var result = equipped.get();
-            LovinsWrathItem.refreshAttributes(result.stack());
+            if (entity instanceof ServerPlayer player) {
+                LovinsWrathSavedData.get(player.server).updateSummary(result.stack(), player.getUUID());
+            } else {
+                LovinsWrathItem.refreshAttributes(result.stack());
+            }
             LovinsWrathRules.dropOtherCurios(entity, result.slotContext().identifier(), result.slotContext().index());
             LovinsWrathRules.dropInvalidArmor(entity);
         }
@@ -103,32 +110,37 @@ public class LovinsWrathEventHandler {
 
     @SubscribeEvent
     public void onLogout(PlayerEvent.PlayerLoggedOutEvent event) {
-        wearers.remove(event.getEntity());
         pendingRefresh.remove(event.getEntity());
+        LovinsWrathProgressSync.remove(event.getEntity().getUUID());
     }
 
     @SubscribeEvent
     public void onRespawn(PlayerEvent.PlayerRespawnEvent event) {
         if (!event.getEntity().level().isClientSide()) {
             pendingRefresh.add(event.getEntity());
+            if (event.getEntity() instanceof ServerPlayer player) {
+                LovinsWrathProgressSync.sendSummary(player);
+            }
         }
     }
 
     @SubscribeEvent
     public void onServerStopped(ServerStoppedEvent event) {
-        wearers.clear();
         pendingRefresh.clear();
+        LovinsWrathProgressSync.clear();
     }
 
     @SubscribeEvent(priority = EventPriority.LOWEST)
     public void onCurioEquip(CurioEquipEvent event) {
-        ItemStack stack = event.getStack();
         LivingEntity entity = event.getSlotContext().entity();
+        if (entity == null || event.getSlotContext().cosmetic()) {
+            return;
+        }
+        ItemStack stack = event.getStack();
 
         if (LovinsWrathItem.isLovinsWrath(stack)) {
-            boolean wrongSlot = !LovinsWrathRules.RING_SLOT.equals(event.getSlotContext().identifier());
             boolean alreadyEquipped = LovinsWrathRules.hasLovinsWrath(entity);
-            if (wrongSlot || alreadyEquipped) {
+            if (alreadyEquipped) {
                 event.setResult(Event.Result.DENY);
             }
             return;
@@ -147,8 +159,9 @@ public class LovinsWrathEventHandler {
         boolean wasLovin = LovinsWrathItem.isLovinsWrath(event.getFrom());
         boolean isLovin = LovinsWrathItem.isLovinsWrath(event.getTo());
         if (isLovin) {
-            wearers.add(event.getEntity());
-            if (LovinsWrathItem.needsAttributeRefresh(event.getTo())) {
+            if (!wasLovin || LovinsWrathItem.needsAttributeRefresh(event.getTo())
+                    || event.getEntity() instanceof ServerPlayer player
+                    && LovinsWrathItem.getKillPoints(event.getTo()) != LovinsWrathSavedData.get(player.server).wrath(player.getUUID())) {
                 // Curios has already sent this tick's stack packet. Refresh before
                 // its next tick so both removal of old modifiers and syncing work.
                 pendingRefresh.add(event.getEntity());
@@ -183,10 +196,14 @@ public class LovinsWrathEventHandler {
             return;
         }
 
-        if (isIronsSpellsDamage(event.getSource()) || !LovinsWrathRules.isAllowedWeapon(attacker.getMainHandItem())) {
+        if (blocksDamage(isIronsSpellsDamage(event.getSource()), LovinsWrathRules.isAllowedWeapon(attacker.getMainHandItem()))) {
             showDamageLockMessage(attacker);
             event.setCanceled(true);
-            reflectDamage(attacker, event.getAmount());
+            // This event fires before vanilla's own immunity checks, so only
+            // reflect hits that would otherwise have damaged the target.
+            if (wouldDamage(event.getEntity(), event.getSource(), event.getAmount())) {
+                reflectDamage(attacker, event.getAmount());
+            }
         }
     }
 
@@ -207,8 +224,8 @@ public class LovinsWrathEventHandler {
 
     @SubscribeEvent(priority = EventPriority.LOWEST)
     public void onLivingDeath(LivingDeathEvent event) {
-        Player killer = resolveDamagePlayer(event.getSource());
-        if (killer == null || killer.level().isClientSide()) {
+        Player killer = resolveKillPlayer(event.getEntity(), event.getSource());
+        if (!(killer instanceof ServerPlayer player)) {
             return;
         }
 
@@ -216,13 +233,25 @@ public class LovinsWrathEventHandler {
         LovinsWrathRules.getLovinsWrath(killer)
                 .map(top.theillusivec4.curios.api.SlotResult::stack)
                 .ifPresent(stack -> {
-                    int reward = LovinsWrathItem.recordKill(stack, killed.getType());
-                    if (reward > 0 && killer instanceof ServerPlayer player) {
-                        ModNetwork.CHANNEL.send(PacketDistributor.PLAYER.with(() -> player),
-                                new ShortStatusMessagePacket(Component.translatable(
-                                        "message.goose_curios.lovins_wrath.milestone", killed.getType().getDescription(), reward), 60));
+                    LovinsWrathSavedData data = LovinsWrathSavedData.get(player.server);
+                    LovinsWrathSavedData.KillResult result = data.recordKillWithResult(player.getUUID(), killed.getType());
+                    if (result.claimed()) {
+                        if (data.updateSummary(stack, player.getUUID())) {
+                            LovinsWrathProgressSync.sendSummary(player);
+                        }
+                        player.sendSystemMessage(Component.translatable(
+                                "message.goose_curios.lovins_wrath.milestone", killed.getType().getDescription(), result.reward()));
                     }
                 });
+    }
+
+    static Player resolveKillPlayer(LivingEntity killed, DamageSource source) {
+        Player direct = resolveDamagePlayer(source);
+        if (direct != null) {
+            return direct == killed ? null : direct;
+        }
+        // Some bosses (including older Goety apostles) finish dying with a generic source.
+        return source.getEntity() == null && killed.getKillCredit() instanceof Player player && player != killed ? player : null;
     }
 
     @SubscribeEvent
@@ -243,15 +272,7 @@ public class LovinsWrathEventHandler {
             return;
         }
 
-        if (isIronsSpellsDamage(event.getSource())) {
-            float reflected = event.getAmount();
-            event.setAmount(0.0F);
-            showDamageLockMessage(attacker);
-            reflectDamage(attacker, reflected);
-            return;
-        }
-
-        if (LovinsWrathRules.isAllowedWeapon(attacker.getMainHandItem())) {
+        if (!blocksDamage(isIronsSpellsDamage(event.getSource()), LovinsWrathRules.isAllowedWeapon(attacker.getMainHandItem()))) {
             return;
         }
 
@@ -259,6 +280,21 @@ public class LovinsWrathEventHandler {
         event.setAmount(0.0F);
         showDamageLockMessage(attacker);
         reflectDamage(attacker, reflected);
+    }
+
+    static boolean blocksDamage(boolean ironsSpellsDamage, boolean allowedWeapon) {
+        return !allowedWeapon || ironsSpellsDamage && LovinsWrathConfig.blockIronsSpellsDamage();
+    }
+
+    /** Mirrors the early exits of LivingEntity#hurt that LivingAttackEvent precedes. */
+    static boolean wouldDamage(LivingEntity target, DamageSource source, float amount) {
+        return Float.isFinite(amount) && amount > 0.0F
+                && !target.isDeadOrDying()
+                && !target.isInvulnerableTo(source)
+                && !(source.is(DamageTypeTags.IS_FIRE) && target.hasEffect(MobEffects.FIRE_RESISTANCE))
+                // Above 10 the target is still inside its post-hit immunity window unless cooldown is bypassed.
+                && (target.invulnerableTime <= 10 || source.is(DamageTypeTags.BYPASSES_COOLDOWN))
+                && !target.isDamageSourceBlocked(source);
     }
 
     private static boolean isIronsSpellsDamage(DamageSource source) {

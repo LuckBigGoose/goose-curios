@@ -84,6 +84,14 @@ dependencies {
     testImplementation 'org.junit.jupiter:junit-jupiter:5.10.2'
     testImplementation 'org.mockito:mockito-core:5.14.2'
     testImplementation fg.deobf('top.theillusivec4.curios:curios-forge:5.14.1+1.20.1')
+    testImplementation fg.deobf('local:tacz-1.20.1-1.1.4-hotfix-all:1.0')
+    // JUnit does not load TACZ's nested libraries through Forge's JarJar loader.
+    def taczJar = file('libs/tacz-1.20.1-1.1.4-hotfix-all.jar')
+    if (taczJar.exists()) {
+        testRuntimeOnly files(zipTree(taczJar).matching {
+            include 'META-INF/jarjar/luaj-*.jar'
+        })
+    }
 }
 
 test {

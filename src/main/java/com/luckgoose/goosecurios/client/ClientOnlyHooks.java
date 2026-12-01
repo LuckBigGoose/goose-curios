@@ -12,10 +12,17 @@ public final class ClientOnlyHooks {
     }
 
     public static boolean isShiftKeyDown() {
-        long window = Minecraft.getInstance().getWindow().getWindow();
+        Minecraft minecraft = Minecraft.getInstance();
+        if (!minecraft.isSameThread() || minecraft.getWindow() == null) {
+            return false;
+        }
+        long window = minecraft.getWindow().getWindow();
         return GLFW.glfwGetKey(window, GLFW.GLFW_KEY_LEFT_SHIFT) == GLFW.GLFW_PRESS
                 || GLFW.glfwGetKey(window, GLFW.GLFW_KEY_RIGHT_SHIFT) == GLFW.GLFW_PRESS;
     }
+
+    public static int getLovinsWrathWrath() { return LovinsWrathClientState.wrath(); }
+    public static int getLovinsWrathCompleted() { return LovinsWrathClientState.completed(); }
 
     public static int getNineCalamitiesWandTypeCount() {
         Player player = Minecraft.getInstance().player;

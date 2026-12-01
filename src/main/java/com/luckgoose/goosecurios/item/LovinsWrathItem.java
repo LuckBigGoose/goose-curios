@@ -6,19 +6,20 @@ import com.luckgoose.goosecurios.config.LovinsWrathConfig;
 import com.luckgoose.goosecurios.init.ModItems;
 import com.luckgoose.goosecurios.util.ClientUtils;
 import com.luckgoose.goosecurios.util.LovinsWrathRules;
-import com.luckgoose.goosecurios.util.LovinsWrathMilestones;
 import com.luckgoose.goosecurios.util.LovinsWrathAttributes;
 import net.minecraft.ChatFormatting;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.Tag;
 import net.minecraft.network.chat.Component;
-import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.ai.attributes.Attribute;
 import net.minecraft.world.entity.ai.attributes.AttributeModifier;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.TooltipFlag;
 import net.minecraft.world.level.Level;
+import net.minecraftforge.fml.loading.FMLEnvironment;
+import net.minecraftforge.fml.util.thread.EffectiveSide;
 import org.jetbrains.annotations.Nullable;
 import top.theillusivec4.curios.api.SlotContext;
 import top.theillusivec4.curios.api.type.capability.ICurioItem;
@@ -31,8 +32,6 @@ import java.util.UUID;
  */
 public class LovinsWrathItem extends Item implements ICurioItem {
     public static final String NBT_KILL_POINTS = "LovinsWrathKillPoints";
-    public static final String NBT_KILLS = "LovinsWrathKills";
-    public static final String NBT_MILESTONES = "LovinsWrathMilestones";
     private static final String NBT_COMPLETED = "LovinsWrathCompleted";
 
     public LovinsWrathItem(Properties properties) {
@@ -46,19 +45,16 @@ public class LovinsWrathItem extends Item implements ICurioItem {
 
     @Override
     public void onEquip(SlotContext slotContext, ItemStack prevStack, ItemStack stack) {
-        if (!slotContext.entity().level().isClientSide() && !prevStack.is(this)) {
-            LovinsWrathRules.dropOtherCurios(slotContext.entity(), slotContext.identifier(), slotContext.index());
-            LovinsWrathRules.dropInvalidArmor(slotContext.entity());
+        LivingEntity entity = slotContext.entity();
+        if (entity != null && !slotContext.cosmetic() && !entity.level().isClientSide() && !prevStack.is(this)) {
+            LovinsWrathRules.dropOtherCurios(entity, slotContext.identifier(), slotContext.index());
+            LovinsWrathRules.dropInvalidArmor(entity);
         }
     }
 
     @Override
-    public boolean canEquip(SlotContext slotContext, ItemStack stack) {
-        return LovinsWrathRules.RING_SLOT.equals(slotContext.identifier());
-    }
-
-    @Override
     public boolean canEquipFromUse(SlotContext slotContext, ItemStack stack) {
+        // Slot tags and validators are checked by Curios before equipping.
         return canEquip(slotContext, stack);
     }
 
@@ -77,7 +73,6 @@ public class LovinsWrathItem extends Item implements ICurioItem {
         int wrath = getKillPoints(stack);
         CompoundTag tag = stack.getOrCreateTag();
         boolean rulesChanged = !revision.equals(tag.getString(LovinsWrathAttributes.REVISION));
-        tag.putInt(NBT_COMPLETED, countCompleted(stack));
         LovinsWrathAttributes.write(tag, LovinsWrathConfig.attributes(), wrath, revision);
         return rulesChanged;
     }
@@ -107,7 +102,10 @@ public class LovinsWrathItem extends Item implements ICurioItem {
         tooltip.add(Component.translatable("tooltip.goose_curios.lovins_wrath.lore.2"));
         tooltip.add(Component.empty());
 
-        boolean detailed = level != null && level.isClientSide && isShiftKeyDownClient();
+        boolean client = level != null
+                ? level.isClientSide()
+                : FMLEnvironment.dist.isClient() && EffectiveSide.get().isClient();
+        boolean detailed = client && isShiftKeyDownClient();
         if (detailed) {
             addDetailedEffects(tooltip);
         } else {
@@ -116,9 +114,10 @@ public class LovinsWrathItem extends Item implements ICurioItem {
             tooltip.add(Component.translatable("tooltip.goose_curios.lovins_wrath.ability.4"));
         }
         tooltip.add(Component.empty());
-        tooltip.add(Component.translatable("tooltip.goose_curios.lovins_wrath.wrath", getKillPoints(stack)));
+        tooltip.add(Component.translatable("tooltip.goose_curios.lovins_wrath.wrath",
+                client ? ClientUtils.getLovinsWrathWrath() : getKillPoints(stack)));
         tooltip.add(Component.translatable("tooltip.goose_curios.lovins_wrath.completed",
-                getCompletedMilestones(stack), LovinsWrathConfig.milestoneCount()));
+                client ? ClientUtils.getLovinsWrathCompleted() : getCompletedMilestones(stack), LovinsWrathConfig.milestoneCount()));
         tooltip.add(Component.empty());
         if (!detailed) {
             tooltip.add(Component.translatable("tooltip.goose_curios.lovins_wrath.hold_shift"));
@@ -127,7 +126,7 @@ public class LovinsWrathItem extends Item implements ICurioItem {
     }
 
     private static boolean isShiftKeyDownClient() {
-        return net.minecraftforge.fml.loading.FMLEnvironment.dist.isClient()
+        return FMLEnvironment.dist.isClient()
                 && ClientUtils.isShiftKeyDown();
     }
 
@@ -138,7 +137,9 @@ public class LovinsWrathItem extends Item implements ICurioItem {
         tooltip.add(Component.empty());
         tooltip.add(Component.translatable("tooltip.goose_curios.lovins_wrath.ability.3"));
         tooltip.add(Component.translatable("tooltip.goose_curios.lovins_wrath.ability.3.detail1"));
-        tooltip.add(Component.translatable("tooltip.goose_curios.lovins_wrath.ability.3.detail"));
+        tooltip.add(Component.translatable(LovinsWrathConfig.blockIronsSpellsDamage()
+                ? "tooltip.goose_curios.lovins_wrath.ability.3.detail"
+                : "tooltip.goose_curios.lovins_wrath.ability.3.weapons_only"));
         tooltip.add(Component.empty());
         tooltip.add(Component.translatable("tooltip.goose_curios.lovins_wrath.ability.4"));
         tooltip.add(Component.translatable("tooltip.goose_curios.lovins_wrath.ability.4.detail1"));
@@ -150,11 +151,6 @@ public class LovinsWrathItem extends Item implements ICurioItem {
         return !stack.isEmpty() && stack.is(ModItems.LOVINS_WRATH.get());
     }
 
-    public static int getKills(ItemStack stack) {
-        CompoundTag tag = stack.getTag();
-        return tag == null ? 0 : Math.max(0, tag.getInt(NBT_KILLS));
-    }
-
     public static int getKillPoints(ItemStack stack) {
         CompoundTag tag = stack.getTag();
         if (tag == null || !tag.contains(NBT_KILL_POINTS, Tag.TAG_INT)) {
@@ -163,60 +159,18 @@ public class LovinsWrathItem extends Item implements ICurioItem {
         return Math.max(0, tag.getInt(NBT_KILL_POINTS));
     }
 
-    public static int recordKill(ItemStack stack, EntityType<?> type) {
-        List<LovinsWrathConfig.GrowthTarget> targets = LovinsWrathConfig.matchingGrowthTargets(type);
-        if (targets.isEmpty()) {
-            return 0;
-        }
-        int points = getKillPoints(stack);
-        int previousPoints = points;
-        CompoundTag progress = milestoneProgress(stack);
-        boolean claimed = false;
-        boolean changed = false;
-        for (LovinsWrathConfig.GrowthTarget target : targets) {
-            var result = LovinsWrathMilestones.advanceWithResult(progress, target.key(), target.milestones());
-            changed |= result.changed();
-            claimed |= result.reward() > 0;
-            points = LovinsWrathMilestones.saturatingAdd(points, result.reward());
-        }
-        if (!changed) {
-            return 0;
-        }
+    public static void setSummary(ItemStack stack, int wrath, int completed) {
         CompoundTag tag = stack.getOrCreateTag();
-        tag.put(NBT_MILESTONES, progress);
-        tag.putInt(NBT_KILLS, LovinsWrathMilestones.saturatingAdd(getKills(stack), 1));
-        tag.putInt(NBT_KILL_POINTS, points);
-        if (claimed) {
-            tag.putInt(NBT_COMPLETED, countCompleted(stack));
-            refreshAttributes(stack);
+        if (!tag.contains(NBT_KILL_POINTS, Tag.TAG_INT) || tag.getInt(NBT_KILL_POINTS) != wrath) {
+            tag.putInt(NBT_KILL_POINTS, wrath);
         }
-        return points - previousPoints;
-    }
-
-    public static CompoundTag milestoneProgress(ItemStack stack) {
-        CompoundTag tag = stack.getTag();
-        return tag == null ? new CompoundTag() : tag.getCompound(NBT_MILESTONES);
+        if (!tag.contains(NBT_COMPLETED, Tag.TAG_INT) || tag.getInt(NBT_COMPLETED) != completed) {
+            tag.putInt(NBT_COMPLETED, completed);
+        }
     }
 
     public static int getCompletedMilestones(ItemStack stack) {
         CompoundTag tag = stack.getTag();
-        if (tag != null && tag.contains(NBT_COMPLETED, Tag.TAG_INT)
-                && LovinsWrathConfig.revision().equals(tag.getString(LovinsWrathAttributes.REVISION))) {
-            return tag.getInt(NBT_COMPLETED);
-        }
-        return countCompleted(stack);
-    }
-
-    private static int countCompleted(ItemStack stack) {
-        CompoundTag progress = milestoneProgress(stack);
-        int completed = 0;
-        for (LovinsWrathConfig.GrowthTarget target : LovinsWrathConfig.growthTargets()) {
-            for (LovinsWrathMilestones.Milestone milestone : target.milestones()) {
-                if (LovinsWrathMilestones.isClaimed(progress, target.key(), milestone.kills())) {
-                    completed++;
-                }
-            }
-        }
-        return completed;
+        return tag == null ? 0 : Math.max(0, tag.getInt(NBT_COMPLETED));
     }
 }

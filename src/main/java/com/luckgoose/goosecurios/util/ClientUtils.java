@@ -39,6 +39,9 @@ public final class ClientUtils {
         return invokeDouble("getCyberPsychosisLuck", 0.0D);
     }
 
+    public static int getLovinsWrathWrath() { return invokeInt("getLovinsWrathWrath", 0); }
+    public static int getLovinsWrathCompleted() { return invokeInt("getLovinsWrathCompleted", 0); }
+
     private static boolean invokeBoolean(String methodName, boolean fallback) {
         Object result = invokeClientHook(methodName);
         return result instanceof Boolean value ? value : fallback;
