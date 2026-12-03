@@ -10,21 +10,7 @@ import java.util.UUID;
 
 /**
  * 客户端数据包处理器
- * 
- * <p>负责处理所有来自服务端的网络数据包
- * 
- * <p>处理的数据包：
- * <ul>
- *   <li>ShortStatusMessagePacket：短消息通知</li>
- *   <li>NineCalamitiesCastBonusSyncPacket：九魔·九厄施法加成同步</li>
- *   <li>BondWillSyncPacket：邦德的意志状态同步</li>
- *   <li>BondWillImpactPacket：邦德的意志冲击特效</li>
- *   <li>BondWillFreezeSyncPacket：邦德的意志冻结同步</li>
- *   <li>LovinsWrathConfigPacket：lovin的愤怒规则配置同步</li>
- *   <li>LovinsWrathSummaryPacket：lovin的愤怒个人摘要同步</li>
- *   <li>LovinsWrathProgressPacket：lovin的愤怒猎杀记录同步</li>
- * </ul>
- * 
+ *
  * @author luckgoose
  */
 public final class ClientPacketHandlers {
@@ -32,9 +18,6 @@ public final class ClientPacketHandlers {
     private ClientPacketHandlers() {
     }
 
-    /**
-     * 处理短消息通知
-     */
     public static void handleShortStatusMessage(Component message, int durationTicks) {
         ShortStatusMessageClient.show(message, durationTicks);
     }
@@ -53,34 +36,61 @@ public final class ClientPacketHandlers {
         }
     }
 
-    /**
-     * 处理九魔·九厄施法加成同步
-     */
     public static void handleNineCalamitiesCastBonus(long until, List<String> types, long version) {
         if (Minecraft.getInstance().player != null) {
             NineCalamitiesEventHandler.syncCastBonus(Minecraft.getInstance().player, until, types, version);
         }
     }
 
-    /**
-     * 处理邦德的意志状态同步
-     */
     public static void handleBondWill(float progress, float bonus, float maxBonus, boolean active, boolean equipped, int cooldownTicks, boolean timeStopActive, float timeStopCountdownProgress, CompoundTag settings) {
         BondWillClientDisplay.set(progress, bonus, maxBonus, active, equipped, cooldownTicks, timeStopActive, timeStopCountdownProgress, settings);
     }
 
-    /**
-     * 处理邦德的意志冲击特效
-     */
     public static void handleBondWillImpact(int entityId, float progress) {
         BondWillImpactEffects.play(entityId, progress);
     }
 
-    /**
-     * 处理邦德的意志冻结同步
-     */
     public static void handleBondWillFreeze(int entityId, UUID entityUuid, boolean frozen, double x, double y, double z, float xRot, float yRot) {
         ClientBondWillFreezeState.sync(entityId, entityUuid, frozen, x, y, z, xRot, yRot);
     }
 
+    public static void handleIaijutsuSync(com.luckgoose.goosecurios.network.IaijutsuSyncPacket packet) {
+        IaijutsuClientDisplay.acceptSync(packet);
+    }
+
+    public static void handleIaijutsuFx(com.luckgoose.goosecurios.network.IaijutsuFxPacket packet) {
+        IaijutsuVfxRenderer.acceptFx(packet);
+    }
+
+    public static void handleBookburnerSync(com.luckgoose.goosecurios.network.BookburnerSyncPacket packet) {
+        BookburnerClientDisplay.acceptSync(packet);
+    }
+
+    public static void handleBookburnerFx(com.luckgoose.goosecurios.network.BookburnerFxPacket packet) {
+        BookburnerClientDisplay.acceptFx(packet);
+    }
+
+    public static void handleUndertakerSync(com.luckgoose.goosecurios.network.UndertakerSyncPacket packet) {
+        UndertakerClientDisplay.acceptSync(packet);
+    }
+
+    public static void handleUndertakerFx(com.luckgoose.goosecurios.network.UndertakerFxPacket packet) {
+        UndertakerClientDisplay.acceptFx(packet);
+    }
+
+    public static void handleReceiverSync(com.luckgoose.goosecurios.network.ReceiverSyncPacket packet) {
+        GunWitchsReceiverClientDisplay.acceptSync(packet);
+    }
+
+    public static void handleReceiverFx(com.luckgoose.goosecurios.network.ReceiverFxPacket packet) {
+        GunWitchsReceiverClientDisplay.acceptFx(packet);
+    }
+
+    public static void handlePlaybookSync(com.luckgoose.goosecurios.network.PlaybookSyncPacket packet) {
+        PlaybookClientDisplay.acceptSync(packet);
+    }
+
+    public static void handlePlaybookFx(com.luckgoose.goosecurios.network.PlaybookFxPacket packet) {
+        PlaybookClientDisplay.acceptFx(packet);
+    }
 }

@@ -4,26 +4,31 @@ import net.minecraftforge.common.ForgeConfigSpec;
 
 /**
  * 客户端配置类
- * 
- * <p>负责管理所有客户端独有的配置项（UI、渲染、特效等）
- * 
+ *
  * @author luckgoose
  */
 public class GooseClientConfig {
 
     public static final ForgeConfigSpec SPEC;
-    
-    /** 邦德的意志：是否显示爆头准星辅助 */
+
     public static final ForgeConfigSpec.BooleanValue BOND_WILL_HEADSHOT_GUIDE;
-    
-    /** 邦德的意志：爆头准星辅助最大距离 */
     public static final ForgeConfigSpec.DoubleValue BOND_WILL_HEADSHOT_GUIDE_MAX_DISTANCE;
-    
-    /** 九魔·九厄：HUD X坐标 */
     public static final ForgeConfigSpec.IntValue NINE_CALAMITIES_HUD_X;
-    
-    /** 九魔·九厄：HUD Y坐标 */
     public static final ForgeConfigSpec.IntValue NINE_CALAMITIES_HUD_Y;
+    public static final ForgeConfigSpec.BooleanValue IAIJUTSU_HUD_ENABLED;
+    public static final ForgeConfigSpec.BooleanValue IAIJUTSU_VFX_ENABLED;
+    public static final ForgeConfigSpec.BooleanValue IAIJUTSU_HITLAG_ENABLED;
+    public static final ForgeConfigSpec.BooleanValue IAIJUTSU_IMPACT_SHADER_ENABLED;
+    public static final ForgeConfigSpec.DoubleValue IAIJUTSU_CAMERA_MOTION_STRENGTH;
+    public static final ForgeConfigSpec.BooleanValue BOOKBURNER_HUD_ENABLED;
+    public static final ForgeConfigSpec.BooleanValue BOOKBURNER_VFX_ENABLED;
+    public static final ForgeConfigSpec.BooleanValue UNDERTAKER_HUD_ENABLED;
+    public static final ForgeConfigSpec.BooleanValue UNDERTAKER_VFX_ENABLED;
+    public static final ForgeConfigSpec.BooleanValue RECEIVER_HUD_ENABLED;
+    public static final ForgeConfigSpec.BooleanValue RECEIVER_VFX_ENABLED;
+    public static final ForgeConfigSpec.BooleanValue PLAYBOOK_HUD_ENABLED;
+    public static final ForgeConfigSpec.BooleanValue PLAYBOOK_VFX_ENABLED;
+    public static final ForgeConfigSpec.IntValue PLAYBOOK_HUD_Y_OFFSET;
 
     static {
         ForgeConfigSpec.Builder builder = new ForgeConfigSpec.Builder();
@@ -34,6 +39,30 @@ public class GooseClientConfig {
         builder.push("nine_calamities");
         NINE_CALAMITIES_HUD_X = builder.defineInRange("hud_x", 6, 0, 10000);
         NINE_CALAMITIES_HUD_Y = builder.defineInRange("hud_y", 22, 0, 10000);
+        builder.pop();
+        builder.push("iaijutsu_ironclad");
+        IAIJUTSU_HUD_ENABLED = builder.define("hud_enabled", true);
+        IAIJUTSU_VFX_ENABLED = builder.define("vfx_enabled", true);
+        IAIJUTSU_HITLAG_ENABLED = builder.define("hitlag_enabled", true);
+        IAIJUTSU_IMPACT_SHADER_ENABLED = builder.define("impact_shader_enabled", true);
+        IAIJUTSU_CAMERA_MOTION_STRENGTH = builder.defineInRange("camera_motion_strength", 1.0D, 0.0D, 2.0D);
+        builder.pop();
+        builder.push("bookburner_tongue_stud");
+        BOOKBURNER_HUD_ENABLED = builder.define("hud_enabled", true);
+        BOOKBURNER_VFX_ENABLED = builder.define("vfx_enabled", true);
+        builder.pop();
+        builder.push("undertaker_lantern");
+        UNDERTAKER_HUD_ENABLED = builder.define("hud_enabled", true);
+        UNDERTAKER_VFX_ENABLED = builder.define("vfx_enabled", true);
+        builder.pop();
+        builder.push("gun_witchs_receiver");
+        RECEIVER_HUD_ENABLED = builder.define("hud_enabled", true);
+        RECEIVER_VFX_ENABLED = builder.define("vfx_enabled", true);
+        builder.pop();
+        builder.push("thousand_masks_playbook");
+        PLAYBOOK_HUD_ENABLED = builder.define("hud_enabled", true);
+        PLAYBOOK_VFX_ENABLED = builder.define("vfx_enabled", true);
+        PLAYBOOK_HUD_Y_OFFSET = builder.defineInRange("hud_y_offset", 0, -200, 200);
         builder.pop();
         SPEC = builder.build();
     }

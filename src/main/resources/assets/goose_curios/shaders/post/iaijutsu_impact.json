@@ -1,0 +1,22 @@
+{
+  "targets": [
+    "swap"
+  ],
+  "passes": [
+    {
+      "name": "iaijutsu_impact",
+      "intarget": "minecraft:main",
+      "outtarget": "swap",
+      "uniforms": [
+        { "name": "ChromaticIntensity", "values": [ 0.0 ] },
+        { "name": "ImpactContrast", "values": [ 0.0 ] },
+        { "name": "StrainIntensity", "values": [ 0.0 ] }
+      ]
+    },
+    {
+      "name": "blit",
+      "intarget": "swap",
+      "outtarget": "minecraft:main"
+    }
+  ]
+}

@@ -11,9 +11,7 @@ import net.minecraftforge.registries.RegistryObject;
 
 /**
  * 模组创造模式标签页注册类
- * 
- * <p>负责注册创造模式物品栏标签页
- * 
+ *
  * @author luckgoose
  */
 public class ModCreativeTabs {
@@ -29,6 +27,11 @@ public class ModCreativeTabs {
                 output.accept(ModItems.CYBER_PSYCHOSIS.get());
                 output.accept(ModItems.BOND_WILL.get());
                 output.accept(ModItems.LOVINS_WRATH.get());
+                output.accept(ModItems.IAIJUTSU_IRONCLAD.get());
+                output.accept(ModItems.BOOKBURNER_TONGUE_STUD.get());
+                output.accept(ModItems.UNDERTAKER_LANTERN.get());
+                output.accept(ModItems.GUN_WITCHS_RECEIVER.get());
+                output.accept(ModItems.THOUSAND_MASKS_PLAYBOOK.get());
             })
             .build());
 

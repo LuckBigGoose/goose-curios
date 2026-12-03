@@ -4,32 +4,18 @@ import com.luckgoose.goosecurios.GooseCuriosMod;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.PostChain;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraftforge.fml.ModList;
 
 /**
- * 邦德的意志后处理特效协调器
- * 
- * <p>管理多个后处理特效的优先级和切换
- * 
- * <p>特效优先级系统：
- * <ul>
- *   <li>TIME_STOP_GRAY（优先级0）：时停灰度特效</li>
- *   <li>PUNCH（优先级1）：射击冲击特效</li>
- * </ul>
- * 
- * <p>工作原理：
- * <ul>
- *   <li>特效请求：通过request()标记特效为需要</li>
- *   <li>特效释放：通过release()取消特效请求</li>
- *   <li>自动切换：根据优先级自动加载最高优先级的特效</li>
- *   <li>冲突处理：同时请求多个特效时，只显示优先级最高的</li>
- * </ul>
- * 
- * @author luckgoose
+ * 全局后处理特效协调器
+ *
+ * <p>统一管理多个饰品的后处理着色器优先级与光影兼容回退，防止互相抢占 {@code GameRenderer.currentEffect()}。
  */
 public final class BondWillPostEffectCoordinator {
     public enum Effect {
         TIME_STOP_GRAY(new ResourceLocation(GooseCuriosMod.MOD_ID, "shaders/post/bond_will_timestop_gray.json"), "bond_will_timestop_gray", 0),
-        PUNCH(new ResourceLocation(GooseCuriosMod.MOD_ID, "shaders/post/bond_will_punch.json"), "bond_will_punch", 1);
+        PUNCH(new ResourceLocation(GooseCuriosMod.MOD_ID, "shaders/post/bond_will_punch.json"), "bond_will_punch", 1),
+        IAIJUTSU_IMPACT(new ResourceLocation(GooseCuriosMod.MOD_ID, "shaders/post/iaijutsu_impact.json"), "iaijutsu_impact", 2);
 
         private final ResourceLocation shader;
         private final String nameFragment;
@@ -45,15 +31,71 @@ public final class BondWillPostEffectCoordinator {
 
     private static Effect loaded;
 
+    private static Boolean optiFineDetected;
+
     private BondWillPostEffectCoordinator() {
     }
 
+    /**
+     * 检测外部第三方光影管线是否处于启用状态（兼容 Oculus/Iris 与 Forge 1.20.1 OptiFine TransformationService）。
+     * 若安装了光影模组但玩家未启用光影包，则仍允许正常渲染顿帧与冲击后处理。
+     */
+    public static boolean isExternalShaderModLoaded() {
+        ModList modList = ModList.get();
+        if (modList != null && (modList.isLoaded("oculus") || modList.isLoaded("iris"))) {
+            try {
+                Class<?> apiCls = Class.forName("net.irisshaders.iris.api.v0.IrisApi",
+                        false, BondWillPostEffectCoordinator.class.getClassLoader());
+                Object instance = apiCls.getMethod("getInstance").invoke(null);
+                Object inUse = apiCls.getMethod("isShaderPackInUse").invoke(instance);
+                if (inUse instanceof Boolean b) {
+                    return b;
+                }
+            } catch (Throwable ignored) {
+                return true;
+            }
+            return true;
+        }
+        if ((modList != null && modList.isLoaded("optifine")) || isOptiFinePresent()) {
+            try {
+                Class<?> shadersCls = Class.forName("net.optifine.shaders.Shaders",
+                        false, BondWillPostEffectCoordinator.class.getClassLoader());
+                return shadersCls.getField("shaderPackLoaded").getBoolean(null);
+            } catch (Throwable ignored) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isOptiFinePresent() {
+        Boolean cached = optiFineDetected;
+        if (cached != null) {
+            return cached;
+        }
+        boolean found;
+        try {
+            Class.forName("net.optifine.shaders.Shaders", false, BondWillPostEffectCoordinator.class.getClassLoader());
+            found = true;
+        } catch (Throwable ignored) {
+            found = false;
+        }
+        optiFineDetected = found;
+        return found;
+    }
+
     public static void request(Minecraft minecraft, Effect effect) {
+        if (effect == Effect.IAIJUTSU_IMPACT && isExternalShaderModLoaded()) {
+            return;
+        }
         effect.requested = true;
         apply(minecraft);
     }
 
     public static void release(Minecraft minecraft, Effect effect) {
+        if (!effect.requested) {
+            return;
+        }
         effect.requested = false;
         apply(minecraft);
     }
@@ -75,6 +117,9 @@ public final class BondWillPostEffectCoordinator {
     }
 
     private static void apply(Minecraft minecraft) {
+        if (minecraft == null || minecraft.gameRenderer == null) {
+            return;
+        }
         Effect desired = desiredEffect();
         PostChain current = minecraft.gameRenderer.currentEffect();
         if (desired == null) {
@@ -88,11 +133,19 @@ public final class BondWillPostEffectCoordinator {
             loaded = desired;
             return;
         }
+        if (current != null && !isManaged(current)) {
+            return;
+        }
         if (isManaged(current)) {
             minecraft.gameRenderer.shutdownEffect();
         }
-        minecraft.gameRenderer.loadEffect(desired.shader);
-        loaded = desired;
+        try {
+            minecraft.gameRenderer.loadEffect(desired.shader);
+            loaded = desired;
+        } catch (Exception ignored) {
+            desired.requested = false;
+            loaded = null;
+        }
     }
 
     private static Effect desiredEffect() {

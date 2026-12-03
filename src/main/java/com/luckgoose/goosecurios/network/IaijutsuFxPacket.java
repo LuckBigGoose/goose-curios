@@ -1,0 +1,122 @@
+package com.luckgoose.goosecurios.network;
+
+import com.luckgoose.goosecurios.client.ClientPacketHandlers;
+import com.luckgoose.goosecurios.compat.slashblade.IaijutsuIroncladState.GuardGrade;
+import net.minecraft.network.FriendlyByteBuf;
+import net.minecraftforge.api.distmarker.Dist;
+import net.minecraftforge.fml.DistExecutor;
+import net.minecraftforge.network.NetworkEvent;
+
+import java.util.function.Supplier;
+
+/**
+ * 寸鞘·明镜见切三阶格挡火花、姿态与动作同步数据包（S → C）
+ */
+public record IaijutsuFxPacket(
+        Kind kind,
+        int actorEntityId,
+        double x,
+        double y,
+        double z,
+        float yaw,
+        float impactPower,
+        byte flags,
+        String comboId
+) {
+
+    public static final byte FLAG_PERFECT = 1;
+    public static final byte FLAG_PRECISE = 2;
+    public static final byte FLAG_FULL_STACK_AZURE = 4;
+    public static final byte FLAG_FOLLOW_UP_AUTO = 8;
+    public static final byte FLAG_KEEP_GUARD_STANCE = 16;
+
+    public enum Kind {
+        SYNC_MOTION,
+        GUARD_STANCE,
+        GUARD_CLASH,
+        GUARD_BROKEN
+    }
+
+    public static IaijutsuFxPacket syncMotion(int actorEntityId, String comboId) {
+        return new IaijutsuFxPacket(Kind.SYNC_MOTION, actorEntityId, 0.0D, 0.0D, 0.0D, 0.0F, 0.0F, (byte) 0,
+                comboId == null ? "" : comboId);
+    }
+
+    public static IaijutsuFxPacket guardStance(int actorEntityId, boolean guarding) {
+        return new IaijutsuFxPacket(Kind.GUARD_STANCE, actorEntityId, 0.0D, 0.0D, 0.0D, 0.0F,
+                guarding ? 1.0F : 0.0F, (byte) (guarding ? 1 : 0), "");
+    }
+
+    public static IaijutsuFxPacket guardClash(int actorEntityId, double x, double y, double z,
+                                              float impactYawDeg, float damageAmount,
+                                              GuardGrade grade, boolean fullStackAzure,
+                                              boolean followUpAuto, boolean keepGuardStance) {
+        int f = (grade == GuardGrade.PERFECT_GUARD ? FLAG_PERFECT : 0)
+                | (grade == GuardGrade.PRECISE_GUARD ? FLAG_PRECISE : 0)
+                | (fullStackAzure ? FLAG_FULL_STACK_AZURE : 0)
+                | (followUpAuto ? FLAG_FOLLOW_UP_AUTO : 0)
+                | (keepGuardStance ? FLAG_KEEP_GUARD_STANCE : 0);
+        return new IaijutsuFxPacket(
+                Kind.GUARD_CLASH, actorEntityId, x, y, z, impactYawDeg, damageAmount, (byte) f, ""
+        );
+    }
+
+    public static IaijutsuFxPacket guardBroken(int actorEntityId, double x, double y, double z) {
+        return new IaijutsuFxPacket(Kind.GUARD_BROKEN, actorEntityId, x, y, z, 0.0F, 0.0F, (byte) 0, "");
+    }
+
+    public boolean isPerfect() {
+        return (flags & FLAG_PERFECT) != 0;
+    }
+
+    public boolean isPrecise() {
+        return (flags & FLAG_PRECISE) != 0;
+    }
+
+    public boolean isFullStackAzure() {
+        return (flags & FLAG_FULL_STACK_AZURE) != 0;
+    }
+
+    public boolean isFollowUpAuto() {
+        return (flags & FLAG_FOLLOW_UP_AUTO) != 0;
+    }
+
+    public boolean keepGuardStance() {
+        return (flags & FLAG_KEEP_GUARD_STANCE) != 0;
+    }
+
+    public static void encode(IaijutsuFxPacket packet, FriendlyByteBuf buf) {
+        buf.writeByte(packet.kind.ordinal());
+        buf.writeVarInt(packet.actorEntityId);
+        buf.writeDouble(packet.x);
+        buf.writeDouble(packet.y);
+        buf.writeDouble(packet.z);
+        buf.writeFloat(packet.yaw);
+        buf.writeFloat(packet.impactPower);
+        buf.writeByte(packet.flags);
+        buf.writeUtf(packet.comboId == null ? "" : packet.comboId, 128);
+    }
+
+    public static IaijutsuFxPacket decode(FriendlyByteBuf buf) {
+        Kind[] kinds = Kind.values();
+        int ord = Math.max(0, Math.min(kinds.length - 1, buf.readUnsignedByte()));
+        return new IaijutsuFxPacket(
+                kinds[ord],
+                buf.readVarInt(),
+                buf.readDouble(),
+                buf.readDouble(),
+                buf.readDouble(),
+                buf.readFloat(),
+                buf.readFloat(),
+                buf.readByte(),
+                buf.readUtf(128)
+        );
+    }
+
+    public static void handle(IaijutsuFxPacket packet, Supplier<NetworkEvent.Context> ctxSupplier) {
+        NetworkEvent.Context ctx = ctxSupplier.get();
+        ctx.enqueueWork(() -> DistExecutor.unsafeRunWhenOn(Dist.CLIENT,
+                () -> () -> ClientPacketHandlers.handleIaijutsuFx(packet)));
+        ctx.setPacketHandled(true);
+    }
+}

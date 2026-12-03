@@ -1,0 +1,710 @@
+package com.luckgoose.goosecurios.client;
+
+import com.luckgoose.goosecurios.compat.slashblade.IaijutsuEventHandler;
+import com.luckgoose.goosecurios.compat.slashblade.IaijutsuIroncladState.GuardGrade;
+import com.luckgoose.goosecurios.compat.slashblade.IaijutsuIroncladState.Phase;
+import com.luckgoose.goosecurios.compat.slashblade.IaijutsuSettings;
+import com.luckgoose.goosecurios.compat.slashblade.SlashBladeCompat;
+import com.luckgoose.goosecurios.config.GooseClientConfig;
+import com.luckgoose.goosecurios.config.IaijutsuIroncladConfig;
+import com.luckgoose.goosecurios.network.IaijutsuGuardInputPacket;
+import com.luckgoose.goosecurios.network.IaijutsuSyncPacket;
+import com.luckgoose.goosecurios.network.ModNetwork;
+import com.mojang.blaze3d.vertex.PoseStack;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.util.Mth;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.InteractionResult;
+import net.minecraft.world.item.ItemStack;
+import net.minecraftforge.client.event.RenderGuiEvent;
+import net.minecraftforge.event.entity.player.PlayerInteractEvent;
+
+/**
+ * 寸鞘·明镜见切客户端零延迟输入调度、单饰品设置状态缓存与拔刀剑评分下方极简动效状态条渲染器。
+ */
+public final class IaijutsuClientDisplay {
+
+    private static boolean equipped;
+    private static boolean holdingBlade;
+    private static Phase serverPhase = Phase.IDLE;
+    private static float pressure;
+    private static int maxStacks = 5;
+    private static int guardElapsedTicks;
+    private static int perfectWindowTicks = 5;
+    private static int preciseWindowTicks = 12;
+    private static int normalBlockHits;
+    private static int normalGuardMaxHits = 3;
+    private static int counterWindowTicksRemaining;
+    private static int counterWindowMaxTicks = 60;
+    private static int vulnerableTicksRemaining;
+    private static int vulnerableMaxTicks = 40;
+    private static int guardCooldownTicks;
+    private static int guardCooldownMaxTicks = 10;
+    private static GuardGrade primedGrade = GuardGrade.NONE;
+    private static int chainBonusCount;
+    private static int settingsMask = IaijutsuSettings.DEFAULT_MASK;
+
+    private static long nextInputId;
+    private static long activeInputId;
+    private static boolean wasUseKeyDown;
+    private static boolean predictedGuarding;
+    private static int predictedGuardTicks;
+
+    // 60fps+ 独立弹簧与震颤动效状态
+    private static long lastFrameNanos;
+    private static float animTime;
+    private static float hudScale = 1.0F;
+    private static float hudScaleVel;
+    private static float shakeAmp;
+    private static float shakePhase;
+    private static float sweepProgress;
+    private static float rimFlashAlpha;
+    private static int rimFlashColor = 0xFFFFE98A;
+    private static int lastKnownStackInt;
+    private static int stackPopIndex = -1;
+    private static float stackPopTimer;
+    private static float cooldownReadyFlash;
+
+    private IaijutsuClientDisplay() {
+    }
+
+    public static boolean isEquipped() {
+        return equipped;
+    }
+
+    public static void acceptSettingsMask(int mask) {
+        settingsMask = mask & IaijutsuSettings.VALID_MASK;
+    }
+
+    public static boolean isHudEnabled() {
+        return GooseClientConfig.IAIJUTSU_HUD_ENABLED.get()
+                && IaijutsuSettings.isHudDisplayEnabled(settingsMask);
+    }
+
+    public static boolean isVfxEnabledForGrade(boolean perfect, boolean precise) {
+        return GooseClientConfig.IAIJUTSU_VFX_ENABLED.get()
+                && IaijutsuSettings.isVfxEnabledForGrade(settingsMask, perfect, precise);
+    }
+
+    public static boolean isSoundEnabledForGrade(boolean perfect, boolean precise) {
+        return IaijutsuSettings.isSoundEnabledForGrade(settingsMask, perfect, precise);
+    }
+
+    public static boolean isNormalSoundEnabled() {
+        return IaijutsuSettings.isNormalSoundEnabled(settingsMask);
+    }
+
+    public static boolean shouldLockActiveBladeAttack() {
+        Minecraft mc = Minecraft.getInstance();
+        return equipped
+                && mc.player != null
+                && mc.player.isAlive()
+                && SlashBladeCompat.isSlashBlade(mc.player.getMainHandItem());
+    }
+
+    public static boolean onClientStartAttack() {
+        Minecraft mc = Minecraft.getInstance();
+        if (!equipped || mc.player == null || !mc.player.isAlive()) {
+            return false;
+        }
+        ItemStack mainHand = mc.player.getMainHandItem();
+        if (!SlashBladeCompat.isSlashBlade(mainHand)) {
+            return false;
+        }
+
+        if (effectivePhase() == Phase.COUNTER_READY && counterWindowTicksRemaining > 0) {
+            activeInputId = ++nextInputId;
+            ModNetwork.CHANNEL.sendToServer(IaijutsuGuardInputPacket.triggerCounter(activeInputId));
+            if (SlashBladeCompat.canBladeUseSlashArts(mainHand)) {
+                boolean wasPerfect = primedGrade == GuardGrade.PERFECT_GUARD;
+                serverPhase = Phase.IDLE;
+                counterWindowTicksRemaining = 0;
+                primedGrade = GuardGrade.NONE;
+                chainBonusCount = 0;
+                pressure = 0.0F;
+                lastKnownStackInt = 0;
+                hudScale = 1.14F;
+                hudScaleVel = -0.8F;
+                sweepProgress = 0.01F;
+                rimFlashAlpha = 0.72F;
+                rimFlashColor = wasPerfect ? 0xFFFFE98A : 0xFF72F2FF;
+            }
+        }
+        return true;
+    }
+
+    public static void onClientRightClickItem(PlayerInteractEvent.RightClickItem event) {
+        Minecraft mc = Minecraft.getInstance();
+        if (equipped && mc.player != null && event.getEntity() == mc.player
+                && event.getHand() == InteractionHand.MAIN_HAND
+                && SlashBladeCompat.isSlashBlade(event.getItemStack())) {
+            event.setCancellationResult(InteractionResult.CONSUME);
+            event.setCanceled(true);
+        }
+    }
+
+    public static void notifyLocalGuardResult(boolean perfect, boolean precise, boolean keepStance) {
+        if (perfect || precise) {
+            predictedGuarding = false;
+            predictedGuardTicks = 0;
+            normalBlockHits = 0;
+            guardCooldownTicks = 0;
+            serverPhase = Phase.COUNTER_READY;
+            primedGrade = perfect ? GuardGrade.PERFECT_GUARD : GuardGrade.PRECISE_GUARD;
+            counterWindowTicksRemaining = counterWindowMaxTicks;
+            // 完美 = 璀璨鎏金强回弹脉冲；精准 = 清冽冰青干脆脉冲
+            hudScale = perfect ? 1.24F : 1.15F;
+            hudScaleVel = perfect ? -1.2F : -0.9F;
+            sweepProgress = 0.01F;
+            rimFlashAlpha = perfect ? 0.95F : 0.78F;
+            rimFlashColor = perfect ? 0xFFFFE57A : 0xFF72F2FF;
+            shakeAmp = Math.max(shakeAmp, perfect ? 0.65F : 0.35F);
+        } else if (keepStance) {
+            normalBlockHits = Math.min(normalGuardMaxHits, normalBlockHits + 1);
+            guardCooldownTicks = Math.max(guardCooldownTicks, guardCooldownMaxTicks);
+            int hitsLeft = Math.max(0, normalGuardMaxHits - normalBlockHits);
+            hudScale = 0.90F;
+            hudScaleVel = 1.9F;
+            shakeAmp = Math.max(shakeAmp, hitsLeft <= 1 ? 2.4F : 1.7F);
+            rimFlashAlpha = 0.58F;
+            rimFlashColor = hitsLeft <= 1 ? 0xFFFF9650 : 0xFFC8DCEB;
+        }
+    }
+
+    public static void notifyLocalGuardBroken() {
+        predictedGuarding = false;
+        predictedGuardTicks = 0;
+        normalBlockHits = 0;
+        counterWindowTicksRemaining = 0;
+        guardCooldownTicks = 0;
+        primedGrade = GuardGrade.NONE;
+        chainBonusCount = 0;
+        pressure = 0.0F;
+        lastKnownStackInt = 0;
+        serverPhase = Phase.VULNERABLE;
+        vulnerableTicksRemaining = vulnerableMaxTicks;
+        hudScale = 1.18F;
+        hudScaleVel = -1.4F;
+        shakeAmp = 4.2F;
+        rimFlashAlpha = 0.95F;
+        rimFlashColor = 0xFFFF384B;
+    }
+
+    public static void acceptSync(IaijutsuSyncPacket packet) {
+        equipped = packet.equipped();
+        holdingBlade = packet.holdingBlade();
+        settingsMask = packet.settingsMask() & IaijutsuSettings.VALID_MASK;
+
+        Phase[] phases = Phase.values();
+        Phase incomingPhase = phases[Mth.clamp(packet.phaseOrdinal(), 0, phases.length - 1)];
+        boolean matchesLatestInput = packet.inputId() == activeInputId;
+
+        float prevPressure = pressure;
+        pressure = Math.max(0.0F, packet.pressure());
+        maxStacks = Math.max(1, packet.maxStacks());
+        int curStackInt = Math.min(maxStacks, (int) Math.floor(pressure + 1.0E-4F));
+        if (equipped && holdingBlade && curStackInt > lastKnownStackInt && pressure >= prevPressure) {
+            stackPopIndex = curStackInt - 1;
+            stackPopTimer = 1.0F;
+            hudScale = Math.max(hudScale, curStackInt >= maxStacks ? 1.09F : 1.05F);
+        }
+        lastKnownStackInt = curStackInt;
+
+        guardElapsedTicks = Math.max(0, packet.guardElapsedTicks());
+        perfectWindowTicks = Math.max(1, packet.perfectWindowTicks());
+        preciseWindowTicks = Math.max(perfectWindowTicks + 1, packet.preciseWindowTicks());
+        normalBlockHits = Math.max(0, packet.normalBlockHits());
+        normalGuardMaxHits = Math.max(1, packet.normalGuardMaxHits());
+        counterWindowTicksRemaining = Math.max(0, packet.counterWindowTicksRemaining());
+        counterWindowMaxTicks = Math.max(1, packet.counterWindowMaxTicks());
+        vulnerableTicksRemaining = Math.max(0, packet.vulnerableTicksRemaining());
+        vulnerableMaxTicks = Math.max(1, packet.vulnerableMaxTicks());
+        guardCooldownMaxTicks = Math.max(1, packet.guardCooldownMaxTicks());
+        GuardGrade[] grades = GuardGrade.values();
+        primedGrade = grades[Mth.clamp(packet.primedGradeOrdinal(), 0, grades.length - 1)];
+        chainBonusCount = Math.max(0, packet.chainBonusCount());
+
+        if (matchesLatestInput || incomingPhase == Phase.VULNERABLE || incomingPhase == Phase.COUNTER_READY || !equipped || !holdingBlade) {
+            int prevCd = guardCooldownTicks;
+            serverPhase = incomingPhase;
+            guardCooldownTicks = Math.max(0, packet.guardCooldownTicks());
+            if (prevCd > 0 && guardCooldownTicks == 0 && serverPhase == Phase.IDLE) {
+                triggerCooldownReadyFlash();
+            }
+        }
+
+        if (!equipped || !holdingBlade || serverPhase == Phase.VULNERABLE || serverPhase == Phase.COUNTER_READY) {
+            predictedGuarding = false;
+            predictedGuardTicks = 0;
+        } else if (matchesLatestInput && serverPhase == Phase.IDLE) {
+            if (predictedGuarding) {
+                predictedGuarding = false;
+                predictedGuardTicks = 0;
+                Minecraft mc = Minecraft.getInstance();
+                if (mc.player != null) {
+                    IaijutsuPoseController.setEntityGuarding(mc.player.getId(), false);
+                }
+            }
+        } else if (serverPhase == Phase.GUARDING && matchesLatestInput) {
+            predictedGuardTicks = Math.max(predictedGuardTicks, guardElapsedTicks);
+        }
+    }
+
+    public static void clear() {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.player != null) {
+            IaijutsuEventHandler.setClientPredictedGuardSlow(mc.player, false, 1.0D);
+        }
+        equipped = false;
+        holdingBlade = false;
+        serverPhase = Phase.IDLE;
+        pressure = 0.0F;
+        guardElapsedTicks = 0;
+        normalBlockHits = 0;
+        counterWindowTicksRemaining = 0;
+        vulnerableTicksRemaining = 0;
+        guardCooldownTicks = 0;
+        guardCooldownMaxTicks = 10;
+        primedGrade = GuardGrade.NONE;
+        chainBonusCount = 0;
+        settingsMask = IaijutsuSettings.DEFAULT_MASK;
+        wasUseKeyDown = false;
+        predictedGuarding = false;
+        predictedGuardTicks = 0;
+        lastFrameNanos = 0L;
+        hudScale = 1.0F;
+        hudScaleVel = 0.0F;
+        shakeAmp = 0.0F;
+        sweepProgress = 0.0F;
+        rimFlashAlpha = 0.0F;
+        lastKnownStackInt = 0;
+        stackPopIndex = -1;
+        stackPopTimer = 0.0F;
+        cooldownReadyFlash = 0.0F;
+    }
+
+    public static void tick() {
+        Minecraft mc = Minecraft.getInstance();
+        LocalPlayer player = mc.player;
+        if (player == null || !player.isAlive() || mc.getConnection() == null) {
+            if (predictedGuarding || wasUseKeyDown) {
+                predictedGuarding = false;
+                predictedGuardTicks = 0;
+                wasUseKeyDown = false;
+                if (player != null) {
+                    IaijutsuPoseController.setEntityGuarding(player.getId(), false);
+                    applyClientPredictedSlow(player, false);
+                }
+            }
+            return;
+        }
+
+        if (serverPhase == Phase.COUNTER_READY && counterWindowTicksRemaining > 0) {
+            counterWindowTicksRemaining--;
+            if (counterWindowTicksRemaining <= 0) {
+                serverPhase = Phase.IDLE;
+                primedGrade = GuardGrade.NONE;
+                chainBonusCount = 0;
+            }
+        }
+        if (serverPhase == Phase.VULNERABLE && vulnerableTicksRemaining > 0) {
+            vulnerableTicksRemaining--;
+        }
+        if (guardCooldownTicks > 0 && effectivePhase() != Phase.GUARDING) {
+            guardCooldownTicks--;
+            if (guardCooldownTicks == 0) {
+                triggerCooldownReadyFlash();
+            }
+        }
+
+        boolean nowHoldingBlade = SlashBladeCompat.isSlashBlade(player.getMainHandItem());
+        holdingBlade = nowHoldingBlade;
+        boolean useDown = equipped && nowHoldingBlade && mc.screen == null && mc.options.keyUse.isDown();
+
+        if (useDown && !wasUseKeyDown) {
+            wasUseKeyDown = true;
+            if (serverPhase != Phase.VULNERABLE && guardCooldownTicks <= 0) {
+                activeInputId = ++nextInputId;
+                if (serverPhase == Phase.COUNTER_READY) {
+                    serverPhase = Phase.GUARDING;
+                    counterWindowTicksRemaining = 0;
+                    primedGrade = GuardGrade.NONE;
+                }
+                predictedGuarding = true;
+                predictedGuardTicks = 0;
+                normalBlockHits = 0;
+                guardCooldownTicks = guardCooldownMaxTicks;
+                // 架刀起手弹性弹入 + 完美窗口金白闪边
+                hudScale = 0.88F;
+                hudScaleVel = 3.2F;
+                sweepProgress = 0.01F;
+                rimFlashAlpha = 0.65F;
+                rimFlashColor = 0xFFFFE98A;
+                IaijutsuPoseController.setEntityGuarding(player.getId(), true);
+                applyClientPredictedSlow(player, true);
+                ModNetwork.CHANNEL.sendToServer(IaijutsuGuardInputPacket.guardDown(activeInputId));
+            }
+        } else if (!useDown && wasUseKeyDown) {
+            wasUseKeyDown = false;
+            if (predictedGuarding || serverPhase == Phase.GUARDING) {
+                activeInputId = ++nextInputId;
+                predictedGuarding = false;
+                predictedGuardTicks = 0;
+                normalBlockHits = 0;
+                guardCooldownTicks = Math.max(guardCooldownTicks, guardCooldownMaxTicks);
+                if (serverPhase == Phase.GUARDING) {
+                    serverPhase = Phase.IDLE;
+                }
+                hudScale = 0.95F;
+                hudScaleVel = 0.7F;
+                IaijutsuPoseController.setEntityGuarding(player.getId(), false);
+                applyClientPredictedSlow(player, false);
+                ModNetwork.CHANNEL.sendToServer(IaijutsuGuardInputPacket.guardUp(activeInputId));
+            }
+        }
+
+        if (predictedGuarding) {
+            predictedGuardTicks++;
+            if (!nowHoldingBlade || serverPhase == Phase.VULNERABLE) {
+                predictedGuarding = false;
+                IaijutsuPoseController.setEntityGuarding(player.getId(), false);
+                applyClientPredictedSlow(player, false);
+            }
+        } else if (serverPhase != Phase.GUARDING) {
+            applyClientPredictedSlow(player, false);
+        }
+    }
+
+    private static void triggerCooldownReadyFlash() {
+        cooldownReadyFlash = 1.0F;
+        hudScale = Math.max(hudScale, 1.07F);
+        hudScaleVel = Math.min(hudScaleVel, 0.4F);
+    }
+
+    private static void applyClientPredictedSlow(LocalPlayer player, boolean guarding) {
+        double mult = 0.55D;
+        try {
+            mult = IaijutsuIroncladConfig.GUARD_MOVE_SPEED_MULTIPLIER.get();
+        } catch (IllegalStateException ignored) {
+        }
+        IaijutsuEventHandler.setClientPredictedGuardSlow(player, guarding, mult);
+    }
+
+    private static Phase effectivePhase() {
+        if (predictedGuarding && serverPhase != Phase.VULNERABLE) {
+            return Phase.GUARDING;
+        }
+        return serverPhase;
+    }
+
+    private static int effectiveGuardElapsed() {
+        return predictedGuarding ? Math.max(predictedGuardTicks, guardElapsedTicks) : guardElapsedTicks;
+    }
+
+    public static void render(RenderGuiEvent.Post event) {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.player == null || mc.options.hideGui || !equipped) {
+            return;
+        }
+        if (!isHudEnabled()) {
+            return;
+        }
+        if (!holdingBlade && effectivePhase() != Phase.VULNERABLE) {
+            return;
+        }
+
+        updateMotion();
+        GuiGraphics graphics = event.getGuiGraphics();
+        int width = mc.getWindow().getGuiScaledWidth();
+        int height = mc.getWindow().getGuiScaledHeight();
+        renderRankAnchoredBladeGauge(graphics, width, height, event.getPartialTick());
+    }
+
+    private static void updateMotion() {
+        long now = System.nanoTime();
+        float dt = lastFrameNanos == 0L
+                ? 0.016F
+                : Mth.clamp((now - lastFrameNanos) / 1_000_000_000.0F, 0.001F, 0.05F);
+        lastFrameNanos = now;
+        animTime += dt;
+
+        // 阻尼谐振弹簧驱动整体缩放弹入/回弹
+        float acc = (1.0F - hudScale) * 185.0F - hudScaleVel * 16.5F;
+        hudScaleVel += acc * dt;
+        hudScale = Mth.clamp(hudScale + hudScaleVel * dt, 0.78F, 1.32F);
+        if (Math.abs(1.0F - hudScale) < 0.0015F && Math.abs(hudScaleVel) < 0.004F) {
+            hudScale = 1.0F;
+            hudScaleVel = 0.0F;
+        }
+
+        shakePhase += dt * 54.0F;
+        shakeAmp *= (float) Math.exp(-dt * 8.5D);
+        if (shakeAmp < 0.02F) {
+            shakeAmp = 0.0F;
+        }
+
+        if (sweepProgress > 0.0F) {
+            sweepProgress += dt * 2.7F;
+            if (sweepProgress >= 1.0F) {
+                sweepProgress = 0.0F;
+            }
+        }
+        rimFlashAlpha = Math.max(0.0F, rimFlashAlpha - dt * 2.8F);
+        stackPopTimer = Math.max(0.0F, stackPopTimer - dt * 3.8F);
+        cooldownReadyFlash = Math.max(0.0F, cooldownReadyFlash - dt * 2.6F);
+    }
+
+    /**
+     * 精准锚定在拔刀剑连击评分（RankRenderer: x = 2W/3, y = H/5, 64×48）正下方，
+     * 彻底脱离准星中央视野；采用 64×6 纯无字极简状态条与弹簧/扫光/震颤动效。
+     */
+    private static void renderRankAnchoredBladeGauge(GuiGraphics graphics, int width, int height, float partialTick) {
+        int barW = 64;
+        int barH = 6;
+        int x = Mth.clamp((width * 2) / 3, 6, Math.max(6, width - barW - 6));
+        int y = Mth.clamp(height / 5 + 50, 6, Math.max(6, height - barH - 6));
+
+        Phase curPhase = effectivePhase();
+        int elapsed = effectiveGuardElapsed();
+        boolean inPerfect = curPhase == Phase.GUARDING && elapsed < perfectWindowTicks;
+        boolean inPrecise = curPhase == Phase.GUARDING && !inPerfect && elapsed < preciseWindowTicks;
+        boolean inNormal = curPhase == Phase.GUARDING && !inPerfect && !inPrecise;
+        boolean inCooldown = curPhase == Phase.IDLE && guardCooldownTicks > 0;
+        boolean primedPerfect = curPhase == Phase.COUNTER_READY && primedGrade == GuardGrade.PERFECT_GUARD;
+
+        int maxHits = Math.max(1, normalGuardMaxHits);
+        int hitsLeft = Math.max(0, maxHits - normalBlockHits);
+        boolean lowNormalWarn = inNormal && hitsLeft <= 1 && maxHits > 1;
+        float vulnRemainRatio = curPhase == Phase.VULNERABLE
+                ? Mth.clamp(Math.max(0.0F, vulnerableTicksRemaining - partialTick) / vulnerableMaxTicks, 0.0F, 1.0F)
+                : 0.0F;
+
+        float extraTremorX = 0.0F;
+        if (curPhase == Phase.VULNERABLE) {
+            extraTremorX = Mth.sin(animTime * 62.0F) * (1.8F * vulnRemainRatio + 0.35F);
+        } else if (lowNormalWarn) {
+            extraTremorX = Mth.sin(animTime * 48.0F) * 0.45F;
+        }
+        float sx = Mth.sin(shakePhase * 1.1F) * shakeAmp + extraTremorX;
+        float sy = Mth.cos(shakePhase * 1.7F) * shakeAmp * 0.45F;
+
+        int borderCol;
+        int glowCol = 0;
+        switch (curPhase) {
+            case GUARDING -> {
+                if (inPerfect) {
+                    borderCol = 0xFFFFE98A;
+                    glowCol = 0x50FFE47A;
+                } else if (inPrecise) {
+                    borderCol = 0xDD82E2FF;
+                    glowCol = 0x386EDBFF;
+                } else {
+                    borderCol = lowNormalWarn ? 0xEEFF9650 : 0xBB7B8FA6;
+                    glowCol = lowNormalWarn ? 0x40FF8840 : 0x209AB4CC;
+                }
+            }
+            case COUNTER_READY -> {
+                float pulse = 0.24F + 0.22F * Mth.sin(animTime * 8.0F);
+                if (primedPerfect) {
+                    // 完美反击：璀璨鎏金（续防叠加时更明亮）
+                    borderCol = chainBonusCount > 0 ? 0xFFFFF5B8 : 0xFFFFE47A;
+                    glowCol = withAlpha(0xFFE47A, pulse + (chainBonusCount > 0 ? 0.14F : 0.06F));
+                } else {
+                    // 精准反击：清冽冰青
+                    borderCol = 0xFF72E8FF;
+                    glowCol = withAlpha(0x5AE2FF, pulse);
+                }
+            }
+            case VULNERABLE -> {
+                float beat = (float) Math.pow(Math.max(0.0F, Mth.sin(animTime * 7.5F)), 4.0D);
+                borderCol = 0xFFE83344;
+                glowCol = withAlpha(0xE83144, 0.24F + beat * 0.44F);
+            }
+            default -> {
+                int stacks = Math.min(maxStacks, (int) Math.floor(pressure + 1.0E-4F));
+                boolean full = stacks >= maxStacks;
+                if (inCooldown) {
+                    borderCol = 0xBB6A7382;
+                } else if (cooldownReadyFlash > 0.05F) {
+                    borderCol = lerpColor(0xFF47576C, 0xFFEAF6FF, cooldownReadyFlash);
+                    glowCol = withAlpha(0xDCF2FF, cooldownReadyFlash * 0.45F);
+                } else {
+                    borderCol = full ? 0xEE78F2FF : 0xAA3A485C;
+                    glowCol = full ? 0x3A78F2FF : 0;
+                }
+            }
+        }
+
+        PoseStack pose = graphics.pose();
+        pose.pushPose();
+        float centerX = x + barW * 0.5F;
+        float centerY = y + barH * 0.5F;
+        pose.translate(centerX + sx, centerY + sy, 0.0F);
+        pose.scale(hudScale, hudScale, 1.0F);
+        pose.translate(-centerX, -centerY, 0.0F);
+
+        if ((glowCol >>> 24) > 2) {
+            graphics.fill(x - 2, y - 2, x + barW + 2, y + barH + 2, glowCol);
+        }
+        graphics.fill(x - 1, y - 1, x + barW + 1, y + barH + 1, borderCol);
+        graphics.fill(x, y, x + barW, y + barH, 0xD8090D14);
+
+        int ix = x + 1;
+        int iy = y + 1;
+        int innerW = barW - 2;
+        int innerH = barH - 2;
+
+        switch (curPhase) {
+            case IDLE -> {
+                int stacks = Math.min(maxStacks, (int) Math.floor(pressure + 1.0E-4F));
+                boolean full = stacks >= maxStacks;
+                int segGap = maxStacks > 16 ? 0 : 1;
+                for (int i = 0; i < maxStacks; i++) {
+                    int segX = ix + (i * innerW) / maxStacks;
+                    int nextX = ix + ((i + 1) * innerW) / maxStacks;
+                    int segR = Math.max(segX + 1, i == maxStacks - 1 ? ix + innerW : nextX - segGap);
+                    float segFill = Mth.clamp(pressure - i, 0.0F, 1.0F);
+                    graphics.fill(segX, iy, segR, iy + innerH, inCooldown ? 0x33202630 : 0x66222C3A);
+                    if (segFill > 0.01F) {
+                        int fillW = Math.max(1, Math.round((segR - segX) * segFill));
+                        boolean popping = !inCooldown && i == stackPopIndex && stackPopTimer > 0.05F;
+                        int baseCol = inCooldown ? 0x486E7B8B : (full ? 0xFF78F2FF : 0xFFC5DCEB);
+                        int col = popping ? lerpColor(baseCol, 0xFFFFFFFF, stackPopTimer) : baseCol;
+                        int extraY = popping && stackPopTimer > 0.35F ? 1 : 0;
+                        graphics.fill(segX, iy - extraY, Math.min(segR, segX + fillW), iy + innerH + extraY, col);
+                    }
+                }
+                if (inCooldown) {
+                    float smoothCd = Math.max(0.0F, guardCooldownTicks - partialTick);
+                    float cdRatio = Mth.clamp(smoothCd / Math.max(1, guardCooldownMaxTicks), 0.0F, 1.0F);
+                    int cdW = Math.round(innerW * cdRatio);
+                    if (cdW > 0) {
+                        graphics.fill(ix, iy, ix + cdW, iy + innerH, 0xD4959FA8);
+                        if (cdW > 1) {
+                            graphics.fill(ix + cdW - 1, iy, ix + cdW, iy + innerH, 0xFFE6EFF8);
+                        }
+                    }
+                } else if (cooldownReadyFlash > 0.03F) {
+                    graphics.fill(ix, iy, ix + innerW, iy + innerH, withAlpha(0xE8F8FF, cooldownReadyFlash * 0.72F));
+                }
+            }
+            case GUARDING -> {
+                float smoothElapsed = elapsed + partialTick;
+                if (smoothElapsed < preciseWindowTicks) {
+                    float remain = Mth.clamp(1.0F - smoothElapsed / preciseWindowTicks, 0.0F, 1.0F);
+                    int fillW = Math.round(innerW * remain);
+                    if (fillW > 0) {
+                        if (smoothElapsed < perfectWindowTicks) {
+                            // 完美窗口：灿金 → 鎏金白
+                            fillHorizontalGradient(graphics, ix, iy, fillW, innerH, 0xFFF0B830, 0xFFFFF3B0);
+                        } else {
+                            // 精准窗口：冰青 → 浅青白
+                            fillHorizontalGradient(graphics, ix, iy, fillW, innerH, 0xFF34B8EB, 0xFFB0F2FF);
+                        }
+                        if (fillW > 2) {
+                            graphics.fill(ix + fillW - 1, iy, ix + fillW, iy + innerH, 0xFFFFFFFF);
+                        }
+                    }
+                } else {
+                    int segGap = maxHits <= 1 ? 0 : (maxHits > 14 ? 1 : 2);
+                    int litCol = lowNormalWarn ? 0xFFFF9650 : 0xFF9AB4CC;
+                    for (int i = 0; i < maxHits; i++) {
+                        int segX = ix + (i * innerW) / maxHits;
+                        int nextX = ix + ((i + 1) * innerW) / maxHits;
+                        int segR = Math.max(segX + 1, i == maxHits - 1 ? ix + innerW : nextX - segGap);
+                        graphics.fill(segX, iy, segR, iy + innerH, i < hitsLeft ? litCol : 0x66222C3A);
+                    }
+                }
+            }
+            case COUNTER_READY -> {
+                float smoothRemain = Math.max(0.0F, counterWindowTicksRemaining - partialTick);
+                float ratio = Mth.clamp(smoothRemain / counterWindowMaxTicks, 0.0F, 1.0F);
+                int fillW = Math.round(innerW * ratio);
+                if (fillW > 0) {
+                    if (primedPerfect) {
+                        // 完美反击：璀璨鎏金流光条（续防后高光更炽亮）
+                        int leftCol = chainBonusCount > 0 ? 0xFFFFC83B : 0xFFE6A522;
+                        int rightCol = chainBonusCount > 0 ? 0xFFFFFBE0 : 0xFFFFEE96;
+                        fillHorizontalGradient(graphics, ix, iy, fillW, innerH, leftCol, rightCol);
+                    } else {
+                        // 精准反击：清冽冰青流光条
+                        fillHorizontalGradient(graphics, ix, iy, fillW, innerH, 0xFF2EAEE6, 0xFF9DF4FF);
+                    }
+                    if (fillW > 2) {
+                        graphics.fill(ix + fillW - 2, iy, ix + fillW, iy + innerH, 0xFFFFFFFF);
+                    }
+                }
+            }
+            case VULNERABLE -> {
+                int fillW = Math.round(innerW * vulnRemainRatio);
+                if (fillW > 0) {
+                    fillHorizontalGradient(graphics, ix, iy, fillW, innerH, 0xFFB81D2C, 0xFFFF4D5E);
+                    float beat = (float) Math.pow(Math.max(0.0F, Mth.sin(animTime * 7.5F)), 4.0D);
+                    if (beat > 0.05F) {
+                        graphics.fill(ix, iy, ix + fillW, iy + innerH, withAlpha(0xFFD0D6, beat * 0.58F));
+                    }
+                }
+            }
+        }
+
+        // 水平高光扫光动效（完美/精准弹反与架刀起手触发）
+        if (sweepProgress > 0.0F && sweepProgress < 1.0F) {
+            int centerPx = ix - 8 + Math.round(sweepProgress * (innerW + 18));
+            int sweepL = Math.max(ix, centerPx - 6);
+            int sweepR = Math.min(ix + innerW, centerPx + 6);
+            if (sweepR > sweepL) {
+                graphics.fill(sweepL, iy, sweepR, iy + innerH, 0x66FFFFFF);
+                int coreL = Math.max(ix, centerPx - 2);
+                int coreR = Math.min(ix + innerW, centerPx + 2);
+                if (coreR > coreL) {
+                    graphics.fill(coreL, iy, coreR, iy + innerH, 0xCCFFFFFF);
+                }
+            }
+        }
+
+        // 外框瞬时高光闪边
+        if (rimFlashAlpha > 0.02F) {
+            int flashCol = withAlpha(rimFlashColor, rimFlashAlpha * 0.92F);
+            graphics.fill(x - 1, y - 1, x + barW + 1, y, flashCol);
+            graphics.fill(x - 1, y + barH, x + barW + 1, y + barH + 1, flashCol);
+            graphics.fill(x - 1, y - 1, x, y + barH + 1, flashCol);
+            graphics.fill(x + barW, y - 1, x + barW + 1, y + barH + 1, flashCol);
+        }
+
+        pose.popPose();
+    }
+
+    private static void fillHorizontalGradient(GuiGraphics graphics, int x, int y, int width, int height,
+                                               int leftArgb, int rightArgb) {
+        if (width <= 0 || height <= 0) {
+            return;
+        }
+        if (width <= 2) {
+            graphics.fill(x, y, x + width, y + height, rightArgb);
+            return;
+        }
+        int step = Math.max(1, width / 16);
+        for (int dx = 0; dx < width; dx += step) {
+            int next = Math.min(width, dx + step);
+            float t = (dx + next) * 0.5F / width;
+            graphics.fill(x + dx, y, x + next, y + height, lerpColor(leftArgb, rightArgb, t));
+        }
+    }
+
+    private static int withAlpha(int rgbOrArgb, float alpha) {
+        int a = Mth.clamp(Math.round(alpha * 255.0F), 0, 255);
+        return (a << 24) | (rgbOrArgb & 0x00FFFFFF);
+    }
+
+    private static int lerpColor(int a, int b, float t) {
+        float c = Mth.clamp(t, 0.0F, 1.0F);
+        int aa = (a >>> 24) & 0xFF, ar = (a >>> 16) & 0xFF, ag = (a >>> 8) & 0xFF, ab = a & 0xFF;
+        int ba = (b >>> 24) & 0xFF, br = (b >>> 16) & 0xFF, bg = (b >>> 8) & 0xFF, bb = b & 0xFF;
+        return ((int) (aa + (ba - aa) * c) << 24)
+                | ((int) (ar + (br - ar) * c) << 16)
+                | ((int) (ag + (bg - ag) * c) << 8)
+                | (int) (ab + (bb - ab) * c);
+    }
+}

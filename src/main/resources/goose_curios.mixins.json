@@ -1,17 +1,36 @@
 {
   "required": false,
   "package": "com.luckgoose.goosecurios.mixin",
+  "plugin": "com.luckgoose.goosecurios.mixin.GooseCuriosMixinPlugin",
   "compatibilityLevel": "JAVA_17",
   "refmap": "goose_curios.refmap.json",
   "mixins": [
     "BondVanishingVisibilityMixin",
+    "IaijutsuHurtSoundMuteMixin",
+    "LivingEntityLastHurtAccessor",
     "LovinsWrathArmorSlotMixin",
     "LovinsWrathArmorUseMixin",
     "LovinsWrathElytraUseMixin",
     "bondwill.BondWillServerLevelEntityTickMixin",
+    "irons.IronsAbstractSpellMixin",
+    "irons.IronsMagicDataMixin",
+    "irons.IronsMagicManagerMixin",
+    "malum.MalumFloatingEntityMixin",
+    "malum.MalumSpiritHarvestMixin",
+    "malum.MalumIronsSpellsCompatMixin",
+    "goety.GoetySpellTargetingMixin",
+    "goety.GoetyMobUtilMixin",
     "SlimeAccessor"
   ],
   "client": [
+    "irons.IronsTooltipsUtilsMixin",
+    "slashblade.LayerMainBladeGuardMixin",
+    "slashblade.BladeRenderStateGuardMixin",
+    "client.IaijutsuClientInputMixin",
+    "client.IaijutsuDamageSoundMixin",
+    "client.IaijutsuMovementFovMixin",
+    "client.IaijutsuThirdPersonPoseMixin",
+    "client.IaijutsuContainerScreenRightClickMixin",
     "client.LovinsWrathContainerScreenMixin",
     "client.BondWillContainerScreenRightClickMixin",
     "client.LivingEntityRendererCloakMixin",
@@ -32,4 +51,3 @@
   ],
   "minVersion": "0.8"
 }
-

@@ -6,6 +6,29 @@
         "stream": false
       }
     ]
+  },
+  "iaijutsu_guard_normal": {
+    "sounds": [
+      "goose_curios:iaijutsu_ironclad/guard_normal_1",
+      "goose_curios:iaijutsu_ironclad/guard_normal_2",
+      "goose_curios:iaijutsu_ironclad/guard_normal_3"
+    ],
+    "subtitle": "subtitles.goose_curios.iaijutsu_ironclad.guard_normal"
+  },
+  "iaijutsu_guard_precise": {
+    "sounds": [
+      "goose_curios:iaijutsu_ironclad/guard_precise_1",
+      "goose_curios:iaijutsu_ironclad/guard_precise_2",
+      "goose_curios:iaijutsu_ironclad/guard_precise_3"
+    ],
+    "subtitle": "subtitles.goose_curios.iaijutsu_ironclad.guard_precise"
+  },
+  "iaijutsu_guard_perfect": {
+    "sounds": [
+      "goose_curios:iaijutsu_ironclad/guard_perfect_1",
+      "goose_curios:iaijutsu_ironclad/guard_perfect_2",
+      "goose_curios:iaijutsu_ironclad/guard_perfect_3"
+    ],
+    "subtitle": "subtitles.goose_curios.iaijutsu_ironclad.guard_perfect"
   }
 }
-

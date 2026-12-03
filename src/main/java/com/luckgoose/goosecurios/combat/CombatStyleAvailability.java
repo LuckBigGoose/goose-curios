@@ -23,32 +23,44 @@ public final class CombatStyleAvailability {
     }
 
     public static int activeCount() {
+        ModList mods = ModList.get();
+        if (mods == null) {
+            return CombatStyle.VALUES.length;
+        }
         return Integer.bitCount(activeMask());
     }
 
     public static boolean isActive(int mask, CombatStyle style) {
-        return (mask & (1 << style.ordinal())) != 0;
+        return (mask & style.bit()) != 0;
+    }
+
+    public static int resolveEffectiveFinaleTarget(int configuredTarget, int availableStyles) {
+        int safeAvailable = Math.max(2, availableStyles);
+        int clampedConfig = Math.max(2, Math.min(CombatStyle.VALUES.length, configuredTarget));
+        return Math.min(clampedConfig, safeAvailable);
     }
 
     private static int detectActiveMask() {
-        int mask = bit(CombatStyle.VANILLA_MELEE) | bit(CombatStyle.VANILLA_ARROW);
+        int mask = CombatStyle.VANILLA_MELEE.bit() | CombatStyle.VANILLA_ARROW.bit();
         ModList mods = ModList.get();
+        if (mods == null) {
+            for (CombatStyle style : CombatStyle.VALUES) {
+                mask |= style.bit();
+            }
+            return mask;
+        }
         if (mods.isLoaded("tacz")) {
-            mask |= bit(CombatStyle.TACZ);
+            mask |= CombatStyle.TACZ.bit();
         }
         if (mods.isLoaded("irons_spellbooks")) {
-            mask |= bit(CombatStyle.IRONS_SPELLS);
+            mask |= CombatStyle.IRONS_SPELLS.bit();
         }
-        if (mods.isLoaded("goety")) {
-            mask |= bit(CombatStyle.GOETY_FOCUS);
+        if (mods.isLoaded("goety") || mods.isLoaded("eidolon") || mods.isLoaded("wizards_reborn")) {
+            mask |= CombatStyle.GOETY_FOCUS.bit();
         }
         if (mods.isLoaded("slashblade")) {
-            mask |= bit(CombatStyle.SLASHBLADE);
+            mask |= CombatStyle.SLASHBLADE.bit();
         }
         return mask;
-    }
-
-    private static int bit(CombatStyle style) {
-        return 1 << style.ordinal();
     }
 }

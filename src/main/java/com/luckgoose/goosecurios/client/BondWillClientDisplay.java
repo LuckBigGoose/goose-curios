@@ -157,7 +157,7 @@ public class BondWillClientDisplay {
         int barWidth = 74;
         int barHeight = 4;
         int x = width / 2 - barWidth / 2;
-        int y = height / 2 + 14;
+        int y = CrosshairHudLayout.allocate(height / 2 + 14, 15);
         float displayProgress = timeStopActive ? timeStopCountdownProgress : progress;
         int filled = Math.round((barWidth - 2) * displayProgress);
         String text = String.format(Locale.ROOT, "%.2f%% / %.2f%%", bonus * 100.0F, maxBonus * 100.0F);

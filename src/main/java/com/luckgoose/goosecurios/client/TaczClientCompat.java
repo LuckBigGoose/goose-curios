@@ -1,9 +1,12 @@
 package com.luckgoose.goosecurios.client;
 
-import com.tacz.guns.api.item.IGun;
 import com.tacz.guns.api.TimelessAPI;
+import com.tacz.guns.api.client.gameplay.IClientPlayerGunOperator;
+import com.tacz.guns.api.item.IGun;
 import com.tacz.guns.api.item.builder.GunItemBuilder;
 import com.tacz.guns.api.item.gun.GunItemManager;
+import com.tacz.guns.client.sound.SoundPlayManager;
+import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.item.ItemStack;
 import net.minecraftforge.client.event.RenderLevelStageEvent;
@@ -22,6 +25,33 @@ final class TaczClientCompat {
         return IGun.mainhandHoldGun(entity);
     }
 
+    static void snapReloadAnimation(LivingEntity entity) {
+        if (entity == null) {
+            return;
+        }
+        ItemStack stack = entity.getMainHandItem();
+        if (!(stack.getItem() instanceof IGun)) {
+            return;
+        }
+        try {
+            if (entity instanceof LocalPlayer lp) {
+                var dh = IClientPlayerGunOperator.fromLocalPlayer(lp).getDataHolder();
+                if (dh != null) {
+                    dh.isBolting = false;
+                    dh.clientStateLock = false;
+                }
+            }
+            SoundPlayManager.stopPlayGunSound();
+            TimelessAPI.getGunDisplay(stack).ifPresent(display -> {
+                var sm = display.getAnimationStateMachine();
+                if (sm != null) {
+                    sm.trigger("cancel_reload");
+                }
+            });
+        } catch (Throwable ignored) {
+        }
+    }
+
     static void renderHeadshot(RenderLevelStageEvent event) {
         BondWillHeadshotRenderer.render(event);
     }
@@ -31,7 +61,6 @@ final class TaczClientCompat {
     }
 
     static ItemStack representativeGun(ItemStack item) {
-        // A bare gun item has no GunId and cannot resolve TACZ's model or name.
         return TimelessAPI.getAllClientGunIndex().stream()
                 .sorted(Map.Entry.comparingByKey())
                 .filter(entry -> {

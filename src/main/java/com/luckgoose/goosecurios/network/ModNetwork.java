@@ -12,28 +12,12 @@ import java.util.Optional;
 
 /**
  * 网络通道管理器
- * 
- * <p>负责注册所有客户端-服务器通信的数据包
- * 
- * <p>已注册的数据包：
- * <ul>
- *   <li>ShortStatusMessagePacket：短消息通知（S→C）</li>
- *   <li>NineCalamitiesCastBonusSyncPacket：九魔·九厄施法加成同步（S→C）</li>
- *   <li>BondWillSyncPacket：邦德的意志状态同步（S→C）</li>
- *   <li>BondWillFreezeSyncPacket：邦德的意志冻结同步（S→C）</li>
- *   <li>BondWillImpactPacket：邦德的意志冲击特效（S→C）</li>
- *   <li>BondWillSettingsUpdatePacket：邦德的意志设置更新（C→S）</li>
- *   <li>LovinsWrathConfigPacket：lovin的愤怒规则配置同步（S→C）</li>
- *   <li>LovinsWrathProgressRequest：lovin的愤怒猎杀记录订阅请求（C→S）</li>
- *   <li>LovinsWrathProgressPacket：lovin的愤怒猎杀记录全量/增量包（S→C）</li>
- *   <li>LovinsWrathSummaryPacket：lovin的愤怒个人摘要同步（S→C）</li>
- * </ul>
- * 
+ *
  * @author luckgoose
  */
 public class ModNetwork {
 
-    private static final String PROTOCOL_VERSION = "6";
+    private static final String PROTOCOL_VERSION = "21";
     private static final Logger LOGGER = LoggerFactory.getLogger(ModNetwork.class);
 
     public static final SimpleChannel CHANNEL = NetworkRegistry.newSimpleChannel(
@@ -43,13 +27,6 @@ public class ModNetwork {
             PROTOCOL_VERSION::equals
     );
 
-    /**
-     * 注册所有网络数据包
-     * 
-     * 【异常处理】
-     * 如果注册失败，会记录错误日志并抛出运行时异常，
-     * 防止模组在网络通信不完整的状态下运行
-     */
     public static void register() {
         int id = 0;
         try {
@@ -97,6 +74,45 @@ public class ModNetwork {
             CHANNEL.registerMessage(id++, LovinsWrathSummaryPacket.class,
                     LovinsWrathSummaryPacket::encode, LovinsWrathSummaryPacket::decode,
                     LovinsWrathSummaryPacket::handle, Optional.of(NetworkDirection.PLAY_TO_CLIENT));
+            CHANNEL.registerMessage(id++, IaijutsuSyncPacket.class,
+                    IaijutsuSyncPacket::encode, IaijutsuSyncPacket::decode,
+                    IaijutsuSyncPacket::handle, Optional.of(NetworkDirection.PLAY_TO_CLIENT));
+            CHANNEL.registerMessage(id++, IaijutsuGuardInputPacket.class,
+                    IaijutsuGuardInputPacket::encode, IaijutsuGuardInputPacket::decode,
+                    IaijutsuGuardInputPacket::handle, Optional.of(NetworkDirection.PLAY_TO_SERVER));
+            CHANNEL.registerMessage(id++, IaijutsuFxPacket.class,
+                    IaijutsuFxPacket::encode, IaijutsuFxPacket::decode,
+                    IaijutsuFxPacket::handle, Optional.of(NetworkDirection.PLAY_TO_CLIENT));
+            CHANNEL.registerMessage(id++, IaijutsuSettingsUpdatePacket.class,
+                    IaijutsuSettingsUpdatePacket::encode, IaijutsuSettingsUpdatePacket::decode,
+                    IaijutsuSettingsUpdatePacket::handle, Optional.of(NetworkDirection.PLAY_TO_SERVER));
+            CHANNEL.registerMessage(id++, BookburnerSyncPacket.class,
+                    BookburnerSyncPacket::encode, BookburnerSyncPacket::decode,
+                    BookburnerSyncPacket::handle, Optional.of(NetworkDirection.PLAY_TO_CLIENT));
+            CHANNEL.registerMessage(id++, BookburnerFxPacket.class,
+                    BookburnerFxPacket::encode, BookburnerFxPacket::decode,
+                    BookburnerFxPacket::handle, Optional.of(NetworkDirection.PLAY_TO_CLIENT));
+            CHANNEL.registerMessage(id++, UndertakerSyncPacket.class,
+                    UndertakerSyncPacket::encode, UndertakerSyncPacket::decode,
+                    UndertakerSyncPacket::handle, Optional.of(NetworkDirection.PLAY_TO_CLIENT));
+            CHANNEL.registerMessage(id++, UndertakerFxPacket.class,
+                    UndertakerFxPacket::encode, UndertakerFxPacket::decode,
+                    UndertakerFxPacket::handle, Optional.of(NetworkDirection.PLAY_TO_CLIENT));
+            CHANNEL.registerMessage(id++, UndertakerSweepPacket.class,
+                    UndertakerSweepPacket::encode, UndertakerSweepPacket::decode,
+                    UndertakerSweepPacket::handle, Optional.of(NetworkDirection.PLAY_TO_SERVER));
+            CHANNEL.registerMessage(id++, ReceiverSyncPacket.class,
+                    ReceiverSyncPacket::encode, ReceiverSyncPacket::decode,
+                    ReceiverSyncPacket::handle, Optional.of(NetworkDirection.PLAY_TO_CLIENT));
+            CHANNEL.registerMessage(id++, ReceiverFxPacket.class,
+                    ReceiverFxPacket::encode, ReceiverFxPacket::decode,
+                    ReceiverFxPacket::handle, Optional.of(NetworkDirection.PLAY_TO_CLIENT));
+            CHANNEL.registerMessage(id++, PlaybookSyncPacket.class,
+                    PlaybookSyncPacket::encode, PlaybookSyncPacket::decode,
+                    PlaybookSyncPacket::handle, Optional.of(NetworkDirection.PLAY_TO_CLIENT));
+            CHANNEL.registerMessage(id++, PlaybookFxPacket.class,
+                    PlaybookFxPacket::encode, PlaybookFxPacket::decode,
+                    PlaybookFxPacket::handle, Optional.of(NetworkDirection.PLAY_TO_CLIENT));
             LOGGER.info("Successfully registered {} network packets", id);
         } catch (Exception e) {
             LOGGER.error("Failed to register network packets", e);

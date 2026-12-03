@@ -69,6 +69,7 @@ repositories {
     flatDir { dirs 'libs' }
     maven { url = 'https://maven.minecraftforge.net/' }
     maven { url = 'https://maven.theillusivec4.top/' }
+    maven { url = 'https://code.redspace.io/releases' }
     maven { url = 'https://www.cursemaven.com/'; content { includeGroup 'curse.maven' } }
 }
 
@@ -81,10 +82,20 @@ dependencies {
     runtimeOnly fg.deobf('top.theillusivec4.curios:curios-forge:5.14.1+1.20.1')
     compileOnly fg.deobf('curse.maven:goety-586095:7057602')
     runtimeOnly fg.deobf('curse.maven:goety-586095:7057602')
+    compileOnly fg.deobf('curse.maven:slashblade-resharped-1022428:8090912')
+    runtimeOnly fg.deobf('curse.maven:slashblade-resharped-1022428:8090912')
+    compileOnly fg.deobf('io.redspace.ironsspellbooks:irons_spellbooks:1.20.1-3.1.7.1')
+    compileOnly fg.deobf('curse.maven:lodestone-616457:6213794')
+    compileOnly fg.deobf('curse.maven:malum-484064:6646111')
     testImplementation 'org.junit.jupiter:junit-jupiter:5.10.2'
     testImplementation 'org.mockito:mockito-core:5.14.2'
     testImplementation fg.deobf('top.theillusivec4.curios:curios-forge:5.14.1+1.20.1')
     testImplementation fg.deobf('local:tacz-1.20.1-1.1.4-hotfix-all:1.0')
+    testImplementation fg.deobf('curse.maven:goety-586095:7057602')
+    testImplementation fg.deobf('curse.maven:slashblade-resharped-1022428:8090912')
+    testImplementation fg.deobf('io.redspace.ironsspellbooks:irons_spellbooks:1.20.1-3.1.7.1')
+    testImplementation fg.deobf('curse.maven:lodestone-616457:6213794')
+    testImplementation fg.deobf('curse.maven:malum-484064:6646111')
     // JUnit does not load TACZ's nested libraries through Forge's JarJar loader.
     def taczJar = file('libs/tacz-1.20.1-1.1.4-hotfix-all.jar')
     if (taczJar.exists()) {
