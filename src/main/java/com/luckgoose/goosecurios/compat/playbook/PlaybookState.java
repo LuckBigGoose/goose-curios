@@ -76,7 +76,6 @@ public final class PlaybookState {
             int finaleCooldownTicks,
             double finaleManaRestoreRatio,
             int finaleSoulRestoreAmount,
-            double finaleCooldownReductionRatio,
             double minMeleeAttackStrength,
             double minArrowSpeed
     ) {
@@ -88,48 +87,51 @@ public final class PlaybookState {
                     0.10D, 0.15D, 30, 0.03D,
                     120, 2.0D, 0.25D,
                     0.25D, 0.30D, 0.40D, 0.55D,
-                    1.20D, 160, 0.25D, 250, 0.20D,
+                    1.20D, 160, 0.25D, 250,
                     0.80D, 1.20D
             );
         }
 
         public static Params fromConfig(int availableStyles) {
-            int effectiveFinale = CombatStyleAvailability.resolveEffectiveFinaleTarget(
-                    ThousandMasksConfig.FINALE_REQUIRED_STYLES.get(), availableStyles);
-            return new Params(
-                    ThousandMasksConfig.ACT_WINDOW_TICKS.get(),
-                    ThousandMasksConfig.MIN_SWITCH_TICKS.get(),
-                    ThousandMasksConfig.GRACE_SAME_STYLE_ACTS.get(),
-                    ThousandMasksConfig.DECAY_IDLE_TICKS.get(),
-                    ThousandMasksConfig.DECAY_STEP_TICKS.get(),
-                    effectiveFinale,
-                    ThousandMasksConfig.ENCORE_DURATION_TICKS.get(),
-                    ThousandMasksConfig.TIER_B_BONUS.get(),
-                    ThousandMasksConfig.TIER_A_BONUS.get(),
-                    ThousandMasksConfig.TIER_S_BONUS.get(),
-                    ThousandMasksConfig.TIER_SS_BONUS.get(),
-                    ThousandMasksConfig.TIER_SSS_BONUS.get(),
-                    ThousandMasksConfig.FATIGUE_PENALTY_PER_ACT.get(),
-                    ThousandMasksConfig.MIN_FATIGUE_MULTIPLIER.get(),
-                    ThousandMasksConfig.VARIATION_SPEED_S_BONUS.get(),
-                    ThousandMasksConfig.VARIATION_SPEED_SS_BONUS.get(),
-                    ThousandMasksConfig.VARIATION_SPEED_TICKS.get(),
-                    ThousandMasksConfig.VARIATION_SS_MISSING_HEAL_RATIO.get(),
-                    ThousandMasksConfig.PEAK_DAMAGE_MEMORY_TICKS.get(),
-                    ThousandMasksConfig.PEAK_SAMPLE_OVERKILL_CAP_RATIO.get(),
-                    ThousandMasksConfig.ECHO_TARGET_MAX_HP_CAP_RATIO.get(),
-                    ThousandMasksConfig.ECHO_FLOOR_B.get(),
-                    ThousandMasksConfig.ECHO_FLOOR_A.get(),
-                    ThousandMasksConfig.ECHO_FLOOR_S.get(),
-                    ThousandMasksConfig.ECHO_FLOOR_SS.get(),
-                    ThousandMasksConfig.FINALE_BURST_RATIO.get(),
-                    ThousandMasksConfig.FINALE_COOLDOWN_TICKS.get(),
-                    ThousandMasksConfig.FINALE_MANA_RESTORE_RATIO.get(),
-                    ThousandMasksConfig.FINALE_SOUL_RESTORE_AMOUNT.get(),
-                    ThousandMasksConfig.FINALE_COOLDOWN_REDUCTION_RATIO.get(),
-                    ThousandMasksConfig.MIN_MELEE_ATTACK_STRENGTH.get(),
-                    ThousandMasksConfig.MIN_ARROW_SPEED.get()
-            );
+            try {
+                int effectiveFinale = CombatStyleAvailability.resolveEffectiveFinaleTarget(
+                        ThousandMasksConfig.FINALE_REQUIRED_STYLES.get(), availableStyles);
+                return new Params(
+                        ThousandMasksConfig.ACT_WINDOW_TICKS.get(),
+                        ThousandMasksConfig.MIN_SWITCH_TICKS.get(),
+                        ThousandMasksConfig.GRACE_SAME_STYLE_ACTS.get(),
+                        ThousandMasksConfig.DECAY_IDLE_TICKS.get(),
+                        ThousandMasksConfig.DECAY_STEP_TICKS.get(),
+                        effectiveFinale,
+                        ThousandMasksConfig.ENCORE_DURATION_TICKS.get(),
+                        ThousandMasksConfig.TIER_B_BONUS.get(),
+                        ThousandMasksConfig.TIER_A_BONUS.get(),
+                        ThousandMasksConfig.TIER_S_BONUS.get(),
+                        ThousandMasksConfig.TIER_SS_BONUS.get(),
+                        ThousandMasksConfig.TIER_SSS_BONUS.get(),
+                        ThousandMasksConfig.FATIGUE_PENALTY_PER_ACT.get(),
+                        ThousandMasksConfig.MIN_FATIGUE_MULTIPLIER.get(),
+                        ThousandMasksConfig.VARIATION_SPEED_S_BONUS.get(),
+                        ThousandMasksConfig.VARIATION_SPEED_SS_BONUS.get(),
+                        ThousandMasksConfig.VARIATION_SPEED_TICKS.get(),
+                        ThousandMasksConfig.VARIATION_SS_MISSING_HEAL_RATIO.get(),
+                        ThousandMasksConfig.PEAK_DAMAGE_MEMORY_TICKS.get(),
+                        ThousandMasksConfig.PEAK_SAMPLE_OVERKILL_CAP_RATIO.get(),
+                        ThousandMasksConfig.ECHO_TARGET_MAX_HP_CAP_RATIO.get(),
+                        ThousandMasksConfig.ECHO_FLOOR_B.get(),
+                        ThousandMasksConfig.ECHO_FLOOR_A.get(),
+                        ThousandMasksConfig.ECHO_FLOOR_S.get(),
+                        ThousandMasksConfig.ECHO_FLOOR_SS.get(),
+                        ThousandMasksConfig.FINALE_BURST_RATIO.get(),
+                        ThousandMasksConfig.FINALE_COOLDOWN_TICKS.get(),
+                        ThousandMasksConfig.FINALE_MANA_RESTORE_RATIO.get(),
+                        ThousandMasksConfig.FINALE_SOUL_RESTORE_AMOUNT.get(),
+                        ThousandMasksConfig.MIN_MELEE_ATTACK_STRENGTH.get(),
+                        ThousandMasksConfig.MIN_ARROW_SPEED.get()
+                );
+            } catch (IllegalStateException ignored) {
+                return defaults();
+            }
         }
 
         public double bonusForTier(Tier tier) {
@@ -160,7 +162,6 @@ public final class PlaybookState {
     public record HitEvaluation(
             float damageMultiplier,
             boolean fatigued,
-            boolean cancelCritical,
             boolean variationTriggered,
             boolean finaleTriggered,
             Tier tierAfterHit,
@@ -386,6 +387,21 @@ public final class PlaybookState {
     private static final Map<UUID, PlayerData> PLAYER_DATA = new ConcurrentHashMap<>();
     private static final Set<UUID> SERVER_EQUIPPED = ConcurrentHashMap.newKeySet();
     private static final Set<UUID> PENDING_REFRESH = ConcurrentHashMap.newKeySet();
+    @Nullable
+    private static volatile Params clientParams;
+
+    public static void setClientParams(@Nullable Params params) {
+        clientParams = params;
+    }
+
+    public static Params getClientParams() {
+        Params synced = clientParams;
+        return synced != null ? synced : Params.fromConfig(CombatStyleAvailability.activeCount());
+    }
+
+    public static void clearClientParams() {
+        clientParams = null;
+    }
 
     private PlaybookState() {
     }
@@ -403,6 +419,16 @@ public final class PlaybookState {
         PLAYER_DATA.remove(playerUuid);
         SERVER_EQUIPPED.remove(playerUuid);
         PENDING_REFRESH.remove(playerUuid);
+    }
+
+    public static void resetCombatState(UUID playerUuid) {
+        if (playerUuid == null) {
+            return;
+        }
+        PlayerData data = PLAYER_DATA.get(playerUuid);
+        if (data != null) {
+            data.resetAll();
+        }
     }
 
     public static void clearAll() {
@@ -496,7 +522,7 @@ public final class PlaybookState {
     }
 
     /**
-     * 预判若在当前 tick 以指定流派命中，是否会处于或踏入【审美疲劳】状态（用于压制暴击与爆头）。
+     * 预判若在当前 tick 以指定流派命中，是否会处于或踏入【审美疲劳】状态。
      */
     public static boolean wouldHitBeFatigued(PlayerData data, CombatStyle incomingStyle, long nowTick, Params params) {
         if (incomingStyle == null || data.currentStyle == null || data.isEncoreActive(nowTick)) {
@@ -560,7 +586,7 @@ public final class PlaybookState {
             }
             recordPeakSample(data, rawPrePlaybookDamage, targetMaxHealth, nowTick, params);
             float mult = (float) (1.0D + params.tierSssBonus());
-            return new HitEvaluation(mult, false, false, switchedInEncore, false, Tier.SSS, 0.0F, 0.0F, targetEntityId);
+            return new HitEvaluation(mult, false, switchedInEncore, false, Tier.SSS, 0.0F, 0.0F, targetEntityId);
         }
 
         // 2. 起手第一幕（尚未有任何激活流派）
@@ -571,7 +597,7 @@ public final class PlaybookState {
             data.lightMask(style);
             recordPeakSample(data, rawPrePlaybookDamage, targetMaxHealth, nowTick, params);
             float mult = (float) (1.0D + params.bonusForTier(data.tier));
-            return new HitEvaluation(mult, false, false, false, false, data.tier, 0.0F, 0.0F, targetEntityId);
+            return new HitEvaluation(mult, false, false, false, data.tier, 0.0F, 0.0F, targetEntityId);
         }
 
         // 3. 同一流派继续命中
@@ -597,19 +623,19 @@ public final class PlaybookState {
                         params.minFatigueMultiplier(),
                         1.0D - overstay * params.fatiguePenaltyPerAct()
                 );
-                return new HitEvaluation(fatigueMult, true, true, false, false, data.tier, 0.0F, 0.0F, targetEntityId);
+                return new HitEvaluation(fatigueMult, true, false, false, data.tier, 0.0F, 0.0F, targetEntityId);
             }
 
             recordPeakSample(data, rawPrePlaybookDamage, targetMaxHealth, nowTick, params);
             float mult = (float) (1.0D + params.bonusForTier(data.tier));
-            return new HitEvaluation(mult, false, false, false, false, data.tier, 0.0F, 0.0F, targetEntityId);
+            return new HitEvaluation(mult, false, false, false, data.tier, 0.0F, 0.0F, targetEntityId);
         }
 
         // 4. 不同流派命中：若处于极短防抖间隔内（同帧双伤），仅继承当前乘区而不切幕
         if ((nowTick - data.currentActStartTick) < params.minSwitchTicks()) {
             float mult = currentPassiveMultiplier(data, nowTick, params);
             boolean fatigued = data.sameStyleActs > params.graceSameStyleActs();
-            return new HitEvaluation(mult, fatigued, fatigued, false, false, data.tier, 0.0F, 0.0F, targetEntityId);
+            return new HitEvaluation(mult, fatigued, false, false, data.tier, 0.0F, 0.0F, targetEntityId);
         }
 
         // 5. 正式触发【千面变奏】切幕！
@@ -644,7 +670,7 @@ public final class PlaybookState {
             }
             float sssMult = (float) (1.0D + params.tierSssBonus());
             return new HitEvaluation(
-                    sssMult, false, false, true, canTriggerFinaleReward,
+                    sssMult, false, true, canTriggerFinaleReward,
                     Tier.SSS, 0.0F, finaleBurst, targetEntityId
             );
         }
@@ -678,7 +704,7 @@ public final class PlaybookState {
         }
 
         return new HitEvaluation(
-                mult, false, false, true, false,
+                mult, false, true, false,
                 data.tier, echoFloor, 0.0F, targetEntityId
         );
     }

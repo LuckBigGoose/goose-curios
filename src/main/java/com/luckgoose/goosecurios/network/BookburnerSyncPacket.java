@@ -10,68 +10,57 @@ import net.minecraftforge.network.NetworkEvent;
 import java.util.function.Supplier;
 
 /**
- * 焚书者的舌钉客户端状态同步数据包（S→C）
+ * 焚书者的舌钉客户端佩戴状态与服务端配置同步数据包（S→C）
  */
 public record BookburnerSyncPacket(
         boolean equipped,
-        int overheatStacks,
-        int maxOverheatStacks,
-        int overheatTicks,
-        int maxOverheatTicks,
-        float overloadShield,
-        int shieldTicks,
-        int maxShieldTicks,
-        float lastMultiplier,
-        int bonusHoldTicks
+        BookburnerState.Params params
 ) {
 
-    public static BookburnerSyncPacket inactive() {
-        return new BookburnerSyncPacket(false, 0, 6, 0, 100, 0.0F, 0, 70, 1.0F, 0);
+    public static BookburnerSyncPacket of(boolean equipped, BookburnerState.Params params) {
+        return new BookburnerSyncPacket(equipped, params != null ? params : BookburnerState.Params.defaults());
     }
 
-    public static BookburnerSyncPacket fromState(boolean equipped,
-                                                 BookburnerState.PlayerData data,
-                                                 BookburnerState.Params params) {
-        return new BookburnerSyncPacket(
-                equipped,
-                data.overheatStacks(),
-                params.maxOverheatStacks(),
-                data.overheatTicksRemaining(),
-                params.overheatDurationTicks(),
-                data.overloadShield(),
-                data.shieldTicksRemaining(),
-                params.shieldDurationTicks(),
-                data.lastMultiplier(),
-                data.bonusHoldTicks()
-        );
+    public static BookburnerSyncPacket inactive(BookburnerState.Params params) {
+        return of(false, params);
     }
 
     public static void encode(BookburnerSyncPacket packet, FriendlyByteBuf buf) {
         buf.writeBoolean(packet.equipped);
-        buf.writeVarInt(packet.overheatStacks);
-        buf.writeVarInt(packet.maxOverheatStacks);
-        buf.writeVarInt(packet.overheatTicks);
-        buf.writeVarInt(packet.maxOverheatTicks);
-        buf.writeFloat(packet.overloadShield);
-        buf.writeVarInt(packet.shieldTicks);
-        buf.writeVarInt(packet.maxShieldTicks);
-        buf.writeFloat(packet.lastMultiplier);
-        buf.writeVarInt(packet.bonusHoldTicks);
+        BookburnerState.Params p = packet.params != null ? packet.params : BookburnerState.Params.defaults();
+        buf.writeDouble(p.castTimeBonusStepSeconds());
+        buf.writeDouble(p.castTimeBonusPerStep());
+        buf.writeDouble(p.maxCastTimeBonus());
+        buf.writeDouble(p.castTimeReductionInvertRatio());
+        buf.writeDouble(p.peakRangeBlocks());
+        buf.writeDouble(p.pointBlankPeakBonus());
+        buf.writeDouble(p.maxEffectiveRangeBlocks());
+        buf.writeDouble(p.edgeMinMultiplier());
+        buf.writeDouble(p.maxAllowedCooldownReduction());
+        buf.writeDouble(p.cooldownBorrowStepSeconds());
+        buf.writeDouble(p.hpCostPerCooldownStep());
+        buf.writeDouble(p.nonChantedDamagePenalty());
+        buf.writeVarInt(p.maxStackedCooldownTicks());
     }
 
     public static BookburnerSyncPacket decode(FriendlyByteBuf buf) {
-        return new BookburnerSyncPacket(
-                buf.readBoolean(),
-                buf.readVarInt(),
-                buf.readVarInt(),
-                buf.readVarInt(),
-                buf.readVarInt(),
-                buf.readFloat(),
-                buf.readVarInt(),
-                buf.readVarInt(),
-                buf.readFloat(),
+        boolean equipped = buf.readBoolean();
+        BookburnerState.Params params = new BookburnerState.Params(
+                buf.readDouble(),
+                buf.readDouble(),
+                buf.readDouble(),
+                buf.readDouble(),
+                buf.readDouble(),
+                buf.readDouble(),
+                buf.readDouble(),
+                buf.readDouble(),
+                buf.readDouble(),
+                buf.readDouble(),
+                buf.readDouble(),
+                buf.readDouble(),
                 buf.readVarInt()
         );
+        return new BookburnerSyncPacket(equipped, params);
     }
 
     public static void handle(BookburnerSyncPacket packet, Supplier<NetworkEvent.Context> ctxSupplier) {

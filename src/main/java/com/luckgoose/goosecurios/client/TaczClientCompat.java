@@ -52,6 +52,28 @@ final class TaczClientCompat {
         }
     }
 
+    static void clearClientShootCooldown(LivingEntity entity) {
+        if (!(entity instanceof LocalPlayer lp)) {
+            return;
+        }
+        try {
+            var dh = IClientPlayerGunOperator.fromLocalPlayer(lp).getDataHolder();
+            if (dh != null) {
+                dh.clientShootTimestamp = 0L;
+                dh.isBolting = false;
+                dh.clientStateLock = false;
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    static void stopGunSound() {
+        try {
+            SoundPlayManager.stopPlayGunSound();
+        } catch (Throwable ignored) {
+        }
+    }
+
     static void renderHeadshot(RenderLevelStageEvent event) {
         BondWillHeadshotRenderer.render(event);
     }

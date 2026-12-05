@@ -29,13 +29,18 @@ import com.luckgoose.goosecurios.init.ModCreativeTabs;
 import com.luckgoose.goosecurios.init.ModEffects;
 import com.luckgoose.goosecurios.init.ModItems;
 import com.luckgoose.goosecurios.init.ModSounds;
+import com.luckgoose.goosecurios.network.CurioConfigSyncPacket;
 import com.luckgoose.goosecurios.network.ModNetwork;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.eventbus.api.IEventBus;
 import net.minecraftforge.fml.ModLoadingContext;
 import net.minecraftforge.fml.common.Mod;
 import net.minecraftforge.fml.config.ModConfig;
+import net.minecraftforge.fml.event.config.ModConfigEvent;
 import net.minecraftforge.fml.javafmlmod.FMLJavaModLoadingContext;
+import net.minecraftforge.server.ServerLifecycleHooks;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -65,6 +70,7 @@ public class GooseCuriosMod {
             ModNetwork.register();
 
             registerConfigs();
+            modBus.addListener(this::onConfigReload);
 
             registerEventHandlers();
             LOGGER.info("Goose Curios Mod initialization completed successfully");
@@ -115,5 +121,28 @@ public class GooseCuriosMod {
         TaczReceiverBridge.registerIfLoaded();
         MinecraftForge.EVENT_BUS.register(new PlaybookEventHandler());
         PlaybookStyleResolver.registerModBridges();
+    }
+
+    private void onConfigReload(ModConfigEvent.Reloading event) {
+        var spec = event.getConfig().getSpec();
+        boolean syncCurioParams = (spec == IaijutsuIroncladConfig.SPEC || spec == ThousandMasksConfig.SPEC);
+        boolean syncBookburner = (spec == BookburnerConfig.SPEC);
+        if (!syncCurioParams && !syncBookburner) {
+            return;
+        }
+        MinecraftServer server = ServerLifecycleHooks.getCurrentServer();
+        if (server == null) {
+            return;
+        }
+        server.execute(() -> {
+            for (ServerPlayer player : server.getPlayerList().getPlayers()) {
+                if (syncCurioParams) {
+                    CurioConfigSyncPacket.sendTo(player);
+                }
+                if (syncBookburner) {
+                    com.luckgoose.goosecurios.compat.irons.BookburnerState.requestEquipmentRefresh(player.getUUID());
+                }
+            }
+        });
     }
 }

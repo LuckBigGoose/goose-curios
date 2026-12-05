@@ -12,4 +12,7 @@ public interface LivingEntityLastHurtAccessor {
 
     @Accessor("lastHurt")
     float goose_curios$getLastHurt();
+
+    @Accessor("lastHurt")
+    void goose_curios$setLastHurt(float lastHurt);
 }

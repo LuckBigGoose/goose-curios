@@ -29,47 +29,49 @@ import java.util.List;
 import java.util.Queue;
 
 /**
- * 寸鞘·明镜见切顿帧与冲击后处理控制器：
+ * 寸鞘·明镜见切纳秒级顿帧与冲击后处理控制器：
  * <ul>
- *   <li>精准/完美格挡顿帧（Hitlag）：通过帧缓冲拷贝定格 2~3 tick，结束瞬间经 {@link #afterFreeze} 释放镜头冲击反馈</li>
- *   <li>径向 RGB 色散与一闪高反差冲击帧（启用第三方光影包时自动安全降级为 2D 闪光暗角）</li>
+ *   <li>精准/完美格挡顿帧（Hitlag）：采用 {@link System#nanoTime()} 逐帧高精度计时（精准 55ms / 完美 120ms / 满势续防 145ms），
+ *       在保留完整 OpenGL FBO 状态的前提下拷贝定格主帧缓冲（启用第三方光影包时亦可稳定呈现顿帧），解冻瞬间经 {@link #afterFreeze} 同步释放色散、弹刀与镜头回弹</li>
+ *   <li>径向 RGB 色散与一闪高反差冲击帧：解冻帧才触发全强度脉冲，采用纳秒级高刷平滑插值，无全屏白雾洗白问题</li>
  *   <li>破防失衡反馈：双心跳音效 + 边缘压迫色散脉冲</li>
  * </ul>
  */
 public final class IaijutsuHitlagManager {
 
+    private static final long PRECISE_FREEZE_NANOS = 55_000_000L;
+    private static final long PERFECT_FREEZE_NANOS = 120_000_000L;
+    private static final long APEX_FREEZE_NANOS = 140_000_000L;
+    private static final long SIMPLIFIED_PRECISE_FREEZE_NANOS = 45_000_000L;
+    private static final long SIMPLIFIED_PERFECT_FREEZE_NANOS = 95_000_000L;
+
     private static TextureTarget frozenTarget;
     private static boolean frameCaptured;
-    private static int freezeTicksRemaining;
-    private static int freezeTotalTicks;
+    private static boolean blitFallbackOnly;
+    private static long freezeUntilNanos;
     private static final Queue<Runnable> AFTER_FREEZE_QUEUE = new ArrayDeque<>();
 
-    private static int chromaticTicks;
-    private static int chromaticMaxTicks = 1;
+    private static long chromaticStartNanos;
+    private static long chromaticDurationNanos;
     private static float chromaticStrength;
-    private static boolean impactFramePeak;
 
-    private static int strainTicks;
-    private static int strainMaxTicks = 1;
+    private static long strainStartNanos;
+    private static long strainDurationNanos;
     private static int secondHeartbeatDelayTicks;
-
-    private static long screenFlashStartMs;
-    private static int screenFlashDurationMs;
-    private static float screenFlashPeakAlpha;
-    private static int screenFlashRgb = 0xFFFFFF;
 
     private IaijutsuHitlagManager() {
     }
 
     public static void clear() {
-        flushDeferredCallbacks();
-        freezeTicksRemaining = 0;
-        freezeTotalTicks = 0;
+        freezeUntilNanos = 0L;
         frameCaptured = false;
-        chromaticTicks = 0;
-        strainTicks = 0;
+        flushDeferredCallbacks();
+        chromaticStartNanos = 0L;
+        chromaticDurationNanos = 0L;
+        chromaticStrength = 0.0F;
+        strainStartNanos = 0L;
+        strainDurationNanos = 0L;
         secondHeartbeatDelayTicks = 0;
-        screenFlashStartMs = 0L;
         TextureTarget toDestroy = frozenTarget;
         frozenTarget = null;
         if (toDestroy != null) {
@@ -86,57 +88,89 @@ public final class IaijutsuHitlagManager {
     }
 
     public static boolean isFreezeActive() {
-        return freezeTicksRemaining > 0;
+        updateFreezeExpiry();
+        return freezeUntilNanos > 0L;
     }
 
     public static void afterFreeze(Runnable action) {
-        if (freezeTicksRemaining > 0) {
+        if (isFreezeActive()) {
             AFTER_FREEZE_QUEUE.add(action);
         } else {
             action.run();
         }
     }
 
-    public static void triggerParryHitlag(boolean perfect, boolean apexOrFull, boolean azureFull) {
-        if (!GooseClientConfig.IAIJUTSU_VFX_ENABLED.get()) {
+    /**
+     * 计算给定弹反等级对应的纳秒级顿帧时长（纯数值计算，便于单元测试）。
+     */
+    public static long resolveFreezeDurationNanos(boolean perfect, boolean precise, boolean fullAzure, boolean simplified) {
+        if (simplified) {
+            if (perfect) {
+                return SIMPLIFIED_PERFECT_FREEZE_NANOS;
+            }
+            return precise ? SIMPLIFIED_PRECISE_FREEZE_NANOS : 0L;
+        }
+        if (perfect) {
+            return fullAzure ? APEX_FREEZE_NANOS : PERFECT_FREEZE_NANOS;
+        }
+        if (precise) {
+            return PRECISE_FREEZE_NANOS;
+        }
+        return 0L;
+    }
+
+    public static void triggerParryHitlag(boolean perfect, boolean precise, boolean fullAzure, boolean simplified) {
+        if (!GooseClientConfig.IAIJUTSU_VFX_ENABLED.get() || !GooseClientConfig.IAIJUTSU_HITLAG_ENABLED.get()) {
             return;
         }
         Minecraft mc = Minecraft.getInstance();
         if (mc.player == null || mc.screen != null) {
             return;
         }
-
-        if (perfect && GooseClientConfig.IAIJUTSU_HITLAG_ENABLED.get()
-                && !BondWillPostEffectCoordinator.isExternalShaderModLoaded()) {
-            int ticks = apexOrFull ? 3 : 2;
-            if (ticks > freezeTicksRemaining) {
-                freezeTicksRemaining = ticks;
-                freezeTotalTicks = ticks;
-                frameCaptured = false;
-            }
+        long durationNanos = resolveFreezeDurationNanos(perfect, precise, fullAzure, simplified);
+        if (durationNanos <= 0L) {
+            return;
         }
-
-        if (GooseClientConfig.IAIJUTSU_IMPACT_SHADER_ENABLED.get()) {
-            chromaticMaxTicks = apexOrFull ? 8 : (perfect ? 6 : 4);
-            chromaticTicks = chromaticMaxTicks;
-            chromaticStrength = apexOrFull ? 1.15F : (perfect ? 0.78F : 0.35F);
-            impactFramePeak = apexOrFull;
-            BondWillPostEffectCoordinator.request(mc, BondWillPostEffectCoordinator.Effect.IAIJUTSU_IMPACT);
-            updateImpactUniforms(mc, 0.0F);
+        long targetEnd = System.nanoTime() + durationNanos;
+        if (targetEnd > freezeUntilNanos) {
+            freezeUntilNanos = targetEnd;
+            frameCaptured = false;
         }
+    }
 
-        screenFlashStartMs = System.currentTimeMillis();
-        screenFlashDurationMs = apexOrFull ? 240 : (perfect ? 175 : 110);
-        screenFlashPeakAlpha = apexOrFull ? 0.28F : (perfect ? 0.16F : 0.08F);
-        screenFlashRgb = azureFull ? 0xB8F6FF : 0xFFF4D2;
+    /**
+     * 在顿帧解冻瞬间触发全强度径向 RGB 色散与高反差冲击帧（零帧浪费于冻结画面背后）。
+     */
+    public static void triggerImpactChromatic(boolean perfect, boolean precise, boolean fullAzure, boolean simplified) {
+        if (!GooseClientConfig.IAIJUTSU_VFX_ENABLED.get() || !GooseClientConfig.IAIJUTSU_IMPACT_SHADER_ENABLED.get()) {
+            return;
+        }
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.player == null || mc.screen != null) {
+            return;
+        }
+        long now = System.nanoTime();
+        chromaticStartNanos = now;
+        if (simplified) {
+            chromaticDurationNanos = perfect ? 155_000_000L : 110_000_000L;
+            chromaticStrength = perfect ? 0.36F : 0.20F;
+        } else {
+            chromaticDurationNanos = perfect ? (fullAzure ? 235_000_000L : 205_000_000L) : 155_000_000L;
+            chromaticStrength = perfect ? (fullAzure ? 0.72F : 0.56F) : 0.32F;
+        }
+        BondWillPostEffectCoordinator.request(mc, BondWillPostEffectCoordinator.Effect.IAIJUTSU_IMPACT);
+        updateImpactUniforms(mc);
     }
 
     public static void triggerGuardBrokenFeel(boolean soundEnabled, boolean vfxEnabled) {
+        triggerGuardBrokenFeel(soundEnabled, vfxEnabled, false);
+    }
+
+    public static void triggerGuardBrokenFeel(boolean soundEnabled, boolean vfxEnabled, boolean simplified) {
         Minecraft mc = Minecraft.getInstance();
         if (mc.player == null || mc.level == null) {
             return;
         }
-        // 破防双心跳压迫音（受普通格挡音效开关控制）
         if (soundEnabled) {
             mc.level.playLocalSound(mc.player.getX(), mc.player.getY(), mc.player.getZ(),
                     SoundEvents.WARDEN_HEARTBEAT, SoundSource.PLAYERS, 0.95F, 0.92F, false);
@@ -144,13 +178,18 @@ public final class IaijutsuHitlagManager {
         }
 
         if (vfxEnabled && GooseClientConfig.IAIJUTSU_VFX_ENABLED.get() && GooseClientConfig.IAIJUTSU_IMPACT_SHADER_ENABLED.get()) {
-            strainMaxTicks = 18;
-            strainTicks = strainMaxTicks;
-            chromaticMaxTicks = Math.max(chromaticMaxTicks, 8);
-            chromaticTicks = Math.max(chromaticTicks, 8);
-            chromaticStrength = Math.max(chromaticStrength, 0.65F);
+            long now = System.nanoTime();
+            strainStartNanos = now;
+            strainDurationNanos = simplified ? 500_000_000L : 900_000_000L;
+            long targetChromaticDur = simplified ? 200_000_000L : 380_000_000L;
+            float targetChromaticStrength = simplified ? 0.32F : 0.65F;
+            if (!isChromaticActive(now) || targetChromaticStrength >= chromaticStrength) {
+                chromaticStartNanos = now;
+                chromaticDurationNanos = targetChromaticDur;
+                chromaticStrength = targetChromaticStrength;
+            }
             BondWillPostEffectCoordinator.request(mc, BondWillPostEffectCoordinator.Effect.IAIJUTSU_IMPACT);
-            updateImpactUniforms(mc, 0.0F);
+            updateImpactUniforms(mc);
         }
     }
 
@@ -169,27 +208,23 @@ public final class IaijutsuHitlagManager {
             }
         }
 
-        if (freezeTicksRemaining > 0) {
-            freezeTicksRemaining--;
-            if (freezeTicksRemaining <= 0) {
-                frameCaptured = false;
-                flushDeferredCallbacks();
-            }
+        updateFreezeExpiry();
+
+        long now = System.nanoTime();
+        boolean hasChromatic = isChromaticActive(now);
+        boolean hasStrain = isStrainActive(now);
+        if (!hasChromatic) {
+            chromaticStartNanos = 0L;
+            chromaticDurationNanos = 0L;
+        }
+        if (!hasStrain) {
+            strainStartNanos = 0L;
+            strainDurationNanos = 0L;
         }
 
-        if (chromaticTicks > 0) {
-            chromaticTicks--;
-            if (chromaticTicks <= 0) {
-                impactFramePeak = false;
-            }
-        }
-        if (strainTicks > 0) {
-            strainTicks--;
-        }
-
-        if (chromaticTicks > 0 || strainTicks > 0) {
+        if (hasChromatic || hasStrain) {
             BondWillPostEffectCoordinator.request(mc, BondWillPostEffectCoordinator.Effect.IAIJUTSU_IMPACT);
-            updateImpactUniforms(mc, 0.0F);
+            updateImpactUniforms(mc);
         } else {
             BondWillPostEffectCoordinator.release(mc, BondWillPostEffectCoordinator.Effect.IAIJUTSU_IMPACT);
         }
@@ -202,25 +237,31 @@ public final class IaijutsuHitlagManager {
         if (event.getStage() != RenderLevelStageEvent.Stage.AFTER_LEVEL) {
             return;
         }
-        if (chromaticTicks > 0 || strainTicks > 0) {
-            updateImpactUniforms(Minecraft.getInstance(), event.getPartialTick());
+        updateFreezeExpiry();
+        long now = System.nanoTime();
+        if (isChromaticActive(now) || isStrainActive(now)) {
+            updateImpactUniforms(Minecraft.getInstance());
         }
     }
 
     public static void onRenderGuiPre(RenderGuiEvent.Pre event) {
         Minecraft mc = Minecraft.getInstance();
         if (mc.player == null || !mc.player.isAlive() || mc.screen != null) {
-            if (freezeTicksRemaining > 0) {
-                freezeTicksRemaining = 0;
+            if (freezeUntilNanos > 0L) {
+                freezeUntilNanos = 0L;
                 frameCaptured = false;
                 flushDeferredCallbacks();
             }
             return;
         }
 
-        if (freezeTicksRemaining > 0 && !BondWillPostEffectCoordinator.isExternalShaderModLoaded()) {
+        updateFreezeExpiry();
+        if (freezeUntilNanos > 0L) {
             try {
                 RenderTarget main = mc.getMainRenderTarget();
+                if (main == null || main.width <= 0 || main.height <= 0) {
+                    return;
+                }
                 ensureFrozenTarget(main.width, main.height);
                 if (!frameCaptured) {
                     copyRenderTargetColor(event.getGuiGraphics(), main, frozenTarget);
@@ -229,25 +270,33 @@ public final class IaijutsuHitlagManager {
                     drawFrozenOverlay(event.getGuiGraphics(), frozenTarget);
                 }
             } catch (Exception ignored) {
-                freezeTicksRemaining = 0;
+                freezeUntilNanos = 0L;
                 frameCaptured = false;
                 flushDeferredCallbacks();
             }
         }
+    }
 
-        if (screenFlashStartMs != 0L && !mc.options.hideGui) {
-            long elapsed = System.currentTimeMillis() - screenFlashStartMs;
-            if (elapsed >= 0L && elapsed < screenFlashDurationMs) {
-                float t = Mth.clamp((float) elapsed / screenFlashDurationMs, 0.0F, 1.0F);
-                int alpha = Math.round(255.0F * screenFlashPeakAlpha * (1.0F - t) * (1.0F - t));
-                if (alpha > 2) {
-                    GuiGraphics g = event.getGuiGraphics();
-                    g.fill(0, 0, g.guiWidth(), g.guiHeight(), (alpha << 24) | (screenFlashRgb & 0x00FFFFFF));
-                }
-            } else {
-                screenFlashStartMs = 0L;
-            }
+    private static void updateFreezeExpiry() {
+        if (freezeUntilNanos > 0L && System.nanoTime() >= freezeUntilNanos) {
+            freezeUntilNanos = 0L;
+            frameCaptured = false;
+            flushDeferredCallbacks();
         }
+    }
+
+    private static boolean isChromaticActive(long now) {
+        return chromaticStartNanos > 0L
+                && chromaticDurationNanos > 0L
+                && now >= chromaticStartNanos
+                && (now - chromaticStartNanos) < chromaticDurationNanos;
+    }
+
+    private static boolean isStrainActive(long now) {
+        return strainStartNanos > 0L
+                && strainDurationNanos > 0L
+                && now >= strainStartNanos
+                && (now - strainStartNanos) < strainDurationNanos;
     }
 
     private static void ensureFrozenTarget(int w, int h) {
@@ -262,56 +311,86 @@ public final class IaijutsuHitlagManager {
     }
 
     private static void copyRenderTargetColor(GuiGraphics graphics, RenderTarget src, TextureTarget dst) {
-        if (src.frameBufferId > 0 && dst.frameBufferId > 0) {
-            GL30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, src.frameBufferId);
-            GL30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, dst.frameBufferId);
-            GL30.glBlitFramebuffer(
-                    0, 0, src.width, src.height,
-                    0, 0, dst.width, dst.height,
-                    GL11.GL_COLOR_BUFFER_BIT, GL11.GL_NEAREST);
+        int prevReadFbo = GL11.glGetInteger(GL30.GL_READ_FRAMEBUFFER_BINDING);
+        int prevDrawFbo = GL11.glGetInteger(GL30.GL_DRAW_FRAMEBUFFER_BINDING);
+        boolean scissorWasEnabled = GL11.glIsEnabled(GL11.GL_SCISSOR_TEST);
+        try {
+            if (scissorWasEnabled) {
+                GL11.glDisable(GL11.GL_SCISSOR_TEST);
+            }
+            if (!blitFallbackOnly && src.frameBufferId > 0 && dst.frameBufferId > 0) {
+                // 清空前置未知 GL 错误，精准检测当前显卡/光影管线是否支持直接 FBO Blit
+                while (GL11.glGetError() != GL11.GL_NO_ERROR) {
+                    // drain
+                }
+                GL30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, src.frameBufferId);
+                GL30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, dst.frameBufferId);
+                GL30.glBlitFramebuffer(
+                        0, 0, src.width, src.height,
+                        0, 0, dst.width, dst.height,
+                        GL11.GL_COLOR_BUFFER_BIT, GL11.GL_NEAREST);
+                if (GL11.glGetError() == GL11.GL_NO_ERROR) {
+                    return;
+                }
+                blitFallbackOnly = true;
+            }
+            int guiW = graphics.guiWidth();
+            int guiH = graphics.guiHeight();
+            Matrix4f mat = graphics.pose().last().pose();
+            dst.bindWrite(true);
+            RenderSystem.disableBlend();
+            RenderSystem.disableDepthTest();
+            RenderSystem.setShader(GameRenderer::getPositionTexShader);
+            RenderSystem.setShaderTexture(0, src.getColorTextureId());
+            Tesselator tess = Tesselator.getInstance();
+            BufferBuilder buf = tess.getBuilder();
+            buf.begin(VertexFormat.Mode.QUADS, DefaultVertexFormat.POSITION_TEX);
+            buf.vertex(mat, 0.0F, guiH, 0.0F).uv(0.0F, 0.0F).endVertex();
+            buf.vertex(mat, guiW, guiH, 0.0F).uv(1.0F, 0.0F).endVertex();
+            buf.vertex(mat, guiW, 0.0F, 0.0F).uv(1.0F, 1.0F).endVertex();
+            buf.vertex(mat, 0.0F, 0.0F, 0.0F).uv(0.0F, 1.0F).endVertex();
+            tess.end();
+            RenderSystem.enableDepthTest();
+        } finally {
+            GL30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, prevReadFbo);
+            GL30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, prevDrawFbo);
+            if (scissorWasEnabled) {
+                GL11.glEnable(GL11.GL_SCISSOR_TEST);
+            }
             src.bindWrite(true);
-            return;
         }
-        int guiW = graphics.guiWidth();
-        int guiH = graphics.guiHeight();
-        Matrix4f mat = graphics.pose().last().pose();
-        dst.bindWrite(true);
-        RenderSystem.disableBlend();
-        RenderSystem.disableDepthTest();
-        RenderSystem.setShader(GameRenderer::getPositionTexShader);
-        RenderSystem.setShaderTexture(0, src.getColorTextureId());
-        Tesselator tess = Tesselator.getInstance();
-        BufferBuilder buf = tess.getBuilder();
-        buf.begin(VertexFormat.Mode.QUADS, DefaultVertexFormat.POSITION_TEX);
-        buf.vertex(mat, 0.0F, guiH, 0.0F).uv(0.0F, 0.0F).endVertex();
-        buf.vertex(mat, guiW, guiH, 0.0F).uv(1.0F, 0.0F).endVertex();
-        buf.vertex(mat, guiW, 0.0F, 0.0F).uv(1.0F, 1.0F).endVertex();
-        buf.vertex(mat, 0.0F, 0.0F, 0.0F).uv(0.0F, 1.0F).endVertex();
-        tess.end();
-        RenderSystem.enableDepthTest();
-        src.bindWrite(true);
     }
 
     private static void drawFrozenOverlay(GuiGraphics graphics, TextureTarget frozen) {
         int guiW = graphics.guiWidth();
         int guiH = graphics.guiHeight();
         Matrix4f mat = graphics.pose().last().pose();
-        RenderSystem.disableDepthTest();
-        RenderSystem.disableBlend();
-        RenderSystem.setShader(GameRenderer::getPositionTexShader);
-        RenderSystem.setShaderTexture(0, frozen.getColorTextureId());
-        Tesselator tess = Tesselator.getInstance();
-        BufferBuilder buf = tess.getBuilder();
-        buf.begin(VertexFormat.Mode.QUADS, DefaultVertexFormat.POSITION_TEX);
-        buf.vertex(mat, 0.0F, guiH, 0.0F).uv(0.0F, 0.0F).endVertex();
-        buf.vertex(mat, guiW, guiH, 0.0F).uv(1.0F, 0.0F).endVertex();
-        buf.vertex(mat, guiW, 0.0F, 0.0F).uv(1.0F, 1.0F).endVertex();
-        buf.vertex(mat, 0.0F, 0.0F, 0.0F).uv(0.0F, 1.0F).endVertex();
-        tess.end();
-        RenderSystem.enableDepthTest();
+        boolean scissorWasEnabled = GL11.glIsEnabled(GL11.GL_SCISSOR_TEST);
+        try {
+            if (scissorWasEnabled) {
+                GL11.glDisable(GL11.GL_SCISSOR_TEST);
+            }
+            RenderSystem.disableDepthTest();
+            RenderSystem.disableBlend();
+            RenderSystem.setShader(GameRenderer::getPositionTexShader);
+            RenderSystem.setShaderTexture(0, frozen.getColorTextureId());
+            Tesselator tess = Tesselator.getInstance();
+            BufferBuilder buf = tess.getBuilder();
+            buf.begin(VertexFormat.Mode.QUADS, DefaultVertexFormat.POSITION_TEX);
+            buf.vertex(mat, 0.0F, guiH, 0.0F).uv(0.0F, 0.0F).endVertex();
+            buf.vertex(mat, guiW, guiH, 0.0F).uv(1.0F, 0.0F).endVertex();
+            buf.vertex(mat, guiW, 0.0F, 0.0F).uv(1.0F, 1.0F).endVertex();
+            buf.vertex(mat, 0.0F, 0.0F, 0.0F).uv(0.0F, 1.0F).endVertex();
+            tess.end();
+            RenderSystem.enableDepthTest();
+        } finally {
+            if (scissorWasEnabled) {
+                GL11.glEnable(GL11.GL_SCISSOR_TEST);
+            }
+        }
     }
 
-    private static void updateImpactUniforms(Minecraft mc, float partialTick) {
+    private static void updateImpactUniforms(Minecraft mc) {
         if (!BondWillPostEffectCoordinator.isCurrent(mc, BondWillPostEffectCoordinator.Effect.IAIJUTSU_IMPACT)) {
             return;
         }
@@ -319,18 +398,19 @@ public final class IaijutsuHitlagManager {
         if (chain == null) {
             return;
         }
+        long now = System.nanoTime();
         float caVal = 0.0F;
-        float contrastVal = 0.0F;
-        if (chromaticTicks > 0) {
-            float progress = 1.0F - Mth.clamp((chromaticTicks - partialTick) / Math.max(1, chromaticMaxTicks), 0.0F, 1.0F);
-            caVal = chromaticStrength * Mth.sin(progress * (float) Math.PI);
-            if (impactFramePeak && progress < 0.48F) {
-                contrastVal = Mth.sin((progress / 0.48F) * (float) Math.PI);
-            }
+        if (isChromaticActive(now)) {
+            float progress = Mth.clamp((float) (now - chromaticStartNanos) / chromaticDurationNanos, 0.0F, 1.0F);
+            // 解冻瞬间极速冲顶（前 15% 急升至峰值），随后以平滑二次曲线干脆消退
+            float envelope = progress < 0.15F
+                    ? Mth.sin((progress / 0.15F) * ((float) Math.PI * 0.5F))
+                    : (1.0F - (progress - 0.15F) / 0.85F) * (1.0F - (progress - 0.15F) / 0.85F);
+            caVal = chromaticStrength * envelope;
         }
         float strainVal = 0.0F;
-        if (strainTicks > 0) {
-            float rem = Mth.clamp((strainTicks - partialTick) / Math.max(1, strainMaxTicks), 0.0F, 1.0F);
+        if (isStrainActive(now)) {
+            float rem = 1.0F - Mth.clamp((float) (now - strainStartNanos) / strainDurationNanos, 0.0F, 1.0F);
             strainVal = rem * rem;
         }
 
@@ -342,7 +422,7 @@ public final class IaijutsuHitlagManager {
             }
             Uniform uContrast = pass.getEffect().getUniform("ImpactContrast");
             if (uContrast != null) {
-                uContrast.set(contrastVal);
+                uContrast.set(0.0F);
             }
             Uniform uStrain = pass.getEffect().getUniform("StrainIntensity");
             if (uStrain != null) {

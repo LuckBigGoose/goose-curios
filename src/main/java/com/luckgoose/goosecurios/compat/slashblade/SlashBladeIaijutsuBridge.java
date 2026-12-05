@@ -2,6 +2,7 @@ package com.luckgoose.goosecurios.compat.slashblade;
 
 import com.mojang.logging.LogUtils;
 import mods.flammpfeil.slashblade.capability.concentrationrank.CapabilityConcentrationRank;
+import mods.flammpfeil.slashblade.capability.concentrationrank.IConcentrationRank;
 import mods.flammpfeil.slashblade.capability.inputstate.IInputState;
 import mods.flammpfeil.slashblade.capability.slashblade.ISlashBladeState;
 import mods.flammpfeil.slashblade.entity.EntityAbstractSummonedSword;
@@ -13,6 +14,7 @@ import mods.flammpfeil.slashblade.item.ItemSlashBlade;
 import mods.flammpfeil.slashblade.item.SwordType;
 import mods.flammpfeil.slashblade.registry.ComboStateRegistry;
 import mods.flammpfeil.slashblade.registry.SlashArtsRegistry;
+import mods.flammpfeil.slashblade.registry.combo.ComboState;
 import mods.flammpfeil.slashblade.slasharts.SlashArts;
 import mods.flammpfeil.slashblade.util.InputCommand;
 import net.minecraft.resources.ResourceLocation;
@@ -24,9 +26,14 @@ import net.minecraft.world.InteractionHand;
 import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.damagesource.DamageTypes;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.ExperienceOrb;
 import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.TraceableEntity;
+import net.minecraft.world.entity.item.ItemEntity;
+import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.entity.projectile.Projectile;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.Level;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import net.minecraftforge.common.MinecraftForge;
@@ -46,10 +53,12 @@ import java.util.Comparator;
 import java.util.EnumSet;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
@@ -65,8 +74,11 @@ final class SlashBladeIaijutsuBridge {
 
     private static final Logger LOGGER = LogUtils.getLogger();
     private static final String AIR_TRICK_MARKER_TAG = "doForceHit";
+    private static final String COUNTER_SA_TAG = "goose_curios_iaijutsu_sa_counter";
     private static final String COUNTER_SA_MULT_TAG = "goose_curios_iaijutsu_sa_mult";
     private static final String COUNTER_SA_CRIT_TAG = "goose_curios_iaijutsu_sa_crit";
+    private static final String COUNTER_SA_CRIT_FALLBACK_TAG = "goose_curios_iaijutsu_sa_crit_fallback";
+    private static final double PERFECT_ENTITY_CRIT_FALLBACK_MULT = 1.5D;
     private static final int DEFAULT_PROUD_SOUL_COST = 20;
 
     private record HomingContext(int targetEntityId, long expireGameTime) {
@@ -75,9 +87,33 @@ final class SlashBladeIaijutsuBridge {
     private record TrackedProjectile(ServerLevel level, int projectileId, int targetEntityId, long expireGameTime) {
     }
 
+    private static final class ClientSaSpeedTracker {
+        final double speedBonus;
+        double accumulator;
+        int remainingCapTicks = 160;
+        boolean sawUnsheathed;
+
+        ClientSaSpeedTracker(double speedBonus) {
+            this.speedBonus = speedBonus;
+        }
+    }
+
     private static final ThreadLocal<Boolean> AUTHORIZED_COUNTER_CAST = ThreadLocal.withInitial(() -> false);
+    private static final ThreadLocal<UUID> AUTHORIZED_COUNTER_CAST_PLAYER = new ThreadLocal<>();
     private static final Map<UUID, HomingContext> PARRY_HOMING_TARGETS = new ConcurrentHashMap<>();
     private static final ConcurrentLinkedQueue<TrackedProjectile> TRACKED_PROJECTILES = new ConcurrentLinkedQueue<>();
+    private static final Map<Integer, ClientSaSpeedTracker> CLIENT_SA_SPEEDS = new ConcurrentHashMap<>();
+    private static volatile boolean playerAnimLookedUp;
+    @Nullable
+    private static MethodHandle playerAnimGetLayerMh;
+    @Nullable
+    private static MethodHandle playerAnimIsActiveMh;
+    @Nullable
+    private static MethodHandle playerAnimTickMh;
+    @Nullable
+    private static MethodHandle playerAnimRemoveLayerMh;
+    @Nullable
+    private static Class<?> abstractClientPlayerCls;
     @Nullable
     private static final MethodHandle PLAY_PIERCING_SOUND_MH = resolvePlayPiercingSound();
     @Nullable
@@ -126,12 +162,16 @@ final class SlashBladeIaijutsuBridge {
         if (!isSlashBlade(stack)) {
             return true;
         }
-        return stack.getCapability(ItemSlashBlade.BLADESTATE).map(state -> {
-            ResourceLocation resolved = state.resolvCurrentComboState(entity);
-            return resolved == null
-                    || ComboStateRegistry.NONE.getId().equals(resolved)
-                    || ComboStateRegistry.STANDBY.getId().equals(resolved);
-        }).orElse(true);
+        return stack.getCapability(ItemSlashBlade.BLADESTATE)
+                .map(state -> isSheathedComboId(state.resolvCurrentComboState(entity), state.getComboRoot()))
+                .orElse(true);
+    }
+
+    private static boolean isSheathedComboId(@Nullable ResourceLocation resolved, @Nullable ResourceLocation comboRoot) {
+        return resolved == null
+                || ComboStateRegistry.NONE.getId().equals(resolved)
+                || ComboStateRegistry.STANDBY.getId().equals(resolved)
+                || (comboRoot != null && comboRoot.equals(resolved));
     }
 
     static boolean isBladeOnClick(ServerPlayer player) {
@@ -148,16 +188,52 @@ final class SlashBladeIaijutsuBridge {
     }
 
     /**
+     * 判断当前调用栈是否属于已授权反击 SA 的内部近战结算：
+     * <ul>
+     *   <li>{@code AUTHORIZED_COUNTER_CAST}：受控触发 {@code updateComboSeq} / 步进提速 {@code tickAction} 期间</li>
+     *   <li>{@code saAuthorized && isBladeOnClick(player)}：反击 SA 授权期内，拔刀剑 {@code AttackManager.doMeleeAttack}
+     *       主动置位 {@code state.setOnClick(true)} 的近战临界区（覆盖旋刃、平突、樱花终结、虚空斩及同类附属 SA）</li>
+     * </ul>
+     * 玩家主动左键平砍时二者恒为 {@code false}，绝不会被放行。
+     */
+    private static boolean isAuthorizedCastFor(@Nullable ServerPlayer player) {
+        if (!AUTHORIZED_COUNTER_CAST.get() || player == null) {
+            return false;
+        }
+        UUID castOwner = AUTHORIZED_COUNTER_CAST_PLAYER.get();
+        return castOwner == null || castOwner.equals(player.getUUID());
+    }
+
+    static boolean isAuthorizedCounterAttack(ServerPlayer player, boolean saAuthorized) {
+        if (player == null) {
+            return false;
+        }
+        if (isAuthorizedCastFor(player)) {
+            return true;
+        }
+        return saAuthorized && isBladeOnClick(player);
+    }
+
+    /**
      * 严格判定本次伤害是否为【拔刀剑 SA 近战结算】（杜绝荆棘、铁魔法、副手、其他饰品触发伤等蹭吃反击倍率）。
-     * 拔刀剑所有近战斩击（含 SakuraEnd / CircleSlash / VoidSlash / Piercing / 次元斩子斩击）均经由
-     * {@code AttackManager.doMeleeAttack} 在 {@code state.onClick() == true} 临界区内触发 {@code PLAYER_ATTACK}。
+     * 拔刀剑所有近战斩击（含 SakuraEnd / CircleSlash / VoidSlash / Piercing / 次元斩子斩击及附属直出 SA）均经由
+     * {@code AttackManager.doMeleeAttack}（{@code state.onClick() == true}）或受控反击 SA 施放栈触发。
      */
     static boolean isAuthorizedSlashBladeMeleeSource(ServerPlayer attacker, DamageSource source) {
         if (attacker == null || source == null || !isSlashBlade(attacker.getMainHandItem())) {
             return false;
         }
+        if (source.is(DamageTypes.THORNS)) {
+            return false;
+        }
+        if (IaijutsuPenetrationHandler.isInSyntheticPlayerAttackFallback(attacker, source)) {
+            return true;
+        }
         Entity direct = source.getDirectEntity();
-        if (direct == attacker && source.is(DamageTypes.PLAYER_ATTACK) && isBladeOnClick(attacker)) {
+        if (isAuthorizedCastFor(attacker) && (direct == attacker || direct == null)) {
+            return true;
+        }
+        if (direct == attacker && isBladeOnClick(attacker)) {
             return true;
         }
         return source.typeHolder().unwrapKey()
@@ -166,8 +242,72 @@ final class SlashBladeIaijutsuBridge {
     }
 
     /**
+     * 判断伤害来源是否来自带反击 SA 标记的实体（不依赖倍率 > 1.0）。
+     */
+    static boolean isCounterSaEntity(DamageSource source) {
+        if (source == null) {
+            return false;
+        }
+        Entity direct = source.getDirectEntity();
+        if (direct == null || direct.getPersistentData().getBoolean(AIR_TRICK_MARKER_TAG)) {
+            return false;
+        }
+        return direct.getPersistentData().getBoolean(COUNTER_SA_TAG)
+                || direct.getPersistentData().contains(COUNTER_SA_MULT_TAG);
+    }
+
+    /**
+     * 解析本次伤害来源对应的反击 SA 弹反阶位（完美格挡 / 精准格挡 / 非反击 SA）。
+     * 完整覆盖反击 SA 实体（含附属 SA 实体与次元斩派生子实体）以及近战/同步施放直出斩击。
+     */
+    static IaijutsuIroncladState.GuardGrade resolveCounterSaGrade(DamageSource source) {
+        if (source == null) {
+            return IaijutsuIroncladState.GuardGrade.NONE;
+        }
+        Entity direct = source.getDirectEntity();
+        if (direct != null && !direct.getPersistentData().getBoolean(AIR_TRICK_MARKER_TAG)) {
+            if (direct.getPersistentData().getBoolean(COUNTER_SA_TAG)
+                    || direct.getPersistentData().contains(COUNTER_SA_MULT_TAG)) {
+                return direct.getPersistentData().getBoolean(COUNTER_SA_CRIT_TAG)
+                        ? IaijutsuIroncladState.GuardGrade.PERFECT_GUARD
+                        : IaijutsuIroncladState.GuardGrade.PRECISE_GUARD;
+            }
+        }
+        ServerPlayer attacker = resolveDamageAttacker(source);
+        if (attacker == null || !IaijutsuIroncladState.isEquipped(attacker.getUUID())) {
+            return IaijutsuIroncladState.GuardGrade.NONE;
+        }
+        IaijutsuIroncladState.PlayerData data = IaijutsuIroncladState.getOrCreate(attacker.getUUID());
+        IaijutsuIroncladState.GuardGrade grade = data.executingSaGrade();
+        if (grade != IaijutsuIroncladState.GuardGrade.PERFECT_GUARD
+                && grade != IaijutsuIroncladState.GuardGrade.PRECISE_GUARD) {
+            return IaijutsuIroncladState.GuardGrade.NONE;
+        }
+        if ((data.isExecutingSaAuthorized() || isAuthorizedCastFor(attacker))
+                && isAuthorizedSlashBladeMeleeSource(attacker, source)) {
+            return grade;
+        }
+        return IaijutsuIroncladState.GuardGrade.NONE;
+    }
+
+    @Nullable
+    private static ServerPlayer resolveDamageAttacker(DamageSource source) {
+        if (source.getEntity() instanceof ServerPlayer player) {
+            return player;
+        }
+        Entity direct = source.getDirectEntity();
+        if (direct instanceof Projectile proj && proj.getOwner() instanceof ServerPlayer player) {
+            return player;
+        }
+        if (direct instanceof TraceableEntity traceable && traceable.getOwner() instanceof ServerPlayer player) {
+            return player;
+        }
+        return null;
+    }
+
+    /**
      * 读取反击 SA 生成实体（次元斩、剑气 Drive/WaveEdge、幻影剑及附属 SA 投射物）自带的独立快照倍率；
-     * 即使投射物飞行超 50t 或玩家切槽/续防，仍能完整覆盖整个 SA 生命周期，且绝不污染瞬步锚点剑或其他攻击。
+     * 若属于不支持原生 {@code setIsCritical} 的完美反击附属 SA 实体，额外补足 1.5x 必暴倍率。
      */
     static double getCounterSaEntityMultiplier(DamageSource source) {
         if (source == null) {
@@ -177,11 +317,17 @@ final class SlashBladeIaijutsuBridge {
         if (direct == null || direct.getPersistentData().getBoolean(AIR_TRICK_MARKER_TAG)) {
             return 1.0D;
         }
+        double mult = 1.0D;
         if (direct.getPersistentData().contains(COUNTER_SA_MULT_TAG)) {
-            double mult = direct.getPersistentData().getDouble(COUNTER_SA_MULT_TAG);
-            return mult > 1.0001D ? mult : 1.0D;
+            double stored = direct.getPersistentData().getDouble(COUNTER_SA_MULT_TAG);
+            if (stored > 1.0001D) {
+                mult = stored;
+            }
         }
-        return 1.0D;
+        if (direct.getPersistentData().getBoolean(COUNTER_SA_CRIT_FALLBACK_TAG)) {
+            mult *= PERFECT_ENTITY_CRIT_FALLBACK_MULT;
+        }
+        return mult > 1.0001D ? mult : 1.0D;
     }
 
     static void clearPlayer(UUID uuid) {
@@ -195,23 +341,197 @@ final class SlashBladeIaijutsuBridge {
         TRACKED_PROJECTILES.clear();
     }
 
-    static void freezeConcentrationDecay(ServerPlayer player) {
-        long now = player.level().getGameTime();
-        player.getCapability(CapabilityConcentrationRank.RANK_POINT).ifPresent(rank -> rank.setLastUpdte(now));
+    static long sCeilingPoints(IConcentrationRank rank) {
+        long unit = Math.max(1L, rank.getUnitCapacity());
+        return Math.min(rank.getMaxCapacity(), Math.round(unit * 5.25D) - 1L);
     }
 
-    static void grantConcentrationPoints(ServerPlayer player, int points) {
-        if (points <= 0) {
+    static long ssTargetPoints(IConcentrationRank rank) {
+        long unit = Math.max(1L, rank.getUnitCapacity());
+        return Math.min(rank.getMaxCapacity(), Math.round(unit * 5.50D) - 1L);
+    }
+
+    static long sssTargetPoints(IConcentrationRank rank) {
+        return rank.getMaxCapacity();
+    }
+
+    static long readEffectiveConcentrationPoint(IConcentrationRank rank, long now, boolean wasFrozen) {
+        long raw = Math.max(0L, rank.getRawRankPoint());
+        long base = wasFrozen ? raw : Math.max(0L, rank.getRankPoint(now));
+        return Math.min(rank.getMaxCapacity(), base);
+    }
+
+    /**
+     * 服务端分级评分维持：
+     * <ul>
+     *   <li>纳刀自动涨分与非衰减保底严格封顶于 {@code S} 满格（1574）</li>
+     *   <li>精准/完美格挡临时抬升至 {@code SS}/{@code SSS} 后在保鲜期内锁分，期满后自然衰减回落至 {@code S} 并止跌</li>
+     *   <li>通过拔刀剑自身 {@link IConcentrationRank#addRankPoint(LivingEntity, long)} 下发同步包，兼容全版本并防止 6s HUD 提前隐藏</li>
+     * </ul>
+     */
+    static boolean maintainConcentrationRank(ServerPlayer player, boolean wasFrozen, int pointsToAdd,
+                                             boolean holdActive, boolean heartbeatSync) {
+        long now = player.level().getGameTime();
+        AtomicBoolean frozenNow = new AtomicBoolean(wasFrozen);
+        player.getCapability(CapabilityConcentrationRank.RANK_POINT).ifPresent(rank ->
+                frozenNow.set(maintainConcentrationRank(rank, player, now, wasFrozen, pointsToAdd, holdActive, heartbeatSync)));
+        return frozenNow.get();
+    }
+
+    static boolean maintainConcentrationRank(IConcentrationRank rank, ServerPlayer player, long now,
+                                             boolean wasFrozen, int pointsToAdd,
+                                             boolean holdActive, boolean heartbeatSync) {
+        long maxCap = rank.getMaxCapacity();
+        long sCeiling = sCeilingPoints(rank);
+        long cur = readEffectiveConcentrationPoint(rank, now, wasFrozen);
+        int gain = Math.max(0, pointsToAdd);
+
+        // 1. 保鲜期内，或当前已在 S 阶及以内 → 冻结衰减（纳刀自动涨分最高至 S 满格）
+        if (holdActive || cur <= sCeiling) {
+            long target = cur < sCeiling ? Math.min(sCeiling, cur + gain) : cur;
+            rank.setRawRankPoint(cur);
+            rank.setLastUpdte(now);
+            boolean needSync = (target != cur) || (!wasFrozen && target > 0L) || (heartbeatSync && target > 0L);
+            if (needSync) {
+                rank.addRankPoint(player, target - cur);
+            }
+            return true;
+        }
+
+        // 2. 保鲜期结束且当前高于 S（处于 SS 或 SSS）→ 放行自然衰减，触达 S 满格时托底锁住
+        long decayed = Math.max(sCeiling, Math.min(maxCap, rank.getRankPoint(now)));
+        if (decayed <= sCeiling) {
+            rank.setRawRankPoint(sCeiling);
+            rank.setLastUpdte(now);
+            rank.addRankPoint(player, 0L);
+            return true;
+        }
+        if (wasFrozen || heartbeatSync) {
+            rank.setRawRankPoint(decayed);
+            rank.setLastUpdte(now);
+            rank.addRankPoint(player, 0L);
+        }
+        return false;
+    }
+
+    static void elevateConcentrationToTier(ServerPlayer player, SlashBladeCompat.RankTarget tier, boolean wasFrozen) {
+        long now = player.level().getGameTime();
+        player.getCapability(CapabilityConcentrationRank.RANK_POINT).ifPresent(rank -> {
+            long base = readEffectiveConcentrationPoint(rank, now, wasFrozen);
+            restoreAndElevateConcentration(rank, player, now, base, tier);
+        });
+    }
+
+    static long snapshotConcentrationBase(ServerPlayer player, boolean wasFrozen) {
+        long now = player.level().getGameTime();
+        return player.getCapability(CapabilityConcentrationRank.RANK_POINT)
+                .map(rank -> readEffectiveConcentrationPoint(rank, now, wasFrozen))
+                .orElse(-1L);
+    }
+
+    /**
+     * 在拔刀剑 {@code RankPointHandler} 响应 {@code LivingHurtEvent} 扣分之后，恢复基准并按格挡阶位抬升至 SS / SSS（绝不向下覆盖更高评分）。
+     */
+    static void restoreAndElevateConcentration(ServerPlayer player, long basePoints, SlashBladeCompat.RankTarget tier) {
+        if (basePoints < 0L) {
             return;
         }
         long now = player.level().getGameTime();
-        player.getCapability(CapabilityConcentrationRank.RANK_POINT).ifPresent(rank -> {
-            if (rank.getRawRankPoint() >= rank.getMaxCapacity()) {
-                rank.setLastUpdte(now);
-            } else {
-                rank.addRankPoint(player, points);
+        player.getCapability(CapabilityConcentrationRank.RANK_POINT).ifPresent(rank ->
+                restoreAndElevateConcentration(rank, player, now, basePoints, tier));
+    }
+
+    static void restoreAndElevateConcentration(IConcentrationRank rank, ServerPlayer player, long now,
+                                               long basePoints, SlashBladeCompat.RankTarget tier) {
+        long maxCap = rank.getMaxCapacity();
+        long clampedBase = Math.max(0L, Math.min(maxCap, basePoints));
+        long target = switch (tier) {
+            case SSS -> Math.max(clampedBase, sssTargetPoints(rank));
+            case SS -> Math.max(clampedBase, ssTargetPoints(rank));
+            case PRESERVE -> clampedBase;
+        };
+        rank.setRawRankPoint(clampedBase);
+        rank.setLastUpdte(now);
+        rank.addRankPoint(player, target - clampedBase);
+    }
+
+    /**
+     * 客户端每 tick 分级镜像冻结：S 阶及以内与 3 秒 SS/SSS 保鲜期内冻结，超出保鲜期允许自然回落并在 S 止跌。
+     */
+    static boolean tickClientConcentrationFreeze(Player player, boolean shouldFreeze,
+                                                 boolean wasClientFrozen, boolean holdActive) {
+        if (!shouldFreeze || player == null) {
+            return false;
+        }
+        long now = player.level().getGameTime();
+        AtomicBoolean frozenNow = new AtomicBoolean(wasClientFrozen);
+        player.getCapability(CapabilityConcentrationRank.RANK_POINT).ifPresent(rank ->
+                frozenNow.set(applyClientConcentrationFreeze(rank, now, wasClientFrozen, holdActive)));
+        return frozenNow.get();
+    }
+
+    static boolean applyClientConcentrationFreeze(IConcentrationRank rank, long now,
+                                                  boolean wasClientFrozen, boolean holdActive) {
+        long raw = rank.getRawRankPoint();
+        if (raw <= 0L) {
+            return true;
+        }
+        long sCeiling = sCeilingPoints(rank);
+        long cur = wasClientFrozen ? raw : Math.max(0L, rank.getRankPoint(now));
+        if (raw > sCeiling && cur < sCeiling) {
+            cur = sCeiling;
+        }
+        if (holdActive || cur <= sCeiling) {
+            if (!wasClientFrozen || rank.getRawRankPoint() != cur) {
+                rank.setRawRankPoint(cur);
+            }
+            rank.setLastUpdte(now);
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * 服务端反击 SA 逐帧步进提速（Virtual Tick Stepping）：
+     * 每次严格将 {@code lastActionTime} 前移 1 tick 并显式补跑 {@code ComboState.tickAction}，
+     * 避免跳帧导致 {@code TimeLineTickAction} 漏触发任何整点斩击，兼容本体与绝大多数附属 SA。
+     */
+    static boolean advanceCounterSaTick(ServerPlayer player, int extraSteps) {
+        if (player == null || extraSteps <= 0) {
+            return false;
+        }
+        ItemStack stack = player.getMainHandItem();
+        if (!isSlashBlade(stack)) {
+            return false;
+        }
+        AtomicBoolean stepped = new AtomicBoolean(false);
+        stack.getCapability(ItemSlashBlade.BLADESTATE).ifPresent(state -> {
+            for (int i = 0; i < extraSteps; i++) {
+                if (isSheathedComboId(state.resolvCurrentComboState(player), state.getComboRoot())) {
+                    break;
+                }
+                state.setLastActionTime(state.getLastActionTime() - 1L);
+                AUTHORIZED_COUNTER_CAST.set(true);
+                AUTHORIZED_COUNTER_CAST_PLAYER.set(player.getUUID());
+                try {
+                    ResourceLocation resolved = state.resolvCurrentComboState(player);
+                    if (isSheathedComboId(resolved, state.getComboRoot())) {
+                        stepped.set(true);
+                        break;
+                    }
+                    ComboState combo = ComboStateRegistry.REGISTRY.get().getValue(resolved);
+                    if (combo == null) {
+                        break;
+                    }
+                    combo.tickAction(player);
+                    stepped.set(true);
+                } finally {
+                    AUTHORIZED_COUNTER_CAST.set(false);
+                    AUTHORIZED_COUNTER_CAST_PLAYER.remove();
+                }
             }
         });
+        return stepped.get();
     }
 
     /**
@@ -262,12 +582,14 @@ final class SlashBladeIaijutsuBridge {
             }
 
             AUTHORIZED_COUNTER_CAST.set(true);
+            AUTHORIZED_COUNTER_CAST_PLAYER.set(player.getUUID());
             try {
                 state.updateComboSeq(player, saCombo);
                 player.swing(InteractionHand.MAIN_HAND, true);
                 triggered.set(saCombo.toString());
             } finally {
                 AUTHORIZED_COUNTER_CAST.set(false);
+                AUTHORIZED_COUNTER_CAST_PLAYER.remove();
             }
         });
         return triggered.get();
@@ -365,7 +687,7 @@ final class SlashBladeIaijutsuBridge {
                 SoundEvents.PLAYER_ATTACK_CRIT, SoundSource.PLAYERS, 0.9F, 1.35F);
     }
 
-    static void applyClientComboMotion(Entity entity, String comboId) {
+    static void applyClientComboMotion(Entity entity, String comboId, float saSpeedBonus) {
         if (!(entity instanceof LivingEntity living)) {
             return;
         }
@@ -385,6 +707,182 @@ final class SlashBladeIaijutsuBridge {
             });
         }
         MinecraftForge.EVENT_BUS.post(new BladeMotionEvent(living, loc));
+        if (saSpeedBonus > 1.0E-4F) {
+            CLIENT_SA_SPEEDS.put(living.getId(), new ClientSaSpeedTracker(Math.min(1.0D, saSpeedBonus)));
+        } else {
+            CLIENT_SA_SPEEDS.remove(living.getId());
+        }
+    }
+
+    static void tickClientCounterSaSpeeds(Level level) {
+        if (CLIENT_SA_SPEEDS.isEmpty()) {
+            return;
+        }
+        Iterator<Map.Entry<Integer, ClientSaSpeedTracker>> it = CLIENT_SA_SPEEDS.entrySet().iterator();
+        while (it.hasNext()) {
+            Map.Entry<Integer, ClientSaSpeedTracker> entry = it.next();
+            ClientSaSpeedTracker tracker = entry.getValue();
+            if (--tracker.remainingCapTicks <= 0) {
+                it.remove();
+                continue;
+            }
+            Entity entity = level.getEntity(entry.getKey());
+            if (!(entity instanceof LivingEntity living) || !living.isAlive()) {
+                it.remove();
+                continue;
+            }
+            ItemStack mainHand = living.getMainHandItem();
+            if (!isSlashBlade(mainHand)) {
+                it.remove();
+                continue;
+            }
+            boolean sheathed = isBladeCurrentlySheathed(living, mainHand);
+            if (sheathed) {
+                if (tracker.sawUnsheathed) {
+                    it.remove();
+                }
+                continue;
+            }
+            tracker.sawUnsheathed = true;
+            tracker.accumulator += tracker.speedBonus;
+            int extraSteps = Math.min(1, (int) Math.floor(tracker.accumulator + 1.0E-6D));
+            if (extraSteps <= 0) {
+                continue;
+            }
+            tracker.accumulator -= extraSteps;
+            mainHand.getCapability(ItemSlashBlade.BLADESTATE)
+                    .ifPresent(state -> state.setLastActionTime(state.getLastActionTime() - extraSteps));
+            stepOptionalPlayerAnimLayer(living);
+        }
+    }
+
+    static void removeClientSaSpeed(int entityId) {
+        CLIENT_SA_SPEEDS.remove(entityId);
+    }
+
+    static void clearClientSaSpeeds() {
+        CLIENT_SA_SPEEDS.clear();
+    }
+
+    /**
+     * 服务端右键架刀打断正在进行的 SA 或收刀后摇（{@code comboSeq -> NONE}）：
+     * <ul>
+     *   <li>立即终止当前动作帧与收刀后摇，使架刀姿态可零延迟接管</li>
+     *   <li>绝不清空 {@code activeSaBuffTicksRemaining} 与已生成 SA 实体（次元斩/剑气/幻影剑）的快照增伤与必暴标记</li>
+     * </ul>
+     */
+    static boolean interruptComboForGuard(ServerPlayer player) {
+        if (player == null) {
+            return false;
+        }
+        ItemStack stack = player.getMainHandItem();
+        if (!isSlashBlade(stack)) {
+            return false;
+        }
+        resetUserPoseRotationTag(player);
+        AtomicBoolean interrupted = new AtomicBoolean(false);
+        long now = player.level().getGameTime();
+        stack.getCapability(ItemSlashBlade.BLADESTATE).ifPresent(state -> {
+            ResourceLocation current = state.resolvCurrentComboState(player);
+            if (!isSheathedComboId(current, state.getComboRoot())) {
+                state.setComboSeq(ComboStateRegistry.NONE.getId());
+                state.setLastActionTime(now);
+                state.setOnClick(false);
+                interrupted.set(true);
+            }
+        });
+        return interrupted.get();
+    }
+
+    /**
+     * 客户端右键架刀即时打断 SA / 收刀动作：
+     * 同步清空客户端连段状态、提速步进跟踪器、{@code UserPoseOverrider} 机身旋转标签与 PlayerAnimator 优先级 0 的拔刀动作层。
+     */
+    static void interruptClientComboForGuard(Entity entity) {
+        if (!(entity instanceof LivingEntity living)) {
+            return;
+        }
+        CLIENT_SA_SPEEDS.remove(living.getId());
+        resetUserPoseRotationTag(living);
+        ItemStack stack = living.getMainHandItem();
+        if (!isSlashBlade(stack)) {
+            return;
+        }
+        long now = living.level().getGameTime();
+        stack.getCapability(ItemSlashBlade.BLADESTATE).ifPresent(state -> {
+            ResourceLocation current = state.resolvCurrentComboState(living);
+            if (!isSheathedComboId(current, state.getComboRoot())) {
+                state.setComboSeq(ComboStateRegistry.NONE.getId());
+                state.setLastActionTime(now);
+                state.setOnClick(false);
+            }
+        });
+        stopOptionalPlayerAnimLayer(living);
+    }
+
+    private static void resetUserPoseRotationTag(Entity entity) {
+        net.minecraft.nbt.CompoundTag tag = entity.getPersistentData();
+        if (tag.contains("sb_yrot") || tag.contains("sb_yrot_prev")) {
+            tag.putFloat("sb_yrot_prev", 0.0F);
+            tag.putFloat("sb_yrot", 0.0F);
+        }
+    }
+
+    private static void ensurePlayerAnimHandles() {
+        if (playerAnimLookedUp) {
+            return;
+        }
+        playerAnimLookedUp = true;
+        try {
+            ClassLoader cl = SlashBladeIaijutsuBridge.class.getClassLoader();
+            Class<?> acp = Class.forName("net.minecraft.client.player.AbstractClientPlayer", false, cl);
+            Class<?> access = Class.forName("dev.kosmx.playerAnim.minecraftApi.PlayerAnimationAccess", false, cl);
+            Class<?> stackCls = Class.forName("dev.kosmx.playerAnim.api.layered.AnimationStack", false, cl);
+            MethodHandles.Lookup lookup = MethodHandles.publicLookup();
+            playerAnimGetLayerMh = lookup.findStatic(access, "getPlayerAnimLayer", MethodType.methodType(stackCls, acp));
+            playerAnimIsActiveMh = lookup.findVirtual(stackCls, "isActive", MethodType.methodType(boolean.class));
+            playerAnimTickMh = lookup.findVirtual(stackCls, "tick", MethodType.methodType(void.class));
+            playerAnimRemoveLayerMh = lookup.findVirtual(stackCls, "removeLayer", MethodType.methodType(boolean.class, int.class));
+            abstractClientPlayerCls = acp;
+        } catch (Throwable ignored) {
+            playerAnimGetLayerMh = null;
+            playerAnimIsActiveMh = null;
+            playerAnimTickMh = null;
+            playerAnimRemoveLayerMh = null;
+            abstractClientPlayerCls = null;
+        }
+    }
+
+    private static void stepOptionalPlayerAnimLayer(LivingEntity entity) {
+        ensurePlayerAnimHandles();
+        if (abstractClientPlayerCls == null || playerAnimGetLayerMh == null
+                || playerAnimIsActiveMh == null || playerAnimTickMh == null
+                || !abstractClientPlayerCls.isInstance(entity)) {
+            return;
+        }
+        try {
+            Object animStack = playerAnimGetLayerMh.invoke(entity);
+            if (animStack != null && (boolean) playerAnimIsActiveMh.invoke(animStack)) {
+                playerAnimTickMh.invoke(animStack);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void stopOptionalPlayerAnimLayer(LivingEntity entity) {
+        ensurePlayerAnimHandles();
+        if (abstractClientPlayerCls == null || playerAnimGetLayerMh == null
+                || playerAnimRemoveLayerMh == null
+                || !abstractClientPlayerCls.isInstance(entity)) {
+            return;
+        }
+        try {
+            Object animStack = playerAnimGetLayerMh.invoke(entity);
+            if (animStack != null) {
+                playerAnimRemoveLayerMh.invoke(animStack, 0);
+            }
+        } catch (Throwable ignored) {
+        }
     }
 
     private static boolean isActiveLockoutTarget(LivingEntity user) {
@@ -455,9 +953,15 @@ final class SlashBladeIaijutsuBridge {
                     return;
                 }
                 IaijutsuIroncladState.PlayerData data = IaijutsuIroncladState.getOrCreate(player.getUUID());
-                // 纳刀/架刀/反击窗口期间均冻结评分衰减，避免等待敌方出招或续防时掉评；仅破防失衡期间允许衰减
-                if (data.phase() != IaijutsuIroncladState.Phase.VULNERABLE) {
-                    freezeConcentrationDecay(player);
+                // 仅在服务端已处于冻结态且允许锁定（S 阶及以内或 3 秒 SS/SSS 保鲜期内）时顺延 lastUpdate
+                if (data.isRankFrozen() && data.phase() != IaijutsuIroncladState.Phase.VULNERABLE) {
+                    long now = player.level().getGameTime();
+                    boolean holdActive = data.rankHoldTicksRemaining() > 0;
+                    player.getCapability(CapabilityConcentrationRank.RANK_POINT).ifPresent(rank -> {
+                        if (holdActive || rank.getRawRankPoint() <= sCeilingPoints(rank)) {
+                            rank.setLastUpdte(now);
+                        }
+                    });
                 }
             } catch (Throwable t) {
                 LOGGER.debug("Failed handling SlashBlade UpdateEvent", t);
@@ -591,22 +1095,72 @@ final class SlashBladeIaijutsuBridge {
         }
     }
 
-    private static boolean isSlashBladeCombatEntity(Entity entity) {
-        if (entity instanceof IShootable) {
+    static boolean isSlashBladeCombatEntity(Entity entity) {
+        if (entity instanceof IShootable
+                || entity instanceof mods.flammpfeil.slashblade.entity.Projectile) {
             return true;
         }
-        return entity instanceof Projectile && entity.getClass().getPackageName().contains("slashblade");
+        if (entity instanceof Projectile) {
+            String pkg = entity.getClass().getPackageName().toLowerCase(Locale.ROOT);
+            return pkg.contains("slashblade")
+                    || pkg.contains("rough_blade")
+                    || pkg.contains("prinegorerouse")
+                    || pkg.contains("shizuku")
+                    || pkg.startsWith("cn.star.ak.");
+        }
+        return false;
     }
 
     @Nullable
-    private static ServerPlayer resolveCombatEntityOwner(Entity entity) {
+    static ServerPlayer resolveCombatEntityOwner(Entity entity) {
         if (entity instanceof IShootable shootable && shootable.getShooter() instanceof ServerPlayer player) {
             return player;
         }
         if (entity instanceof Projectile projectile && projectile.getOwner() instanceof ServerPlayer player) {
             return player;
         }
+        if (entity instanceof TraceableEntity traceable && traceable.getOwner() instanceof ServerPlayer player) {
+            return player;
+        }
         return null;
+    }
+
+    private static boolean isEligibleDirectCastSpawn(Entity entity, @Nullable ServerPlayer owner) {
+        if (owner == null || !isAuthorizedCastFor(owner)) {
+            return false;
+        }
+        if (entity instanceof LivingEntity || entity instanceof ItemEntity || entity instanceof ExperienceOrb) {
+            return false;
+        }
+        return entity instanceof Projectile || entity instanceof TraceableEntity || entity instanceof IShootable;
+    }
+
+    private static boolean tryInheritFromParentJudgementCut(ServerLevel level, EntitySlashEffect slashEffect, ServerPlayer player) {
+        AABB probe = slashEffect.getBoundingBox().inflate(0.35D);
+        List<EntityJudgementCut> parents = level.getEntitiesOfClass(
+                EntityJudgementCut.class,
+                probe,
+                jc -> jc.isAlive()
+                        && jc.getShooter() == player
+                        && (jc.getPersistentData().getBoolean(COUNTER_SA_TAG)
+                        || jc.getPersistentData().contains(COUNTER_SA_MULT_TAG))
+        );
+        if (parents.isEmpty()) {
+            return false;
+        }
+        EntityJudgementCut parent = parents.get(0);
+        slashEffect.getPersistentData().putBoolean(COUNTER_SA_TAG, true);
+        if (parent.getPersistentData().contains(COUNTER_SA_MULT_TAG)) {
+            double parentMult = parent.getPersistentData().getDouble(COUNTER_SA_MULT_TAG);
+            if (parentMult > 1.0001D) {
+                slashEffect.getPersistentData().putDouble(COUNTER_SA_MULT_TAG, parentMult);
+            }
+        }
+        if (parent.getPersistentData().getBoolean(COUNTER_SA_CRIT_TAG)) {
+            slashEffect.getPersistentData().putBoolean(COUNTER_SA_CRIT_TAG, true);
+            slashEffect.setIsCritical(true);
+        }
+        return true;
     }
 
     private static void onEntityJoinLevel(EntityJoinLevelEvent event) {
@@ -614,10 +1168,11 @@ final class SlashBladeIaijutsuBridge {
             return;
         }
         Entity entity = event.getEntity();
-        if (!isSlashBladeCombatEntity(entity)) {
+        ServerPlayer player = resolveCombatEntityOwner(entity);
+        boolean combatEntity = isSlashBladeCombatEntity(entity);
+        if (!combatEntity && !isEligibleDirectCastSpawn(entity, player)) {
             return;
         }
-        ServerPlayer player = resolveCombatEntityOwner(entity);
         if (player == null) {
             return;
         }
@@ -629,6 +1184,12 @@ final class SlashBladeIaijutsuBridge {
             return;
         }
 
+        // 次元斩在后续 tick（1~3t）自行派生的暴击子斩击：优先继承母体次元斩的快照倍率与暴击标记，即使增伤窗口已过或玩家切槽不断链
+        if (entity instanceof EntitySlashEffect slashEffect
+                && tryInheritFromParentJudgementCut(level, slashEffect, player)) {
+            return;
+        }
+
         boolean wearingAndHolding = IaijutsuIroncladState.isEquipped(player.getUUID())
                 && isSlashBlade(player.getMainHandItem());
         if (!wearingAndHolding) {
@@ -636,13 +1197,14 @@ final class SlashBladeIaijutsuBridge {
         }
 
         IaijutsuIroncladState.PlayerData data = IaijutsuIroncladState.getOrCreate(player.getUUID());
-        boolean saAuthorized = data.isExecutingSaAuthorized() || AUTHORIZED_COUNTER_CAST.get();
+        boolean saAuthorized = data.isExecutingSaAuthorized() || isAuthorizedCastFor(player);
         if (entity instanceof EntityAbstractSummonedSword && !saAuthorized) {
             event.setCanceled(true);
             return;
         }
 
         if (saAuthorized) {
+            entity.getPersistentData().putBoolean(COUNTER_SA_TAG, true);
             double mult = data.executingSaMultiplier();
             if (mult > 1.0001D) {
                 entity.getPersistentData().putDouble(COUNTER_SA_MULT_TAG, mult);
@@ -655,6 +1217,9 @@ final class SlashBladeIaijutsuBridge {
                     judgementCut.setIsCritical(true);
                 } else if (entity instanceof EntitySlashEffect slashEffect) {
                     slashEffect.setIsCritical(true);
+                } else {
+                    // 附属 SA 实体（如继承 slashblade.entity.Projectile 的自定义剑阵/光束）不支持原生 setIsCritical，结算时补足 1.5x 必暴
+                    entity.getPersistentData().putBoolean(COUNTER_SA_CRIT_FALLBACK_TAG, true);
                 }
             }
         }

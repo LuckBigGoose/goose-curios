@@ -14,14 +14,26 @@ public record PlaybookFxPacket(
         double y,
         double z,
         int rgbColor,
-        int tierOrdinal
+        int tierOrdinal,
+        int targetEntityId,
+        int extraData
 ) {
+
+    public PlaybookFxPacket(Kind kind, double x, double y, double z, int rgbColor, int tierOrdinal) {
+        this(kind, x, y, z, rgbColor, tierOrdinal, -1, 0);
+    }
+
+    public PlaybookFxPacket(Kind kind, double x, double y, double z, int rgbColor, int tierOrdinal, int targetEntityId) {
+        this(kind, x, y, z, rgbColor, tierOrdinal, targetEntityId, 0);
+    }
 
     public enum Kind {
         VARIATION_SPARK,
         SPOTLIGHT_ECHO,
         GRAND_FINALE,
-        FATIGUE_BUZZ
+        FATIGUE_BUZZ,
+        FINALE_MASK_FLIP,
+        FINALE_RETRACT
     }
 
     public static void encode(PlaybookFxPacket msg, FriendlyByteBuf buf) {
@@ -31,6 +43,8 @@ public record PlaybookFxPacket(
         buf.writeDouble(msg.z);
         buf.writeInt(msg.rgbColor);
         buf.writeVarInt(msg.tierOrdinal);
+        buf.writeVarInt(msg.targetEntityId);
+        buf.writeVarInt(msg.extraData);
     }
 
     public static PlaybookFxPacket decode(FriendlyByteBuf buf) {
@@ -40,6 +54,8 @@ public record PlaybookFxPacket(
                 buf.readDouble(),
                 buf.readDouble(),
                 buf.readInt(),
+                buf.readVarInt(),
+                buf.readVarInt(),
                 buf.readVarInt()
         );
     }

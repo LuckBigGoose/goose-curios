@@ -21,13 +21,13 @@ public record BookburnerFxPacket(
 ) {
 
     public enum Kind {
-        OVERHEAT_BURN,
+        COOLDOWN_BORROW,
         POINT_BLANK_DETONATION,
         SPELL_FIZZLE
     }
 
-    public static BookburnerFxPacket overheatBurn(int actorEntityId, double x, double y, double z, float intensity) {
-        return new BookburnerFxPacket(Kind.OVERHEAT_BURN, actorEntityId, x, y, z, intensity);
+    public static BookburnerFxPacket cooldownBorrow(int actorEntityId, double x, double y, double z, float intensity) {
+        return new BookburnerFxPacket(Kind.COOLDOWN_BORROW, actorEntityId, x, y, z, intensity);
     }
 
     public static BookburnerFxPacket pointBlank(int actorEntityId, double x, double y, double z, float intensity) {

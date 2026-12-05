@@ -33,15 +33,16 @@ public record IaijutsuSyncPacket(
         byte primedGradeOrdinal,
         int chainBonusCount,
         long inputId,
-        int settingsMask
+        int settingsMask,
+        int rankHoldTicksRemaining
 ) {
 
     public static IaijutsuSyncPacket inactive() {
         return new IaijutsuSyncPacket(
-                false, false, (byte) 0, 0.0F, 5,
-                0, 5, 12, 0, 3,
+                false, false, (byte) 0, 0.0F, 10,
+                0, 7, 12, 0, 2,
                 0, 60, 0, 40, 0, 10, (byte) 0, 0, 0L,
-                IaijutsuSettings.DEFAULT_MASK
+                IaijutsuSettings.DEFAULT_MASK, 0
         );
     }
 
@@ -75,7 +76,8 @@ public record IaijutsuSyncPacket(
                 (byte) data.primedCounterGrade().ordinal(),
                 data.activeChainBonusCount(),
                 data.activeInputId(),
-                settingsMask & IaijutsuSettings.VALID_MASK
+                settingsMask & IaijutsuSettings.VALID_MASK,
+                Math.max(0, data.rankHoldTicksRemaining())
         );
     }
 
@@ -100,6 +102,7 @@ public record IaijutsuSyncPacket(
         buf.writeVarInt(packet.chainBonusCount);
         buf.writeVarLong(packet.inputId);
         buf.writeVarInt(packet.settingsMask & IaijutsuSettings.VALID_MASK);
+        buf.writeVarInt(Math.max(0, packet.rankHoldTicksRemaining));
     }
 
     public static IaijutsuSyncPacket decode(FriendlyByteBuf buf) {
@@ -124,7 +127,8 @@ public record IaijutsuSyncPacket(
                 buf.readByte(),
                 buf.readVarInt(),
                 buf.readVarLong(),
-                buf.readVarInt() & IaijutsuSettings.VALID_MASK
+                buf.readVarInt() & IaijutsuSettings.VALID_MASK,
+                Math.max(0, buf.readVarInt())
         );
     }
 

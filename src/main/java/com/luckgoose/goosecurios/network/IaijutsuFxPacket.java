@@ -34,12 +34,17 @@ public record IaijutsuFxPacket(
         SYNC_MOTION,
         GUARD_STANCE,
         GUARD_CLASH,
-        GUARD_BROKEN
+        GUARD_BROKEN,
+        TARGET_ECHO
     }
 
     public static IaijutsuFxPacket syncMotion(int actorEntityId, String comboId) {
-        return new IaijutsuFxPacket(Kind.SYNC_MOTION, actorEntityId, 0.0D, 0.0D, 0.0D, 0.0F, 0.0F, (byte) 0,
-                comboId == null ? "" : comboId);
+        return syncMotion(actorEntityId, comboId, 0.0F);
+    }
+
+    public static IaijutsuFxPacket syncMotion(int actorEntityId, String comboId, float saSpeedBonus) {
+        return new IaijutsuFxPacket(Kind.SYNC_MOTION, actorEntityId, 0.0D, 0.0D, 0.0D, 0.0F,
+                Math.max(0.0F, saSpeedBonus), (byte) 0, comboId == null ? "" : comboId);
     }
 
     public static IaijutsuFxPacket guardStance(int actorEntityId, boolean guarding) {
@@ -63,6 +68,13 @@ public record IaijutsuFxPacket(
 
     public static IaijutsuFxPacket guardBroken(int actorEntityId, double x, double y, double z) {
         return new IaijutsuFxPacket(Kind.GUARD_BROKEN, actorEntityId, x, y, z, 0.0F, 0.0F, (byte) 0, "");
+    }
+
+    public static IaijutsuFxPacket targetEcho(int targetEntityId, boolean perfect, boolean fullStackAzure) {
+        int f = (perfect ? FLAG_PERFECT : FLAG_PRECISE)
+                | (fullStackAzure ? FLAG_FULL_STACK_AZURE : 0);
+        return new IaijutsuFxPacket(Kind.TARGET_ECHO, targetEntityId, 0.0D, 0.0D, 0.0D, 0.0F,
+                perfect ? 1.0F : 0.75F, (byte) f, "");
     }
 
     public boolean isPerfect() {

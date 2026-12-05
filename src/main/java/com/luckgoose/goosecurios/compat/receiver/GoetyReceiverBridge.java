@@ -359,7 +359,15 @@ public final class GoetyReceiverBridge {
                                                     int extraPotency,
                                                     int minRange) {
         ISpell spell = resolved.spell();
-        SpellStat stat = spell.defaultStats();
+        SpellStat base = spell.defaultStats();
+        int basePotency = base != null ? base.getPotency() : 0;
+        int baseDuration = base != null ? base.getDuration() : 0;
+        int baseRange = base != null ? base.getRange() : 0;
+        double baseRadius = base != null ? base.getRadius() : 0.0D;
+        int baseBurning = base != null ? base.getBurning() : 0;
+        float baseVelocity = base != null ? base.getVelocity() : 0.0F;
+        int safeExtraPotency = Math.max(0, extraPotency);
+        double safeExtraRadius = Math.max(0.0D, extraRadius);
         try {
             ItemStack focus = resolved.rawFocusStack();
             int pot = Math.max(
@@ -386,18 +394,25 @@ public final class GoetyReceiverBridge {
                     WandUtil.getLevels(com.Polarice3.Goety.common.enchantments.ModEnchantments.VELOCITY.get(), player),
                     focus.getEnchantmentLevel(com.Polarice3.Goety.common.enchantments.ModEnchantments.VELOCITY.get())
             );
-            stat = stat.increasePotency(pot + Math.max(0, extraPotency))
-                    .increaseDuration(dur)
-                    .increaseRange(Math.max(minRange, rng))
-                    .increaseRadius(rad + Math.max(0.0D, extraRadius))
-                    .increaseBurning(brn)
-                    .increaseVelocity(0.45F + vel * 0.30F);
+            // 兼容《勇者之章Ⅲ》的 Goety 2.5.36.1（该版本 SpellStat 无 increasePotency 等方法），统一使用全版本通用的构造器与 getter
+            return new SpellStat(
+                    basePotency + pot + safeExtraPotency,
+                    baseDuration + dur,
+                    baseRange + Math.max(minRange, rng),
+                    baseRadius + rad + safeExtraRadius,
+                    baseBurning + brn,
+                    baseVelocity + 0.45F + vel * 0.30F
+            );
         } catch (Throwable ignored) {
-            stat = stat.increasePotency(Math.max(0, extraPotency))
-                    .increaseRange(minRange)
-                    .increaseRadius(Math.max(0.0D, extraRadius));
+            return new SpellStat(
+                    basePotency + safeExtraPotency,
+                    baseDuration,
+                    baseRange + minRange,
+                    baseRadius + safeExtraRadius,
+                    baseBurning,
+                    baseVelocity
+            );
         }
-        return stat;
     }
 
     /**

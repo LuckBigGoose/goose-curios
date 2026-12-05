@@ -1,8 +1,7 @@
 package com.luckgoose.goosecurios.item;
 
-import com.luckgoose.goosecurios.combat.CombatStyleAvailability;
+import com.luckgoose.goosecurios.compat.playbook.PlaybookEventHandler;
 import com.luckgoose.goosecurios.compat.playbook.PlaybookState;
-import com.luckgoose.goosecurios.config.ThousandMasksConfig;
 import com.luckgoose.goosecurios.util.ClientUtils;
 import com.luckgoose.goosecurios.util.ComponentUtils;
 import net.minecraft.ChatFormatting;
@@ -94,42 +93,57 @@ public class ThousandMasksPlaybookItem extends Item implements ICurioItem {
     }
 
     private void addDetailedTooltip(List<Component> tooltip) {
-        int finaleStyles = CombatStyleAvailability.resolveEffectiveFinaleTarget(
-                ThousandMasksConfig.FINALE_REQUIRED_STYLES.get(),
-                CombatStyleAvailability.activeCount()
-        );
+        addDetailedTooltip(tooltip, PlaybookState.getClientParams());
+    }
+
+    public static void addDetailedTooltip(List<Component> tooltip, PlaybookState.Params params) {
+        int finaleStyles = params.finaleRequiredStyles();
 
         tooltip.add(Component.translatable("tooltip.goose_curios.playbook.ability.1"));
         tooltip.add(Component.translatable("tooltip.goose_curios.playbook.ability.1.detail1"));
         tooltip.add(Component.translatable("tooltip.goose_curios.playbook.ability.1.detail2",
-                pct(ThousandMasksConfig.TIER_S_BONUS.get()),
-                pct(ThousandMasksConfig.TIER_SS_BONUS.get()),
-                pct(ThousandMasksConfig.TIER_SSS_BONUS.get())));
+                pct(params.tierSBonus()),
+                pct(params.tierSsBonus()),
+                pct(params.tierSssBonus())));
+        tooltip.add(Component.translatable("tooltip.goose_curios.playbook.ability.1.detail3",
+                pct(params.variationSsMissingHealRatio())));
         tooltip.add(Component.empty());
 
         tooltip.add(Component.translatable("tooltip.goose_curios.playbook.ability.2"));
         tooltip.add(Component.translatable("tooltip.goose_curios.playbook.ability.2.detail1",
-                ComponentUtils.seconds(ThousandMasksConfig.PEAK_DAMAGE_MEMORY_TICKS.get()),
-                pct(ThousandMasksConfig.ECHO_FLOOR_B.get()),
-                pct(ThousandMasksConfig.ECHO_FLOOR_SS.get())));
+                ComponentUtils.seconds(params.peakDamageMemoryTicks()),
+                pct(params.echoFloorB()),
+                pct(params.echoFloorSs())));
         tooltip.add(Component.empty());
+
+        double manaPerMask = params.finaleManaRestoreRatio() * 0.5D;
+        int soulsPerMask = Math.max(1, params.finaleSoulRestoreAmount() / 2);
 
         tooltip.add(Component.translatable("tooltip.goose_curios.playbook.ability.3"));
         tooltip.add(Component.translatable("tooltip.goose_curios.playbook.ability.3.detail1",
                 ComponentUtils.gold(String.valueOf(finaleStyles)),
-                pct(ThousandMasksConfig.FINALE_BURST_RATIO.get()),
-                pct(ThousandMasksConfig.FINALE_MANA_RESTORE_RATIO.get()),
-                ComponentUtils.gold(String.valueOf(ThousandMasksConfig.FINALE_SOUL_RESTORE_AMOUNT.get()))));
+                pct(params.finaleBurstRatio()),
+                ComponentUtils.gold(String.valueOf(PlaybookEventHandler.FINALE_MASK_COUNT))));
         tooltip.add(Component.translatable("tooltip.goose_curios.playbook.ability.3.detail2",
-                ComponentUtils.seconds(ThousandMasksConfig.ENCORE_DURATION_TICKS.get()),
-                pct(ThousandMasksConfig.TIER_SSS_BONUS.get())));
+                ComponentUtils.seconds(params.encoreDurationTicks()),
+                pct(params.tierSssBonus())));
+        tooltip.add(Component.translatable("tooltip.goose_curios.playbook.ability.3.detail3"));
+        tooltip.add(Component.translatable("tooltip.goose_curios.playbook.ability.3.detail4"));
+        tooltip.add(Component.translatable("tooltip.goose_curios.playbook.ability.3.detail5",
+                pct(PlaybookEventHandler.FINALE_SLASHBLADE_INTENT_PER_MASK)));
+        tooltip.add(Component.translatable("tooltip.goose_curios.playbook.ability.3.detail6",
+                pct(manaPerMask)));
+        tooltip.add(Component.translatable("tooltip.goose_curios.playbook.ability.3.detail7",
+                ComponentUtils.gold(String.valueOf(soulsPerMask))));
+        tooltip.add(Component.translatable("tooltip.goose_curios.playbook.ability.3.detail8",
+                pct(PlaybookEventHandler.FINALE_HEAL_RATIO_PER_MASK)));
         tooltip.add(Component.empty());
 
         tooltip.add(Component.translatable("tooltip.goose_curios.playbook.ability.4"));
         tooltip.add(Component.translatable("tooltip.goose_curios.playbook.ability.4.detail1",
-                ComponentUtils.seconds(ThousandMasksConfig.ACT_WINDOW_TICKS.get()),
-                ComponentUtils.gold(String.valueOf(ThousandMasksConfig.GRACE_SAME_STYLE_ACTS.get())),
-                redPct(ThousandMasksConfig.FATIGUE_PENALTY_PER_ACT.get()),
-                redPct(ThousandMasksConfig.MIN_FATIGUE_MULTIPLIER.get())));
+                ComponentUtils.seconds(params.actWindowTicks()),
+                ComponentUtils.gold(String.valueOf(params.graceSameStyleActs())),
+                redPct(params.fatiguePenaltyPerAct()),
+                redPct(params.minFatigueMultiplier())));
     }
 }

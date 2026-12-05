@@ -5,8 +5,12 @@ import com.luckgoose.goosecurios.compat.irons.BookburnerState.PlayerData;
 import com.luckgoose.goosecurios.network.BookburnerFxPacket;
 import com.luckgoose.goosecurios.network.BookburnerSyncPacket;
 import io.netty.buffer.Unpooled;
+import io.redspace.ironsspellbooks.api.spells.AbstractSpell;
+import io.redspace.ironsspellbooks.api.spells.CastType;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.util.GsonHelper;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.level.Level;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
@@ -14,9 +18,12 @@ import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.UUID;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 class BookburnerTongueStudTest {
 
@@ -28,21 +35,30 @@ class BookburnerTongueStudTest {
     }
 
     @Test
-    void silentBlasphemyAndPointBlankDetonationScaleDamageAndDissipateBeyondRange() {
-        // 2.0s (40 ticks) original chanted spell at 3.5m point-blank:
-        // Cast bonus = 1 + 2.0 * 0.45 = 1.90x; Range bonus = 1 + 0.80 = 1.80x; Total = 3.42x
+    void chantedLongSpellsScaleWithCastTimeStepAndPointBlankAndDissipateBeyondRange() {
+        // Default 1.0s step, +45%/step: 2.0s (40 ticks) chanted LONG spell at 3.5m point-blank -> 1.90 * 1.80 = 3.42x
         var peakHit = BookburnerState.evaluateSpellDamage(40, true, 3.5D, params);
         assertFalse(peakHit.dissipated());
         assertTrue(peakHit.pointBlankPeak());
         assertEquals(1.90D, peakHit.castTimeMultiplier(), 1.0E-5D);
         assertEquals(1.80D, peakHit.rangeMultiplier(), 1.0E-5D);
+        assertEquals(1.00D, peakHit.nonChantedMultiplier(), 1.0E-5D);
         assertEquals(3.42D, peakHit.totalMultiplier(), 1.0E-5D);
 
-        // Mid-falloff at 10.0m (halfway between 6m peak=1.80x and 14m edge=0.35x -> 1.075x)
-        var midHit = BookburnerState.evaluateSpellDamage(0, false, 10.0D, params);
+        // Configurable 0.1s step: +5% per 0.1s -> 2.0s (40t = 20 steps) gives +100% (2.00x); * 1.80x = 3.60x
+        Params tenthSecCastParams = new Params(0.1D, 0.05D, 2.50D, 1.0D,
+                6.0D, 0.80D, 14.0D, 0.35D,
+                0.0D, 0.1D, 0.01D, 0.60D, 12000);
+        var tenthStepHit = BookburnerState.evaluateSpellDamage(40, true, 3.0D, tenthSecCastParams);
+        assertEquals(2.00D, tenthStepHit.castTimeMultiplier(), 1.0E-5D);
+        assertEquals(3.60D, tenthStepHit.totalMultiplier(), 1.0E-5D);
+
+        // Chanted LONG spell at 10.0m mid-falloff (halfway between 6m=1.80x and 14m=0.35x -> 1.075x)
+        var midHit = BookburnerState.evaluateSpellDamage(40, true, 10.0D, params);
         assertFalse(midHit.dissipated());
         assertFalse(midHit.pointBlankPeak());
-        assertEquals(1.075D, midHit.totalMultiplier(), 1.0E-5D);
+        assertEquals(1.075D, midHit.rangeMultiplier(), 1.0E-5D);
+        assertEquals(1.90D * 1.075D, midHit.totalMultiplier(), 1.0E-5D);
 
         // Beyond 14.0m -> completely dissipated (0x)
         var farHit = BookburnerState.evaluateSpellDamage(60, true, 14.2D, params);
@@ -50,8 +66,7 @@ class BookburnerTongueStudTest {
         assertEquals(0.0D, farHit.totalMultiplier(), 1.0E-5D);
 
         // Cast Time Reduction inverts into extra cast duration for higher burst scaling:
-        // Base 40t (2.0s) with +50% Cast Time Reduction (raw attr 1.50) -> 60t (3.0s)
-        // Cast bonus = 1 + 3.0 * 0.45 = 2.35x; Point-blank = 1.80x -> Total = 4.23x (+323%)
+        // Base 40t (2.0s) with +50% CTR (raw attr 1.50) -> 60t (3.0s) -> 2.35 * 1.80 = 4.23x
         assertEquals(0, BookburnerState.computeInvertedCastTimeTicks(0, 1.50D, params));
         assertEquals(40, BookburnerState.computeInvertedCastTimeTicks(40, 1.00D, params));
         int invertedTicks = BookburnerState.computeInvertedCastTimeTicks(40, 1.50D, params);
@@ -60,83 +75,185 @@ class BookburnerTongueStudTest {
         assertEquals(2.35D, ctrBoostedHit.castTimeMultiplier(), 1.0E-5D);
         assertEquals(4.23D, ctrBoostedHit.totalMultiplier(), 1.0E-5D);
 
-        // Subclass-overridden melee/slam LONG spells like Raise Hell (16t = 0.8s):
-        // Base 16t at point-blank: (1 + 0.8 * 0.45) * 1.80 = 1.36 * 1.80 = 2.448x (+145%)
-        // With +50% Cast Time Reduction (raw 1.50 -> 24t = 1.2s): (1 + 1.2 * 0.45) * 1.80 = 1.54 * 1.80 = 2.772x (+177%)
-        var raiseHellBase = BookburnerState.evaluateSpellDamage(16, true, 2.5D, params);
-        assertEquals(2.448D, raiseHellBase.totalMultiplier(), 1.0E-5D);
-        int raiseHellInverted = BookburnerState.computeInvertedCastTimeTicks(16, 1.50D, params);
-        assertEquals(24, raiseHellInverted);
-        var raiseHellCtr = BookburnerState.evaluateSpellDamage(raiseHellInverted, true, 2.5D, params);
-        assertEquals(2.772D, raiseHellCtr.totalMultiplier(), 1.0E-5D);
-
-        // Long/continuous spell reaching cast-time bonus cap: (1 + 2.50) * (1 + 0.80) = 6.30x (+530%)
+        // Long spell reaching cast-time bonus cap: (1 + 2.50) * (1 + 0.80) = 6.30x
         var maxHit = BookburnerState.evaluateSpellDamage(160, true, 2.0D, params);
         assertEquals(6.30D, maxHit.totalMultiplier(), 1.0E-5D);
+
+        // Degenerate config where peakRange > maxRange clamps safely without NaN
+        Params degenerate = new Params(1.0D, 0.45D, 2.50D, 1.0D,
+                20.0D, 0.80D, 10.0D, 0.35D,
+                0.0D, 1.0D, 0.10D, 0.60D, 12000);
+        var degHit = BookburnerState.evaluateSpellDamage(20, true, 9.5D, degenerate);
+        assertFalse(degHit.dissipated());
+        assertTrue(degHit.pointBlankPeak());
+        assertEquals(1.45D * 1.80D, degHit.totalMultiplier(), 1.0E-5D);
+
+        // Chanted LONG spell under severe cast-slow debuff (invertedTicks == 0) must stay in chanted branch
+        assertEquals(0, BookburnerState.computeInvertedCastTimeTicks(40, 0.0D, params));
+        var slowedLongHit = BookburnerState.evaluateSpellDamage(0, true, 3.0D, params);
+        assertFalse(slowedLongHit.dissipated());
+        assertTrue(slowedLongHit.pointBlankPeak());
+        assertEquals(1.00D, slowedLongHit.castTimeMultiplier(), 1.0E-5D);
+        assertEquals(1.80D, slowedLongHit.rangeMultiplier(), 1.0E-5D);
+        assertEquals(1.00D, slowedLongHit.nonChantedMultiplier(), 1.0E-5D);
+        assertEquals(1.80D, slowedLongHit.totalMultiplier(), 1.0E-5D);
     }
 
     @Test
-    void manaBackflowAbolishesCdrAndBurnsHpIntoDecayingOverloadShieldWithSelfImmolationRisk() {
-        // Abolishes +80% CDR gear (raw attribute 1.80 -> clamped to 1.0 -> full 100-tick cooldown)
+    void nonChantedSpellsReceiveNoPositiveBonusesAndTakeSixtyPercentPenalty() {
+        var instantClose = BookburnerState.evaluateSpellDamage(0, false, 2.0D, params);
+        assertFalse(instantClose.dissipated());
+        assertFalse(instantClose.pointBlankPeak());
+        assertEquals(1.00D, instantClose.castTimeMultiplier(), 1.0E-5D);
+        assertEquals(1.00D, instantClose.rangeMultiplier(), 1.0E-5D);
+        assertEquals(0.40D, instantClose.nonChantedMultiplier(), 1.0E-5D);
+        assertEquals(0.40D, instantClose.totalMultiplier(), 1.0E-5D);
+
+        // CONTINUOUS spell (100t, isChantedLongSpell=false) receives zero positive bonus and -60% penalty
+        var continuousClose = BookburnerState.evaluateSpellDamage(100, false, 3.0D, params);
+        assertFalse(continuousClose.pointBlankPeak());
+        assertEquals(1.00D, continuousClose.castTimeMultiplier(), 1.0E-5D);
+        assertEquals(0.40D, continuousClose.totalMultiplier(), 1.0E-5D);
+
+        // Mid-falloff at 10.0m: range decays 1.0 -> 0.35 halfway = 0.675; * 0.40 = 0.27x
+        var instantMid = BookburnerState.evaluateSpellDamage(0, false, 10.0D, params);
+        assertEquals(0.675D, instantMid.rangeMultiplier(), 1.0E-5D);
+        assertEquals(0.27D, instantMid.totalMultiplier(), 1.0E-5D);
+
+        // Beyond 14m still dissipates
+        var instantFar = BookburnerState.evaluateSpellDamage(0, false, 15.0D, params);
+        assertTrue(instantFar.dissipated());
+        assertEquals(0.0D, instantFar.totalMultiplier(), 1.0E-5D);
+
+        AbstractSpell longSpell = mock(AbstractSpell.class);
+        when(longSpell.getCastType()).thenReturn(CastType.LONG);
+        when(longSpell.getCastTime(1)).thenReturn(40);
+        assertTrue(IronsBookburnerBridge.isChantedLongSpell(longSpell, 1));
+
+        AbstractSpell zeroLongSpell = mock(AbstractSpell.class);
+        when(zeroLongSpell.getCastType()).thenReturn(CastType.LONG);
+        when(zeroLongSpell.getCastTime(1)).thenReturn(0);
+        assertFalse(IronsBookburnerBridge.isChantedLongSpell(zeroLongSpell, 1));
+
+        AbstractSpell continuousSpell = mock(AbstractSpell.class);
+        when(continuousSpell.getCastType()).thenReturn(CastType.CONTINUOUS);
+        when(continuousSpell.getCastTime(1)).thenReturn(100);
+        assertFalse(IronsBookburnerBridge.isChantedLongSpell(continuousSpell, 1));
+
+        AbstractSpell instantSpell = mock(AbstractSpell.class);
+        when(instantSpell.getCastType()).thenReturn(CastType.INSTANT);
+        when(instantSpell.getCastTime(1)).thenReturn(0);
+        assertFalse(IronsBookburnerBridge.isChantedLongSpell(instantSpell, 1));
+    }
+
+    @Test
+    void manaBackflowAbolishesCdrBlocksBorrowWhenHpInsufficientAndSupportsSubSecondStep() {
         assertEquals(100, BookburnerState.computeClampedCooldownTicks(100, 1.80D, 1.0D, params));
+        assertEquals(120, BookburnerState.computeClampedCooldownTicks(100, 0.80D, 1.0D, params));
 
-        PlayerData data = new PlayerData();
-        // First instant chanted cast at 20 HP: no prior overheat -> 0 HP burned, gains 1 overheat stack
-        var cast1 = BookburnerState.onSpellCast(data, true, 20.0F, params);
-        assertFalse(cast1.burnedHealth());
-        assertEquals(1, data.overheatStacks());
+        // 3.0s (60 ticks) remaining cooldown at 20/20 HP -> consumes 30% max HP = 6.0 HP -> 14.0 HP left
+        var borrow1 = BookburnerState.evaluateCooldownBorrow(60, 20.0F, 20.0F, params);
+        assertTrue(borrow1.borrowedCooldown());
+        assertFalse(borrow1.insufficientHealth());
+        assertEquals(60, borrow1.remainingCooldownTicks());
+        assertEquals(6.0F, borrow1.hpCost(), 1.0E-4F);
+        assertEquals(14.0F, borrow1.targetRemainingHealth(), 1.0E-4F);
 
-        // Second chanted cast while overheated (1 stack, 20 HP): burns 15% = 3.0 HP -> grants 3.0 * 1.6 = 4.8 shield
-        var cast2 = BookburnerState.onSpellCast(data, true, 20.0F, params);
-        assertTrue(cast2.burnedHealth());
-        assertFalse(cast2.lethalSelfImmolation());
-        assertEquals(3.0F, cast2.hpBurned(), 1.0E-4F);
-        assertEquals(17.0F, cast2.targetRemainingHealth(), 1.0E-4F);
-        assertEquals(4.8F, cast2.shieldGranted(), 1.0E-4F);
-        assertEquals(2, data.overheatStacks());
+        // Configurable 0.1s borrow step: 2% max HP per 0.1s -> 0.5s (10t = 5 steps) at 100 max HP consumes 10 HP
+        Params tenthSecBorrowParams = new Params(1.0D, 0.45D, 2.50D, 1.0D,
+                6.0D, 0.80D, 14.0D, 0.35D,
+                0.0D, 0.1D, 0.02D, 0.60D, 12000);
+        var borrowSubSec = BookburnerState.evaluateCooldownBorrow(10, 50.0F, 100.0F, tenthSecBorrowParams);
+        assertTrue(borrowSubSec.borrowedCooldown());
+        assertFalse(borrowSubSec.insufficientHealth());
+        assertEquals(10.0F, borrowSubSec.hpCost(), 1.0E-4F);
+        assertEquals(40.0F, borrowSubSec.targetRemainingHealth(), 1.0E-4F);
 
-        // Third chanted cast -> reaches 3 overheat stacks
-        var cast3 = BookburnerState.onSpellCast(data, true, 17.0F, params);
-        assertEquals(3, data.overheatStacks());
-        assertFalse(cast3.lethalSelfImmolation());
+        // Insufficient HP (cost >= current HP): MUST be blocked without dropping HP to 0
+        var exactHpBlocked = BookburnerState.evaluateCooldownBorrow(60, 6.0F, 20.0F, params);
+        assertTrue(exactHpBlocked.borrowedCooldown());
+        assertTrue(exactHpBlocked.insufficientHealth());
+        assertEquals(6.0F, exactHpBlocked.targetRemainingHealth(), 1.0E-4F);
 
-        // Forcing another cast at 1.2 HP while at 3 overheat stacks -> triggers lethal Self-Immolation!
-        var fatalCast = BookburnerState.onSpellCast(data, true, 1.2F, params);
-        assertTrue(fatalCast.burnedHealth());
-        assertTrue(fatalCast.lethalSelfImmolation());
-        assertEquals(0.0F, fatalCast.targetRemainingHealth(), 1.0E-4F);
+        var lowHpBlocked = BookburnerState.evaluateCooldownBorrow(120, 10.0F, 20.0F, params);
+        assertTrue(lowHpBlocked.borrowedCooldown());
+        assertTrue(lowHpBlocked.insufficientHealth());
+        assertEquals(10.0F, lowHpBlocked.targetRemainingHealth(), 1.0E-4F);
 
-        // Shield expiration removes remaining unspent overload shield
-        float activeShield = data.overloadShield();
-        assertTrue(activeShield > 0.0F);
-        BookburnerState.TickResult expired = null;
-        for (int t = 0; t < params.shieldDurationTicks(); t++) {
-            expired = BookburnerState.tick(data, activeShield);
-        }
-        assertNotNull(expired);
-        assertTrue(expired.shieldExpired());
-        assertEquals(activeShield, expired.shieldToRemoveFromAbsorption(), 1.0E-4F);
-        assertEquals(0.0F, data.overloadShield(), 1.0E-4F);
+        // Cooldown stacking adds carried remaining ticks onto new cooldown and respects cap
+        assertEquals(260, BookburnerState.computeStackedCooldownTicks(200, 60, params));
+        assertEquals(params.maxStackedCooldownTicks(),
+                BookburnerState.computeStackedCooldownTicks(10000, 5000, params));
+
+        // Quick-unequipping mid-recast/channel preserves pending carried cooldowns
+        UUID playerId = UUID.randomUUID();
+        BookburnerState.setServerEquippedCount(playerId, 1);
+        PlayerData data = BookburnerState.getOrCreate(playerId);
+        data.recordCarriedCooldown("irons_spellbooks:wall_of_fire", 80, 1000L);
+        BookburnerState.setServerEquippedCount(playerId, 0);
+        assertNotNull(BookburnerState.getIfPresent(playerId));
+        assertEquals(80, BookburnerState.getIfPresent(playerId).consumeCarriedCooldown("irons_spellbooks:wall_of_fire", 1050L));
+
+        // Death clears pending carried cooldowns
+        data.recordCarriedCooldown("irons_spellbooks:fireball", 120, 2000L);
+        BookburnerState.onPlayerDeath(playerId);
+        assertNull(BookburnerState.getIfPresent(playerId));
+
+        // Expired unequipped carried cooldowns are pruned cleanly
+        UUID unequippedId = UUID.randomUUID();
+        BookburnerState.setServerEquippedCount(unequippedId, 1);
+        BookburnerState.getOrCreate(unequippedId).recordCarriedCooldown("irons_spellbooks:fireball", 60, 500L);
+        BookburnerState.setServerEquippedCount(unequippedId, 0);
+        BookburnerState.pruneExpiredUnequipped(1000L);
+        assertNotNull(BookburnerState.getIfPresent(unequippedId));
+        BookburnerState.pruneExpiredUnequipped(2000L);
+        assertNull(BookburnerState.getIfPresent(unequippedId));
+
+        // FX & reject sound throttles
+        BookburnerState.setServerEquippedCount(playerId, 1);
+        PlayerData activeData = BookburnerState.getOrCreate(playerId);
+        assertTrue(activeData.tryConsumePointBlankFx(100L, 3));
+        assertFalse(activeData.tryConsumePointBlankFx(102L, 3));
+        assertTrue(activeData.tryConsumePointBlankFx(103L, 3));
+        assertTrue(activeData.tryConsumeRejectSound(200L, 6));
+        assertFalse(activeData.tryConsumeRejectSound(205L, 6));
+        assertTrue(activeData.tryConsumeRejectSound(206L, 6));
     }
 
     @Test
-    void packetsRoundTripAndAssetsAndLangAreConsistent() throws Exception {
-        PlayerData data = new PlayerData();
-        BookburnerState.onSpellCast(data, true, 20.0F, params);
-        BookburnerState.onSpellCast(data, true, 20.0F, params);
-        data.recordDamageFeedback(3.42F, 40);
+    void clientHooksOnlyMatchLocalPlayerAndPacketsAndAssetsAreConsistent() throws Exception {
+        BookburnerState.setClientLocalEquipped(true);
+        Level clientLevel = mock(Level.class);
+        when(clientLevel.isClientSide()).thenReturn(true);
+        Player localPlayer = mock(Player.class);
+        when(localPlayer.level()).thenReturn(clientLevel);
+        when(localPlayer.isLocalPlayer()).thenReturn(true);
+        Player remotePlayer = mock(Player.class);
+        when(remotePlayer.level()).thenReturn(clientLevel);
+        when(remotePlayer.isLocalPlayer()).thenReturn(false);
 
-        BookburnerSyncPacket sync = BookburnerSyncPacket.fromState(true, data, params);
-        assertEquals(3.42F, sync.lastMultiplier(), 1.0E-4F);
-        assertEquals(40, sync.bonusHoldTicks());
+        assertTrue(BookburnerHooks.isInstantCastActive(localPlayer));
+        assertFalse(BookburnerHooks.isInstantCastActive(remotePlayer));
+
+        // Minimal sync packet round-trip including configurable step seconds
+        Params customParams = new Params(0.1D, 0.05D, 3.00D, 1.25D,
+                5.5D, 0.90D, 18.0D, 0.30D,
+                0.15D, 0.1D, 0.02D, 0.65D, 9000);
+        BookburnerSyncPacket sync = BookburnerSyncPacket.of(true, customParams);
+        assertEquals(customParams, sync.params());
+
         FriendlyByteBuf buf = new FriendlyByteBuf(Unpooled.buffer());
         try {
             BookburnerSyncPacket.encode(sync, buf);
             assertEquals(sync, BookburnerSyncPacket.decode(buf));
 
-            BookburnerFxPacket fx = BookburnerFxPacket.pointBlank(7, 1.5D, 64.0D, -2.5D, 1.4F);
-            BookburnerFxPacket.encode(fx, buf);
-            assertEquals(fx, BookburnerFxPacket.decode(buf));
+            BookburnerFxPacket borrowFx = BookburnerFxPacket.cooldownBorrow(4, 1.0D, 65.0D, 2.0D, 0.7F);
+            BookburnerFxPacket.encode(borrowFx, buf);
+            assertEquals(borrowFx, BookburnerFxPacket.decode(buf));
+
+            BookburnerFxPacket pbFx = BookburnerFxPacket.pointBlank(7, 1.5D, 64.0D, -2.5D, 1.4F);
+            BookburnerFxPacket.encode(pbFx, buf);
+            assertEquals(pbFx, BookburnerFxPacket.decode(buf));
         } finally {
             buf.release();
         }
@@ -149,6 +266,7 @@ class BookburnerTongueStudTest {
         var enKeys = en.keySet().stream().filter(k -> k.contains("bookburner")).collect(Collectors.toSet());
         assertFalse(zhKeys.isEmpty());
         assertEquals(zhKeys, enKeys);
+        assertFalse(zhKeys.contains("tooltip.goose_curios.bookburner.ability.3.detail4"));
         for (String key : zhKeys) {
             assertFalse(zh.get(key).getAsString().isBlank(), key);
             assertFalse(en.get(key).getAsString().isBlank(), key);
@@ -162,8 +280,6 @@ class BookburnerTongueStudTest {
         assertNotNull(img);
         assertEquals(32, img.getWidth());
         assertEquals(384, img.getHeight());
-        // Verify non-round asymmetric silhouette: top-left & bottom-right circle ring points are transparent,
-        // while piercing crown (23, 8) and center (15, 16) are opaque
         assertEquals(0, (img.getRGB(16, 2) >>> 24) & 0xFF);
         assertEquals(0, (img.getRGB(2, 16) >>> 24) & 0xFF);
         assertTrue(((img.getRGB(23, 8) >>> 24) & 0xFF) > 200);
@@ -179,5 +295,6 @@ class BookburnerTongueStudTest {
         assertTrue(commonMixins.contains("irons.IronsMagicDataMixin"));
         assertTrue(commonMixins.contains("irons.IronsMagicManagerMixin"));
         assertTrue(clientMixins.contains("irons.IronsTooltipsUtilsMixin"));
+        assertTrue(clientMixins.contains("irons.IronsCastingItemMixin"));
     }
 }

@@ -30,12 +30,12 @@ public final class IaijutsuClientDisplay {
     private static boolean holdingBlade;
     private static Phase serverPhase = Phase.IDLE;
     private static float pressure;
-    private static int maxStacks = 5;
+    private static int maxStacks = 10;
     private static int guardElapsedTicks;
-    private static int perfectWindowTicks = 5;
+    private static int perfectWindowTicks = 7;
     private static int preciseWindowTicks = 12;
     private static int normalBlockHits;
-    private static int normalGuardMaxHits = 3;
+    private static int normalGuardMaxHits = 2;
     private static int counterWindowTicksRemaining;
     private static int counterWindowMaxTicks = 60;
     private static int vulnerableTicksRemaining;
@@ -48,9 +48,11 @@ public final class IaijutsuClientDisplay {
 
     private static long nextInputId;
     private static long activeInputId;
-    private static boolean wasUseKeyDown;
+    private static final IaijutsuClientInputBuffer INPUT_BUFFER = new IaijutsuClientInputBuffer();
     private static boolean predictedGuarding;
     private static int predictedGuardTicks;
+    private static boolean clientRankFrozen;
+    private static int rankHoldTicksRemaining;
 
     // 60fps+ 独立弹簧与震颤动效状态
     private static long lastFrameNanos;
@@ -88,12 +90,26 @@ public final class IaijutsuClientDisplay {
                 && IaijutsuSettings.isVfxEnabledForGrade(settingsMask, perfect, precise);
     }
 
+    public static boolean isSimplifiedVfxEnabled() {
+        return IaijutsuSettings.isSimplifyAllVfxEnabled(settingsMask);
+    }
+
+    public static boolean isTargetEchoVfxEnabled() {
+        return GooseClientConfig.IAIJUTSU_VFX_ENABLED.get()
+                && GooseClientConfig.IAIJUTSU_TARGET_ECHO_ENABLED.get()
+                && IaijutsuSettings.isTargetEchoVfxEnabled(settingsMask);
+    }
+
     public static boolean isSoundEnabledForGrade(boolean perfect, boolean precise) {
         return IaijutsuSettings.isSoundEnabledForGrade(settingsMask, perfect, precise);
     }
 
     public static boolean isNormalSoundEnabled() {
         return IaijutsuSettings.isNormalSoundEnabled(settingsMask);
+    }
+
+    public static int getNormalBlockHitsRemaining() {
+        return Math.max(0, normalGuardMaxHits - normalBlockHits);
     }
 
     public static boolean shouldLockActiveBladeAttack() {
@@ -115,6 +131,7 @@ public final class IaijutsuClientDisplay {
         }
 
         if (effectivePhase() == Phase.COUNTER_READY && counterWindowTicksRemaining > 0) {
+            INPUT_BUFFER.onParryOrInterrupt();
             activeInputId = ++nextInputId;
             ModNetwork.CHANNEL.sendToServer(IaijutsuGuardInputPacket.triggerCounter(activeInputId));
             if (SlashBladeCompat.canBladeUseSlashArts(mainHand)) {
@@ -147,6 +164,7 @@ public final class IaijutsuClientDisplay {
 
     public static void notifyLocalGuardResult(boolean perfect, boolean precise, boolean keepStance) {
         if (perfect || precise) {
+            INPUT_BUFFER.onParryOrInterrupt();
             predictedGuarding = false;
             predictedGuardTicks = 0;
             normalBlockHits = 0;
@@ -154,6 +172,7 @@ public final class IaijutsuClientDisplay {
             serverPhase = Phase.COUNTER_READY;
             primedGrade = perfect ? GuardGrade.PERFECT_GUARD : GuardGrade.PRECISE_GUARD;
             counterWindowTicksRemaining = counterWindowMaxTicks;
+            rankHoldTicksRemaining = Math.max(rankHoldTicksRemaining, resolveConfiguredRankHoldTicks(perfect));
             // 完美 = 璀璨鎏金强回弹脉冲；精准 = 清冽冰青干脆脉冲
             hudScale = perfect ? 1.24F : 1.15F;
             hudScaleVel = perfect ? -1.2F : -0.9F;
@@ -174,8 +193,11 @@ public final class IaijutsuClientDisplay {
     }
 
     public static void notifyLocalGuardBroken() {
+        INPUT_BUFFER.onParryOrInterrupt();
         predictedGuarding = false;
         predictedGuardTicks = 0;
+        clientRankFrozen = false;
+        rankHoldTicksRemaining = 0;
         normalBlockHits = 0;
         counterWindowTicksRemaining = 0;
         guardCooldownTicks = 0;
@@ -225,6 +247,7 @@ public final class IaijutsuClientDisplay {
         GuardGrade[] grades = GuardGrade.values();
         primedGrade = grades[Mth.clamp(packet.primedGradeOrdinal(), 0, grades.length - 1)];
         chainBonusCount = Math.max(0, packet.chainBonusCount());
+        rankHoldTicksRemaining = Math.max(0, packet.rankHoldTicksRemaining());
 
         if (matchesLatestInput || incomingPhase == Phase.VULNERABLE || incomingPhase == Phase.COUNTER_READY || !equipped || !holdingBlade) {
             int prevCd = guardCooldownTicks;
@@ -236,10 +259,12 @@ public final class IaijutsuClientDisplay {
         }
 
         if (!equipped || !holdingBlade || serverPhase == Phase.VULNERABLE || serverPhase == Phase.COUNTER_READY) {
+            INPUT_BUFFER.onParryOrInterrupt();
             predictedGuarding = false;
             predictedGuardTicks = 0;
         } else if (matchesLatestInput && serverPhase == Phase.IDLE) {
             if (predictedGuarding) {
+                INPUT_BUFFER.onParryOrInterrupt();
                 predictedGuarding = false;
                 predictedGuardTicks = 0;
                 Minecraft mc = Minecraft.getInstance();
@@ -270,9 +295,11 @@ public final class IaijutsuClientDisplay {
         primedGrade = GuardGrade.NONE;
         chainBonusCount = 0;
         settingsMask = IaijutsuSettings.DEFAULT_MASK;
-        wasUseKeyDown = false;
+        INPUT_BUFFER.reset();
         predictedGuarding = false;
         predictedGuardTicks = 0;
+        clientRankFrozen = false;
+        rankHoldTicksRemaining = 0;
         lastFrameNanos = 0L;
         hudScale = 1.0F;
         hudScaleVel = 0.0F;
@@ -289,10 +316,12 @@ public final class IaijutsuClientDisplay {
         Minecraft mc = Minecraft.getInstance();
         LocalPlayer player = mc.player;
         if (player == null || !player.isAlive() || mc.getConnection() == null) {
-            if (predictedGuarding || wasUseKeyDown) {
+            clientRankFrozen = false;
+            rankHoldTicksRemaining = 0;
+            if (predictedGuarding || INPUT_BUFFER.isUseKeyTrackedDown() || INPUT_BUFFER.isTapParryLatched()) {
                 predictedGuarding = false;
                 predictedGuardTicks = 0;
-                wasUseKeyDown = false;
+                INPUT_BUFFER.reset();
                 if (player != null) {
                     IaijutsuPoseController.setEntityGuarding(player.getId(), false);
                     applyClientPredictedSlow(player, false);
@@ -311,6 +340,9 @@ public final class IaijutsuClientDisplay {
         }
         if (serverPhase == Phase.VULNERABLE && vulnerableTicksRemaining > 0) {
             vulnerableTicksRemaining--;
+            if (vulnerableTicksRemaining <= 0) {
+                serverPhase = Phase.IDLE;
+            }
         }
         if (guardCooldownTicks > 0 && effectivePhase() != Phase.GUARDING) {
             guardCooldownTicks--;
@@ -321,59 +353,91 @@ public final class IaijutsuClientDisplay {
 
         boolean nowHoldingBlade = SlashBladeCompat.isSlashBlade(player.getMainHandItem());
         holdingBlade = nowHoldingBlade;
-        boolean useDown = equipped && nowHoldingBlade && mc.screen == null && mc.options.keyUse.isDown();
+        boolean canHoldBlade = equipped && nowHoldingBlade && mc.screen == null;
+        boolean useDown = canHoldBlade && mc.options.keyUse.isDown();
+        boolean currentlyGuarding = predictedGuarding || serverPhase == Phase.GUARDING;
+        int currentGuardElapsed = effectiveGuardElapsed();
 
-        if (useDown && !wasUseKeyDown) {
-            wasUseKeyDown = true;
-            if (serverPhase != Phase.VULNERABLE && guardCooldownTicks <= 0) {
-                activeInputId = ++nextInputId;
-                if (serverPhase == Phase.COUNTER_READY) {
-                    serverPhase = Phase.GUARDING;
-                    counterWindowTicksRemaining = 0;
-                    primedGrade = GuardGrade.NONE;
-                }
-                predictedGuarding = true;
-                predictedGuardTicks = 0;
-                normalBlockHits = 0;
-                guardCooldownTicks = guardCooldownMaxTicks;
-                // 架刀起手弹性弹入 + 完美窗口金白闪边
-                hudScale = 0.88F;
-                hudScaleVel = 3.2F;
-                sweepProgress = 0.01F;
-                rimFlashAlpha = 0.65F;
-                rimFlashColor = 0xFFFFE98A;
-                IaijutsuPoseController.setEntityGuarding(player.getId(), true);
-                applyClientPredictedSlow(player, true);
-                ModNetwork.CHANNEL.sendToServer(IaijutsuGuardInputPacket.guardDown(activeInputId));
+        IaijutsuClientInputBuffer.Action inputAction = INPUT_BUFFER.step(
+                useDown,
+                canHoldBlade,
+                serverPhase == Phase.VULNERABLE,
+                currentlyGuarding,
+                currentGuardElapsed,
+                perfectWindowTicks,
+                guardCooldownTicks <= 0
+        );
+
+        if (inputAction == IaijutsuClientInputBuffer.Action.START_GUARD) {
+            activeInputId = ++nextInputId;
+            if (serverPhase == Phase.COUNTER_READY) {
+                serverPhase = Phase.GUARDING;
+                counterWindowTicksRemaining = 0;
+                primedGrade = GuardGrade.NONE;
             }
-        } else if (!useDown && wasUseKeyDown) {
-            wasUseKeyDown = false;
-            if (predictedGuarding || serverPhase == Phase.GUARDING) {
-                activeInputId = ++nextInputId;
-                predictedGuarding = false;
-                predictedGuardTicks = 0;
-                normalBlockHits = 0;
-                guardCooldownTicks = Math.max(guardCooldownTicks, guardCooldownMaxTicks);
-                if (serverPhase == Phase.GUARDING) {
-                    serverPhase = Phase.IDLE;
-                }
-                hudScale = 0.95F;
-                hudScaleVel = 0.7F;
-                IaijutsuPoseController.setEntityGuarding(player.getId(), false);
-                applyClientPredictedSlow(player, false);
-                ModNetwork.CHANNEL.sendToServer(IaijutsuGuardInputPacket.guardUp(activeInputId));
+            predictedGuarding = true;
+            predictedGuardTicks = 0;
+            normalBlockHits = 0;
+            guardCooldownTicks = guardCooldownMaxTicks;
+            // 右键架刀立即打断正在进行的 SA 动作或收刀后摇，确保无后摇锁死、零延迟举刀
+            SlashBladeCompat.interruptClientComboForGuard(player);
+            // 架刀起手弹性弹入 + 完美窗口金白闪边
+            hudScale = 0.88F;
+            hudScaleVel = 3.2F;
+            sweepProgress = 0.01F;
+            rimFlashAlpha = 0.65F;
+            rimFlashColor = 0xFFFFE98A;
+            IaijutsuPoseController.setEntityGuarding(player.getId(), true);
+            applyClientPredictedSlow(player, true);
+            ModNetwork.CHANNEL.sendToServer(IaijutsuGuardInputPacket.guardDown(activeInputId));
+        } else if (inputAction == IaijutsuClientInputBuffer.Action.STOP_GUARD) {
+            activeInputId = ++nextInputId;
+            predictedGuarding = false;
+            predictedGuardTicks = 0;
+            normalBlockHits = 0;
+            guardCooldownTicks = Math.max(guardCooldownTicks, guardCooldownMaxTicks);
+            if (serverPhase == Phase.GUARDING) {
+                serverPhase = Phase.IDLE;
             }
+            hudScale = 0.95F;
+            hudScaleVel = 0.7F;
+            IaijutsuPoseController.setEntityGuarding(player.getId(), false);
+            applyClientPredictedSlow(player, false);
+            ModNetwork.CHANNEL.sendToServer(IaijutsuGuardInputPacket.guardUp(activeInputId));
         }
 
         if (predictedGuarding) {
             predictedGuardTicks++;
             if (!nowHoldingBlade || serverPhase == Phase.VULNERABLE) {
+                INPUT_BUFFER.onParryOrInterrupt();
                 predictedGuarding = false;
+                predictedGuardTicks = 0;
                 IaijutsuPoseController.setEntityGuarding(player.getId(), false);
                 applyClientPredictedSlow(player, false);
             }
         } else if (serverPhase != Phase.GUARDING) {
             applyClientPredictedSlow(player, false);
+        }
+
+        if (rankHoldTicksRemaining > 0) {
+            rankHoldTicksRemaining--;
+        }
+        boolean shouldFreezeRank = equipped && nowHoldingBlade && effectivePhase() != Phase.VULNERABLE;
+        if (!shouldFreezeRank) {
+            rankHoldTicksRemaining = 0;
+        }
+        clientRankFrozen = SlashBladeCompat.tickClientConcentrationFreeze(
+                player, shouldFreezeRank, clientRankFrozen, rankHoldTicksRemaining > 0);
+        SlashBladeCompat.tickClientCounterSaSpeeds(mc.level);
+    }
+
+    private static int resolveConfiguredRankHoldTicks(boolean perfect) {
+        try {
+            return Math.max(0, perfect
+                    ? IaijutsuIroncladConfig.PERFECT_GUARD_RANK_HOLD_TICKS.get()
+                    : IaijutsuIroncladConfig.PRECISE_GUARD_RANK_HOLD_TICKS.get());
+        } catch (IllegalStateException ignored) {
+            return 60;
         }
     }
 

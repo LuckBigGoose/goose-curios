@@ -96,9 +96,9 @@ public class BondWillItem extends Item implements ICurioItem {
         // Lore 装饰文字
         tooltip.add(Component.translatable("tooltip.goose_curios.bond_will.lore.1"));
         tooltip.add(Component.translatable("tooltip.goose_curios.bond_will.lore.2"));
-        tooltip.add(Component.translatable("tooltip.goose_curios.bond_will.lore.2a")); // 空行
+        tooltip.add(Component.empty()); // 空行 (原 lore.2a)
         tooltip.add(Component.translatable("tooltip.goose_curios.bond_will.lore.3"));
-        tooltip.add(Component.translatable("tooltip.goose_curios.bond_will.lore.4")); // 空行
+        tooltip.add(Component.empty()); // 空行 (原 lore.4)
         
         // 如果按住Shift，显示详细信息
         if (level != null && level.isClientSide && isShiftKeyDownClient()) {

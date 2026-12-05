@@ -1,7 +1,6 @@
 package com.luckgoose.goosecurios.item;
 
 import com.luckgoose.goosecurios.compat.irons.BookburnerState;
-import com.luckgoose.goosecurios.config.BookburnerConfig;
 import com.luckgoose.goosecurios.util.ClientUtils;
 import com.luckgoose.goosecurios.util.ComponentUtils;
 import net.minecraft.ChatFormatting;
@@ -60,7 +59,7 @@ public class BookburnerTongueStudItem extends Item implements ICurioItem {
         tooltip.add(Component.translatable("tooltip.goose_curios.bookburner.lore.2"));
         tooltip.add(Component.empty());
 
-        if (level != null && level.isClientSide && isShiftDownClient()) {
+        if ((level == null || level.isClientSide) && isShiftDownClient()) {
             addDetailedTooltip(tooltip);
         } else {
             tooltip.add(Component.translatable("tooltip.goose_curios.bookburner.ability.1"));
@@ -76,44 +75,66 @@ public class BookburnerTongueStudItem extends Item implements ICurioItem {
     }
 
     private void addDetailedTooltip(List<Component> tooltip) {
+        BookburnerState.Params params = BookburnerState.getClientParams();
+        double maxRange = Math.max(0.5D, params.maxEffectiveRangeBlocks());
+        double peakRange = Math.min(maxRange, Math.max(0.1D, params.peakRangeBlocks()));
+
         tooltip.add(Component.translatable("tooltip.goose_curios.bookburner.ability.1"));
-        double invertRatio = BookburnerConfig.CAST_TIME_REDUCTION_INVERT_RATIO.get();
+        double invertRatio = params.castTimeReductionInvertRatio();
         if (Math.abs(invertRatio - 1.0D) <= 1.0E-4D) {
             tooltip.add(Component.translatable("tooltip.goose_curios.bookburner.ability.1.detail1"));
         } else {
             tooltip.add(Component.translatable("tooltip.goose_curios.bookburner.ability.1.detail1_ratio",
-                    ComponentUtils.percent(invertRatio)));
+                    coloredPercent(invertRatio, ChatFormatting.GOLD)));
         }
         tooltip.add(Component.translatable("tooltip.goose_curios.bookburner.ability.1.detail2",
-                ComponentUtils.percent(BookburnerConfig.CAST_TIME_BONUS_PER_SECOND.get()),
-                ComponentUtils.percent(BookburnerConfig.MAX_CAST_TIME_BONUS.get())));
+                ComponentUtils.gold(formatDecimal(Math.max(0.01D, params.castTimeBonusStepSeconds()))),
+                coloredPercent(params.castTimeBonusPerStep(), ChatFormatting.GOLD),
+                coloredPercent(params.maxCastTimeBonus(), ChatFormatting.GOLD)));
         tooltip.add(Component.empty());
 
         tooltip.add(Component.translatable("tooltip.goose_curios.bookburner.ability.2"));
         tooltip.add(Component.translatable("tooltip.goose_curios.bookburner.ability.2.detail1",
-                ComponentUtils.gold(String.format(Locale.ROOT, "%.0f", BookburnerConfig.PEAK_RANGE_BLOCKS.get())),
-                ComponentUtils.percent(BookburnerConfig.POINT_BLANK_PEAK_BONUS.get())));
+                ComponentUtils.gold(formatDecimal(peakRange)),
+                coloredPercent(params.pointBlankPeakBonus(), ChatFormatting.GOLD)));
         tooltip.add(Component.translatable("tooltip.goose_curios.bookburner.ability.2.detail2",
-                ComponentUtils.percent(BookburnerConfig.EDGE_MIN_MULTIPLIER.get()),
-                ComponentUtils.gold(String.format(Locale.ROOT, "%.0f", BookburnerConfig.MAX_EFFECTIVE_RANGE_BLOCKS.get()))));
+                coloredPercent(params.edgeMinMultiplier(), ChatFormatting.RED),
+                ComponentUtils.gold(formatDecimal(maxRange))));
         tooltip.add(Component.empty());
 
         tooltip.add(Component.translatable("tooltip.goose_curios.bookburner.ability.3"));
-        double maxCdr = BookburnerConfig.MAX_ALLOWED_COOLDOWN_REDUCTION.get();
+        double maxCdr = params.maxAllowedCooldownReduction();
         if (maxCdr <= 1.0E-4D) {
             tooltip.add(Component.translatable("tooltip.goose_curios.bookburner.ability.3.detail1"));
         } else {
             tooltip.add(Component.translatable("tooltip.goose_curios.bookburner.ability.3.detail1_cap",
-                    ComponentUtils.percent(maxCdr)));
+                    coloredPercent(maxCdr, ChatFormatting.GOLD)));
         }
-        tooltip.add(Component.translatable("tooltip.goose_curios.bookburner.ability.3.detail2",
-                ComponentUtils.seconds(BookburnerConfig.OVERHEAT_DURATION_TICKS.get()),
-                ComponentUtils.gold(BookburnerConfig.MAX_OVERHEAT_STACKS.get())));
+        double borrowStep = Math.max(0.01D, params.cooldownBorrowStepSeconds());
+        if (Math.abs(borrowStep - 1.0D) <= 1.0E-4D) {
+            tooltip.add(Component.translatable("tooltip.goose_curios.bookburner.ability.3.detail2",
+                    coloredPercent(params.hpCostPerCooldownStep(), ChatFormatting.RED)));
+        } else {
+            tooltip.add(Component.translatable("tooltip.goose_curios.bookburner.ability.3.detail2_step",
+                    ComponentUtils.gold(formatDecimal(borrowStep)),
+                    coloredPercent(params.hpCostPerCooldownStep(), ChatFormatting.RED)));
+        }
         tooltip.add(Component.translatable("tooltip.goose_curios.bookburner.ability.3.detail3",
-                ComponentUtils.percent(BookburnerConfig.BASE_HP_BURN_RATIO.get()),
-                ComponentUtils.percent(BookburnerConfig.EXTRA_HP_BURN_PER_STACK.get())));
-        tooltip.add(Component.translatable("tooltip.goose_curios.bookburner.ability.3.detail4",
-                ComponentUtils.gold(String.format(Locale.ROOT, "%.1f", BookburnerConfig.SHIELD_CONVERSION_RATIO.get())),
-                ComponentUtils.seconds(BookburnerConfig.SHIELD_DURATION_TICKS.get())));
+                coloredPercent(params.nonChantedDamagePenalty(), ChatFormatting.RED)));
+    }
+
+    private static Component coloredPercent(double value, ChatFormatting color) {
+        return Component.literal(formatDecimal(value * 100.0D) + "%").withStyle(color);
+    }
+
+    private static String formatDecimal(double value) {
+        if (Math.abs(value - Math.rint(value)) <= 1.0E-4D) {
+            return String.format(Locale.ROOT, "%.0f", value);
+        }
+        double rounded1 = Math.rint(value * 10.0D) / 10.0D;
+        if (Math.abs(value - rounded1) <= 1.0E-4D) {
+            return String.format(Locale.ROOT, "%.1f", value);
+        }
+        return String.format(Locale.ROOT, "%.2f", value);
     }
 }

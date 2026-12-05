@@ -1,0 +1,179 @@
+package com.luckgoose.goosecurios.client;
+
+import com.luckgoose.goosecurios.compat.slashblade.IaijutsuSettings;
+import org.junit.jupiter.api.Test;
+
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+class IaijutsuClientInputBufferTest {
+
+    @Test
+    void freshPressStartsGuardImmediatelyAndBuffersAcrossCooldownAndStaggerExpiry() {
+        IaijutsuClientInputBuffer buf = new IaijutsuClientInputBuffer();
+
+        // 1. 常规空闲且冷却就绪：当 tick 立即举刀
+        assertEquals(IaijutsuClientInputBuffer.Action.START_GUARD,
+                buf.step(true, true, false, false, 0, 5, true));
+        assertFalse(buf.isTapParryLatched());
+
+        // 松开于完美窗口外（>= 5t）：立即收刀
+        assertEquals(IaijutsuClientInputBuffer.Action.STOP_GUARD,
+                buf.step(false, true, false, true, 6, 5, false));
+
+        // 2. 冷却结束前 3 tick 提前按下并按住右键：不得吞键，冷却归零瞬间无缝举刀
+        assertEquals(IaijutsuClientInputBuffer.Action.NONE,
+                buf.step(true, true, false, false, 0, 5, false));
+        assertEquals(IaijutsuClientInputBuffer.Action.NONE,
+                buf.step(true, true, false, false, 0, 5, false));
+        assertEquals(IaijutsuClientInputBuffer.Action.NONE,
+                buf.step(true, true, false, false, 0, 5, false));
+        assertEquals(IaijutsuClientInputBuffer.Action.START_GUARD,
+                buf.step(true, true, false, false, 0, 5, true));
+
+        // 3. 破防失衡（vulnerable）结束前 2 tick 新按下右键：失衡结束瞬间无缝举刀
+        buf.reset();
+        assertEquals(IaijutsuClientInputBuffer.Action.NONE,
+                buf.step(true, true, true, false, 0, 5, true));
+        assertEquals(IaijutsuClientInputBuffer.Action.NONE,
+                buf.step(true, true, true, false, 0, 5, true));
+        assertEquals(IaijutsuClientInputBuffer.Action.START_GUARD,
+                buf.step(true, true, false, false, 0, 5, true));
+    }
+
+    @Test
+    void tapParryLatchesFullPerfectWindowAndConvertsSmoothlyToHoldOrParryClear() {
+        IaijutsuClientInputBuffer buf = new IaijutsuClientInputBuffer();
+
+        // 轻点 1 tick 即松手：自动锁存至完整 5 tick 完美窗口结束再收刀
+        assertEquals(IaijutsuClientInputBuffer.Action.START_GUARD,
+                buf.step(true, true, false, false, 0, 5, true));
+        assertEquals(IaijutsuClientInputBuffer.Action.NONE,
+                buf.step(false, true, false, true, 1, 5, false));
+        assertTrue(buf.isTapParryLatched());
+        assertEquals(IaijutsuClientInputBuffer.Action.NONE,
+                buf.step(false, true, false, true, 2, 5, false));
+        assertEquals(IaijutsuClientInputBuffer.Action.NONE,
+                buf.step(false, true, false, true, 4, 5, false));
+        assertEquals(IaijutsuClientInputBuffer.Action.STOP_GUARD,
+                buf.step(false, true, false, true, 5, 5, false));
+        assertFalse(buf.isTapParryLatched());
+
+        // 轻点锁存期内重新按住右键：无缝衔接持续长按（不触发早退）
+        buf.reset();
+        assertEquals(IaijutsuClientInputBuffer.Action.START_GUARD,
+                buf.step(true, true, false, false, 0, 5, true));
+        assertEquals(IaijutsuClientInputBuffer.Action.NONE,
+                buf.step(false, true, false, true, 1, 5, false));
+        assertTrue(buf.isTapParryLatched());
+        assertEquals(IaijutsuClientInputBuffer.Action.NONE,
+                buf.step(true, true, false, true, 2, 5, false));
+        assertFalse(buf.isTapParryLatched());
+        assertEquals(IaijutsuClientInputBuffer.Action.NONE,
+                buf.step(true, true, false, true, 6, 5, false));
+        assertEquals(IaijutsuClientInputBuffer.Action.STOP_GUARD,
+                buf.step(false, true, false, true, 7, 5, false));
+
+        // 轻点锁存期内切槽或打开界面：立即退出架刀
+        buf.reset();
+        assertEquals(IaijutsuClientInputBuffer.Action.START_GUARD,
+                buf.step(true, true, false, false, 0, 5, true));
+        assertEquals(IaijutsuClientInputBuffer.Action.NONE,
+                buf.step(false, true, false, true, 1, 5, false));
+        assertEquals(IaijutsuClientInputBuffer.Action.STOP_GUARD,
+                buf.step(false, false, false, true, 2, 5, false));
+        assertFalse(buf.isTapParryLatched());
+    }
+
+    @Test
+    void holdingOldRightClickAcrossParryOrGuardBreakNeverAutoConsumesCounterWindow() {
+        IaijutsuClientInputBuffer buf = new IaijutsuClientInputBuffer();
+
+        // 按住右键进入架刀并弹反成功：调用 onParryOrInterrupt 后继续按住旧右键，不得自动再次举刀吞掉反击窗
+        assertEquals(IaijutsuClientInputBuffer.Action.START_GUARD,
+                buf.step(true, true, false, false, 0, 5, true));
+        buf.onParryOrInterrupt();
+        assertEquals(IaijutsuClientInputBuffer.Action.NONE,
+                buf.step(true, true, false, false, 0, 5, true));
+        assertEquals(IaijutsuClientInputBuffer.Action.NONE,
+                buf.step(true, true, false, false, 0, 5, true));
+
+        // 松手后再次按下右键：立即续防举刀
+        assertEquals(IaijutsuClientInputBuffer.Action.NONE,
+                buf.step(false, true, false, false, 0, 5, true));
+        assertEquals(IaijutsuClientInputBuffer.Action.START_GUARD,
+                buf.step(true, true, false, false, 0, 5, true));
+    }
+
+    @Test
+    void hitlagDurationsDifferentiatePrecisePerfectApexAndUnderdampedCameraReboundsCrisply() {
+        long preciseNs = IaijutsuHitlagManager.resolveFreezeDurationNanos(false, true, false, false);
+        long perfectNs = IaijutsuHitlagManager.resolveFreezeDurationNanos(true, false, false, false);
+        long apexNs = IaijutsuHitlagManager.resolveFreezeDurationNanos(true, false, true, false);
+        long simplePreciseNs = IaijutsuHitlagManager.resolveFreezeDurationNanos(false, true, false, true);
+        long simplePerfectNs = IaijutsuHitlagManager.resolveFreezeDurationNanos(true, false, false, true);
+
+        assertEquals(55_000_000L, preciseNs);
+        assertEquals(120_000_000L, perfectNs);
+        assertEquals(140_000_000L, apexNs);
+        assertEquals(45_000_000L, simplePreciseNs);
+        assertEquals(95_000_000L, simplePerfectNs);
+        assertTrue(simplePreciseNs < simplePerfectNs);
+        assertTrue(preciseNs < perfectNs && perfectNs < apexNs);
+
+        // 欠阻尼二阶镜头弹簧（zeta = 0.5）：受负向初速度脉冲后应先明显负偏，随后越过零点轻微正向回弹并快速收敛归零
+        float offset = 0.0F;
+        float vel = -36.0F;
+        float minOffset = 0.0F;
+        float maxRebound = 0.0F;
+        for (int frame = 0; frame < 90; frame++) {
+            float[] next = IaijutsuCameraMotion.integrateSpring(offset, vel, 1.0F / 60.0F);
+            offset = next[0];
+            vel = next[1];
+            minOffset = Math.min(minOffset, offset);
+            maxRebound = Math.max(maxRebound, offset);
+        }
+        assertTrue(minOffset < -1.0F, "Camera spring must kick sharply on clash impulse");
+        assertTrue(maxRebound > 0.10F, "Underdamped spring (zeta=0.5) must have crisp rebound overshoot");
+        assertTrue(Math.abs(offset) < 0.02F, "Camera spring must settle cleanly to rest within 1.5s");
+    }
+
+    @Test
+    void parryEchoExpandsThenShrinksSmoothlyAndParticleCountsStayCleanAndBounded() {
+        // 1. 被弹反目标白影曲线：起点 1.00 -> 26% 处放大至峰值 1.38 -> 终点平滑缩回 1.00 且透明度归零
+        IaijutsuParryEchoRenderer.Sample start = IaijutsuParryEchoRenderer.sampleCurve(0.0F, 1.38F, 0.78F);
+        IaijutsuParryEchoRenderer.Sample peak = IaijutsuParryEchoRenderer.sampleCurve(0.26F, 1.38F, 0.78F);
+        IaijutsuParryEchoRenderer.Sample midShrink = IaijutsuParryEchoRenderer.sampleCurve(0.63F, 1.38F, 0.78F);
+        IaijutsuParryEchoRenderer.Sample end = IaijutsuParryEchoRenderer.sampleCurve(1.0F, 1.38F, 0.78F);
+
+        assertEquals(1.0F, start.scale(), 1.0E-4F);
+        assertEquals(0.0F, start.alpha(), 1.0E-4F);
+        assertEquals(1.38F, peak.scale(), 1.0E-4F);
+        assertTrue(peak.alpha() > 0.55F);
+        assertTrue(midShrink.scale() > 1.05F && midShrink.scale() < 1.36F);
+        assertEquals(1.0F, end.scale(), 1.0E-4F);
+        assertEquals(0.0F, end.alpha(), 1.0E-4F);
+
+        // 2. 简化版与完整版火星数量均严格封顶，高伤 Boss 攻击也不会堆叠糊屏
+        int[] simpleBoss = IaijutsuParryParticleEngine.computeParticleCounts(40.0F, true, true, true, true);
+        int[] fullBoss = IaijutsuParryParticleEngine.computeParticleCounts(40.0F, true, true, true, false);
+        int simpleTotal = simpleBoss[0] + simpleBoss[1] + simpleBoss[2];
+        int fullTotal = fullBoss[0] + fullBoss[1] + fullBoss[2];
+
+        assertTrue(simpleTotal <= 23, "Simplified particle count must stay crisp and compact: " + simpleTotal);
+        assertTrue(fullTotal <= 34, "Full particle count must stay clean without clutter: " + fullTotal);
+        assertTrue(simpleTotal < fullTotal, "Simplified mode must remain lighter than full mode");
+    }
+
+    @Test
+    void settingsScreenPlacesTargetEchoToggleInsideParryVfxTabUnderVfxMaster() {
+        List<IaijutsuSettingsScreen.SettingOption> parryVfxTab = IaijutsuSettingsScreen.optionsForTab(1);
+        assertTrue(parryVfxTab.contains(IaijutsuSettingsScreen.SettingOption.TARGET_ECHO_VFX),
+                "Target echo option must appear under the Parry VFX tab");
+        assertEquals(6, parryVfxTab.size());
+        assertTrue(IaijutsuSettingsScreen.SettingOption.TARGET_ECHO_VFX.defaultValue);
+        assertTrue(IaijutsuSettingsScreen.SettingOption.TARGET_ECHO_VFX.controlledByVfxMaster);
+        assertEquals(IaijutsuSettings.ORDERED_KEYS.size(), IaijutsuSettingsScreen.optionsForTab(0).size());
+    }
+}

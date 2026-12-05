@@ -48,7 +48,7 @@ public final class IaijutsuParryParticleEngine {
     private static final int GOLD_MIDDLE = 0xFFB54F;
     private static final int GOLD_END = 0xD0D0D0;
 
-    // 满剑压或续防极意格挡专属居合苍青刀气色温
+    // 满剑势或续防极意格挡专属居合苍青刀气色温
     private static final int AZURE_START = 0xEAFFFF;
     private static final int AZURE_MIDDLE = 0x52E2FF;
     private static final int AZURE_END = 0x2B74C4;
@@ -110,13 +110,60 @@ public final class IaijutsuParryParticleEngine {
                 && EMBERS.isEmpty() && STREAKS.isEmpty();
     }
 
+    /**
+     * 计算三层物理打铁火星数量 {@code [glints, embers, streaks]}（纯计算，带伤害温和缩放与硬上限防爆屏）。
+     */
+    public static int[] computeParticleCounts(float safeDmg, boolean preciseOrPerfect,
+                                              boolean perfect, boolean fullStackAzure, boolean simplified) {
+        double dmgFactor = 1.0D + Math.min(Math.max(0.0F, safeDmg), 20.0F) * 0.025D;
+        if (simplified) {
+            if (!preciseOrPerfect) {
+                return new int[]{2, 4, 1};
+            }
+            if (!perfect) {
+                return new int[]{
+                        Math.min(5, (int) Math.round(3.0D * dmgFactor)),
+                        Math.min(9, (int) Math.round(5.5D * dmgFactor)),
+                        Math.min(4, (int) Math.round(3.0D * dmgFactor))
+                };
+            }
+            return new int[]{
+                    Math.min(6, (int) Math.round(3.8D * dmgFactor)),
+                    Math.min(11, (int) Math.round(7.0D * dmgFactor)),
+                    Math.min(6, (int) Math.round(4.0D * dmgFactor))
+            };
+        }
+        if (!preciseOrPerfect) {
+            return new int[]{3, 6, 2};
+        }
+        if (!perfect) {
+            return new int[]{
+                    Math.min(7, (int) Math.round(4.5D * dmgFactor)),
+                    Math.min(12, (int) Math.round(8.0D * dmgFactor)),
+                    Math.min(7, (int) Math.round(4.8D * dmgFactor))
+            };
+        }
+        double perfMult = fullStackAzure ? 1.15D : 1.0D;
+        return new int[]{
+                Math.min(9, (int) Math.round(5.5D * perfMult * dmgFactor)),
+                Math.min(15, (int) Math.round(9.5D * perfMult * dmgFactor)),
+                Math.min(10, (int) Math.round(6.0D * perfMult * dmgFactor))
+        };
+    }
+
     public static void spawnClashBurst(double x, double y, double z, float impactYawDeg,
                                        float rawDamage, boolean preciseOrPerfect, boolean perfect, boolean fullStackAzure) {
-        spawnClashBurst(-1, x, y, z, impactYawDeg, rawDamage, preciseOrPerfect, perfect, fullStackAzure);
+        spawnClashBurst(-1, x, y, z, impactYawDeg, rawDamage, preciseOrPerfect, perfect, fullStackAzure, false);
     }
 
     public static void spawnClashBurst(int anchorEntityId, double x, double y, double z, float impactYawDeg,
                                        float rawDamage, boolean preciseOrPerfect, boolean perfect, boolean fullStackAzure) {
+        spawnClashBurst(anchorEntityId, x, y, z, impactYawDeg, rawDamage, preciseOrPerfect, perfect, fullStackAzure, false);
+    }
+
+    public static void spawnClashBurst(int anchorEntityId, double x, double y, double z, float impactYawDeg,
+                                       float rawDamage, boolean preciseOrPerfect, boolean perfect,
+                                       boolean fullStackAzure, boolean simplified) {
         Minecraft mc = Minecraft.getInstance();
         ClientLevel level = mc.level;
         if (level == null) {
@@ -129,50 +176,41 @@ public final class IaijutsuParryParticleEngine {
         boolean localFirstPerson = anchor != null
                 && anchor == mc.player
                 && mc.options.getCameraType().isFirstPerson();
-        float viewScale = localFirstPerson ? 0.86F : 1.0F;
+        float viewScale = simplified
+                ? (localFirstPerson ? 0.68F : 0.86F)
+                : (localFirstPerson ? 0.78F : 0.96F);
 
-        int mainStart = fullStackAzure ? AZURE_START : GOLD_START;
-        int mainMid = fullStackAzure ? AZURE_MIDDLE : GOLD_MIDDLE;
-        int mainEnd = fullStackAzure ? AZURE_END : GOLD_END;
+        // 简化模式始终保持纯粹原版打铁金橘银色温；完整模式默认炽金，满层剑势或续防完美时整体切为纯净苍青（绝不蓝黄混杂）
+        boolean useAzurePalette = !simplified && perfect && fullStackAzure;
+        int mainStart = useAzurePalette ? AZURE_START : GOLD_START;
+        int mainMid = useAzurePalette ? AZURE_MIDDLE : GOLD_MIDDLE;
+        int mainEnd = useAzurePalette ? AZURE_END : GOLD_END;
 
-        // 1. 中心瞬发刀锋高光微闪（收束体积避免糊屏，同时保留炽白接触闪点）
-        if (FLASHES.size() >= 24) {
-            FLASHES.remove(0);
+        // 1. 中心瞬发刀锋点状高光核（仅精准/完美生成，克制尺寸不遮挡第一人称视野）
+        if (preciseOrPerfect) {
+            if (FLASHES.size() >= 24) {
+                FLASHES.remove(0);
+            }
+            FLASHES.add(new ClashFlash(anchorEntityId, anchorEye, x, y, z, perfect, useAzurePalette, simplified, viewScale));
         }
-        FLASHES.add(new ClashFlash(anchorEntityId, anchorEye, x, y, z, preciseOrPerfect, perfect || fullStackAzure, viewScale));
 
-        // 2. 3D 十字刀芒与斩风冲击环（普通格挡小幅冷钢星闪，精准明金刀芒，完美完整刀芒+扩散斩波）
+        // 2. 3D 十字刀芒与斩风冲击环（普通格挡仅干脆溅火不叠巨型星环；精准出十字刀芒；完美加紧致斩风环）
         float rad = impactYawDeg * Mth.DEG_TO_RAD;
         float facingX = -Mth.sin(rad);
         float facingZ = Mth.cos(rad);
-        if (BURSTS.size() >= MAX_BURSTS) {
-            BURSTS.remove(0);
+        if (preciseOrPerfect) {
+            if (BURSTS.size() >= MAX_BURSTS) {
+                BURSTS.remove(0);
+            }
+            BURSTS.add(new ClashBurst(anchorEntityId, anchorEye, x, y, z, facingX, facingZ,
+                    true, perfect, useAzurePalette, simplified, viewScale, mainStart, mainMid, mainEnd, rng));
         }
-        int impactStart = preciseOrPerfect ? mainStart : 0xFFF4DC;
-        int impactMid = preciseOrPerfect ? mainMid : 0xFFB85C;
-        int impactEnd = preciseOrPerfect ? mainEnd : 0xB84E14;
-        BURSTS.add(new ClashBurst(anchorEntityId, anchorEye, x, y, z, facingX, facingZ,
-                preciseOrPerfect, perfect, fullStackAzure, viewScale, impactStart, impactMid, impactEnd, rng));
 
-        // 3. 层次分明的打铁火星量级与刀面切向迸射锥（细亮流光拖尾 + 弹跳火星）
-        double dmgFactor = 1.0D + Math.min(safeDmg, 28.0F) * 0.055D;
-        int wantGlints;
-        int wantEmbers;
-        int wantStreaks;
-        if (!preciseOrPerfect) {
-            wantGlints = 4;
-            wantEmbers = 8;
-            wantStreaks = 3;
-        } else if (!perfect) {
-            wantGlints = (int) Math.round(5.0D * dmgFactor);
-            wantEmbers = (int) Math.round(10.0D * dmgFactor);
-            wantStreaks = (int) Math.round(7.0D * dmgFactor);
-        } else {
-            double perfMult = fullStackAzure ? 1.40D : 1.25D;
-            wantGlints = (int) Math.round(6.0D * perfMult * dmgFactor);
-            wantEmbers = (int) Math.round(12.0D * perfMult * dmgFactor);
-            wantStreaks = (int) Math.round(9.0D * perfMult * dmgFactor);
-        }
+        // 3. 层次分明的打铁火星量级与刀面切向迸射锥（双档均带硬上限防爆屏）
+        int[] counts = computeParticleCounts(safeDmg, preciseOrPerfect, perfect, useAzurePalette, simplified);
+        int wantGlints = counts[0];
+        int wantEmbers = counts[1];
+        int wantStreaks = counts[2];
 
         int activeTotal = GLINTS.size() + EMBERS.size() + STREAKS.size();
         int room = Math.max(0, MAX_PARTICLES - activeTotal);
@@ -217,27 +255,26 @@ public final class IaijutsuParryParticleEngine {
                 }
             } while (++guardTries < 8);
 
-            // 满剑压或续防苍青一闪时：65% 苍青流光 + 35% 炽金火星交织迸射
-            boolean useAzure = fullStackAzure && rng.nextFloat() < 0.65F;
-            int cStart = useAzure ? AZURE_START : GOLD_START;
-            int cMid = useAzure ? AZURE_MIDDLE : GOLD_MIDDLE;
-            int cEnd = useAzure ? AZURE_END : GOLD_END;
+            // 单次碰撞严格保持统一色温（炽金打铁 或 满势纯净苍青），杜绝蓝黄混杂显得杂乱
+            int cStart = mainStart;
+            int cMid = mainMid;
+            int cEnd = mainEnd;
 
             double sample = rng.nextDouble();
             if (isGlint) {
                 double spd = 0.34D + sample * 0.19D;
                 GLINTS.add(new SpinningGlint(anchorEntityId, anchorEye, x, y, z,
-                        dirX * spd, dirY * spd, dirZ * spd, viewScale, cStart, cMid, rng));
+                        dirX * spd, dirY * spd, dirZ * spd, viewScale, simplified, cStart, cMid, rng));
             } else if (isEmber) {
                 double baseEmber = 0.18D + sample * sample * 0.80D;
                 double spd = baseEmber * 1.65D;
                 EMBERS.add(new EmberShard(anchorEntityId, anchorEye, x, y, z,
-                        dirX * spd, dirY * spd, dirZ * spd, viewScale, cMid, cEnd, rng));
+                        dirX * spd, dirY * spd, dirZ * spd, viewScale, simplified, cMid, cEnd, rng));
             } else {
                 double var = 1.0D + (sample * 2.0D - 1.0D) * 0.50D;
                 double spd = 1.28D * var * (1.0D + 0.6D * sample * sample);
                 STREAKS.add(new StreakSpark(anchorEntityId, anchorEye, x, y, z,
-                        dirX * spd, dirY * spd, dirZ * spd, viewScale, cStart, cMid, cEnd, rng));
+                        dirX * spd, dirY * spd, dirZ * spd, viewScale, simplified, cStart, cMid, cEnd, rng));
             }
         }
     }
@@ -475,11 +512,12 @@ public final class IaijutsuParryParticleEngine {
         private boolean hasAnchor;
         private double x, y, z;
         private final float baseSize;
-        private final int lifetime = 4;
+        private final int tintRgb;
+        private final int lifetime = 3;
         private int age;
 
         ClashFlash(int anchorId, Vec3 anchorEye, double x, double y, double z,
-                   boolean preciseOrPerfect, boolean apex, float viewScale) {
+                   boolean perfect, boolean azure, boolean simplified, float viewScale) {
             this.anchorId = anchorId;
             if (anchorEye != null) {
                 this.anchorX = anchorEye.x;
@@ -490,7 +528,11 @@ public final class IaijutsuParryParticleEngine {
             this.x = x;
             this.y = y;
             this.z = z;
-            this.baseSize = (apex ? 0.44F : (preciseOrPerfect ? 0.34F : 0.22F)) * viewScale;
+            float rawSize = simplified
+                    ? (perfect ? 0.20F : 0.16F)
+                    : (azure ? 0.30F : (perfect ? 0.26F : 0.20F));
+            this.baseSize = rawSize * viewScale;
+            this.tintRgb = azure ? 0xECFFFF : 0xFFFBE6;
         }
 
         void followAnchor(ClientLevel level, float partialTick, boolean freezeActive) {
@@ -530,7 +572,7 @@ public final class IaijutsuParryParticleEngine {
             emitBillboardQuad(mat, buf, cx, cy, cz,
                     CAM_RIGHT.x * size, CAM_RIGHT.y * size, CAM_RIGHT.z * size,
                     CAM_UP.x * size, CAM_UP.y * size, CAM_UP.z * size,
-                    false, 0xFFFFFF, alpha);
+                    false, tintRgb, alpha);
         }
     }
 
@@ -560,7 +602,7 @@ public final class IaijutsuParryParticleEngine {
         private int age;
 
         ClashBurst(int anchorId, Vec3 anchorEye, double x, double y, double z, float facingX, float facingZ,
-                   boolean preciseOrPerfect, boolean perfect, boolean apex, float viewScale,
+                   boolean preciseOrPerfect, boolean perfect, boolean apex, boolean simplified, float viewScale,
                    int startCol, int midCol, int endCol, RandomSource rng) {
             this.anchorId = anchorId;
             if (anchorEye != null) {
@@ -572,9 +614,14 @@ public final class IaijutsuParryParticleEngine {
             this.x = x;
             this.y = y;
             this.z = z;
-            this.durationTicks = preciseOrPerfect ? 12.0F : 9.0F;
-            this.starHalf = (apex ? 0.84F : (perfect ? 0.72F : (preciseOrPerfect ? 0.60F : 0.36F))) * viewScale;
-            this.ringHalf = (apex ? 0.98F : 0.86F) * viewScale;
+            this.durationTicks = simplified ? 9.5F : 10.5F;
+            if (simplified) {
+                this.starHalf = (perfect ? 0.42F : 0.35F) * viewScale;
+                this.ringHalf = 0.56F * viewScale;
+            } else {
+                this.starHalf = (apex ? 0.60F : (perfect ? 0.54F : 0.46F)) * viewScale;
+                this.ringHalf = (apex ? 0.78F : 0.70F) * viewScale;
+            }
             this.showRing = perfect;
             this.ringVariant = rng.nextInt(2);
             this.starMirrored = rng.nextBoolean();
@@ -722,7 +769,7 @@ public final class IaijutsuParryParticleEngine {
         private double x, y, z, xo, yo, zo;
         private double xd, yd, zd;
         private final int headLife;
-        private final int trailLife = 5;
+        private final int trailLife;
         private final int lifetime;
         private final double gravity;
         private final double retention;
@@ -744,7 +791,7 @@ public final class IaijutsuParryParticleEngine {
         private int age;
 
         StreakSpark(int anchorId, Vec3 anchorEye, double x, double y, double z, double dx, double dy, double dz,
-                    float viewScale, int startCol, int midCol, int endCol, RandomSource rng) {
+                    float viewScale, boolean simplified, int startCol, int midCol, int endCol, RandomSource rng) {
             this.anchorId = anchorId;
             if (anchorEye != null) {
                 this.anchorX = anchorEye.x;
@@ -758,8 +805,9 @@ public final class IaijutsuParryParticleEngine {
             this.xd = dx;
             this.yd = dy;
             this.zd = dz;
-            this.width = 0.0112F * viewScale;
-            this.headWidth = 0.0170F * viewScale;
+            this.trailLife = simplified ? 3 : 4;
+            this.width = (simplified ? 0.0075F : 0.0095F) * viewScale;
+            this.headWidth = (simplified ? 0.0115F : 0.0145F) * viewScale;
             this.startCol = startCol;
             this.midCol = midCol;
             this.endCol = endCol;
@@ -957,6 +1005,7 @@ public final class IaijutsuParryParticleEngine {
         private final double retention = 0.97D;
         private final double gravity;
         private final float quadSize;
+        private final float stretchFactor;
         private final float crossA, crossB;
         private final int hotColor, coolColor;
         private int impacts;
@@ -964,7 +1013,7 @@ public final class IaijutsuParryParticleEngine {
         private int age;
 
         EmberShard(int anchorId, Vec3 anchorEye, double x, double y, double z, double dx, double dy, double dz,
-                   float viewScale, int hotCol, int coolCol, RandomSource rng) {
+                   float viewScale, boolean simplified, int hotCol, int coolCol, RandomSource rng) {
             this.anchorId = anchorId;
             if (anchorEye != null) {
                 this.anchorX = anchorEye.x;
@@ -983,7 +1032,10 @@ public final class IaijutsuParryParticleEngine {
             this.lifetime = Math.max(8, (int) Math.round(28 * (0.75D + rng.nextDouble() * 0.50D)));
             this.fadeTicks = Math.min(lifetime, 7);
             this.gravity = 0.076D * (0.85D + rng.nextDouble() * 0.30D);
-            this.quadSize = 0.0235F * (0.80F + rng.nextFloat() * 0.45F) * viewScale;
+            this.quadSize = (simplified
+                    ? 0.019F * (0.80F + rng.nextFloat() * 0.40F)
+                    : 0.0235F * (0.80F + rng.nextFloat() * 0.45F)) * viewScale;
+            this.stretchFactor = simplified ? 30.0F : 35.0F;
             this.crossA = 0.45F + rng.nextFloat() * 0.65F;
             this.crossB = 0.45F + rng.nextFloat() * 0.65F;
         }
@@ -1092,7 +1144,7 @@ public final class IaijutsuParryParticleEngine {
             } else {
                 dir.normalize();
             }
-            float halfLen = quadSize * (1.0F + Math.max(0.0F, len - 0.16F) * 35.0F) * 0.5F;
+            float halfLen = quadSize * (1.0F + Math.max(0.0F, len - 0.16F) * stretchFactor) * 0.5F;
             float mx = (hx + tx) * 0.5F, my = (hy + ty) * 0.5F, mz = (hz + tz) * 0.5F;
 
             Vector3f pHead = SCRATCH_HEAD.set(mx + dir.x * halfLen, my + dir.y * halfLen, mz + dir.z * halfLen);
@@ -1137,7 +1189,7 @@ public final class IaijutsuParryParticleEngine {
         private int age;
 
         SpinningGlint(int anchorId, Vec3 anchorEye, double x, double y, double z, double dx, double dy, double dz,
-                      float viewScale, int hotCol, int coolCol, RandomSource rng) {
+                      float viewScale, boolean simplified, int hotCol, int coolCol, RandomSource rng) {
             this.anchorId = anchorId;
             if (anchorEye != null) {
                 this.anchorX = anchorEye.x;
@@ -1155,7 +1207,7 @@ public final class IaijutsuParryParticleEngine {
             this.coolColor = coolCol;
             this.lifetime = 16 + rng.nextInt(8);
             float var = (rng.nextFloat() * 2.0F - 1.0F) * 0.45F;
-            this.quadSize = 0.086F * (1.0F + var) * viewScale;
+            this.quadSize = (simplified ? 0.068F : 0.086F) * (1.0F + var) * viewScale;
             this.spin = rng.nextFloat() * Mth.TWO_PI;
             this.spinPerTick = (rng.nextBoolean() ? 1.0F : -1.0F) * (0.15F + rng.nextFloat() * 0.45F);
             this.frame = rng.nextInt(4);

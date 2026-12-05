@@ -6,6 +6,8 @@ import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.level.Level;
 import net.minecraftforge.fml.ModList;
 
+import java.util.UUID;
+
 /**
  * 铁之咒语与魔法（Iron's Spells 'n Spellbooks）软依赖安全门面。
  */
@@ -43,12 +45,69 @@ public final class IronsCompat {
         return IronsBookburnerBridge.computeOverriddenCooldown(spell, player, castSource);
     }
 
+    /**
+     * 在 {@code MagicManager#addCooldown} 中消费本次赊法暂存的剩余冷却并叠加到新冷却上。
+     * 即使玩家在多段重施/引导中途摘下舌钉，仍会照常叠加，防止中途摘戴逃避惩罚。
+     */
+    public static int applyCarriedCooldownStack(Object spell, Player player, int baseEffectiveCooldown) {
+        if (!isLoaded() || !(player instanceof ServerPlayer serverPlayer)) {
+            return baseEffectiveCooldown;
+        }
+        return IronsBookburnerBridge.applyCarriedCooldownStack(spell, serverPlayer, baseEffectiveCooldown);
+    }
+
+    public static boolean shouldRejectInsufficientHpBorrow(Object spell, Object castSource,
+                                                           Object magicData, Player player) {
+        if (!isLoaded() || !(player instanceof ServerPlayer serverPlayer)) {
+            return false;
+        }
+        return IronsBookburnerBridge.shouldRejectInsufficientHpBorrow(spell, castSource, magicData, serverPlayer);
+    }
+
+    public static boolean shouldRejectClientCooldownBorrow(Object cooldowns, Object spell, Player player) {
+        if (!isLoaded() || player == null) {
+            return false;
+        }
+        return IronsBookburnerBridge.shouldRejectClientCooldownBorrow(cooldowns, spell, player);
+    }
+
+    public static boolean shouldRejectCastForInsufficientHp(Object spell, ServerPlayer player, Object castSource) {
+        if (!isLoaded() || player == null) {
+            return false;
+        }
+        return IronsBookburnerBridge.shouldRejectCastForInsufficientHp(spell, player, castSource);
+    }
+
     public static boolean shouldCancelOutOfRangeTargetCast(Object spell, Level level,
                                                            LivingEntity entity, Object magicData) {
         if (!isLoaded() || level == null || level.isClientSide() || entity == null) {
             return false;
         }
         return IronsBookburnerBridge.shouldCancelOutOfRangeTargetCast(spell, level, entity, magicData);
+    }
+
+    public static void enterOnCastScope(Object spell, int spellLevel, LivingEntity entity) {
+        if (isLoaded()) {
+            IronsBookburnerBridge.enterOnCastScope(spell, spellLevel, entity);
+        }
+    }
+
+    public static void exitOnCastScope() {
+        if (isLoaded()) {
+            IronsBookburnerBridge.exitOnCastScope();
+        }
+    }
+
+    public static void clearPlayerState(UUID uuid) {
+        if (isLoaded() && uuid != null) {
+            IronsBookburnerBridge.clearPlayerState(uuid);
+        }
+    }
+
+    public static void clearAllRuntimeState() {
+        if (isLoaded()) {
+            IronsBookburnerBridge.clearAllRuntimeState();
+        }
     }
 
     /**

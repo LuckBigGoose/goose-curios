@@ -28,11 +28,13 @@ public class ClientForgeEvents {
         if (event.getLevel().isClientSide()) {
             ClientBondWillFreezeState.clear();
             IaijutsuClientDisplay.clear();
+            com.luckgoose.goosecurios.compat.slashblade.IaijutsuIroncladState.clearClientParams();
             IaijutsuVfxRenderer.clear();
             BookburnerClientDisplay.clear();
             UndertakerClientDisplay.clear();
             GunWitchsReceiverClientDisplay.clear();
             PlaybookClientDisplay.clear();
+            com.luckgoose.goosecurios.compat.playbook.PlaybookState.clearClientParams();
         }
     }
 
@@ -41,6 +43,8 @@ public class ClientForgeEvents {
         if (event.getLevel().isClientSide()) {
             ClientBondWillFreezeState.remove(event.getEntity());
             IaijutsuPoseController.removeEntity(event.getEntity().getId());
+            IaijutsuParryEchoRenderer.removeEntity(event.getEntity().getId());
+            com.luckgoose.goosecurios.compat.slashblade.SlashBladeCompat.removeClientSaSpeed(event.getEntity().getId());
         }
     }
 
@@ -76,6 +80,7 @@ public class ClientForgeEvents {
     @SubscribeEvent
     public static void onRenderGui(RenderGuiEvent.Post event) {
         CrosshairHudLayout.beginFrame();
+        BottomRightHudLayout.beginFrame();
         BondWillImpactEffects.updateFrame(event.getPartialTick());
         BondWillGrayPostEffect.updateFrame(event.getPartialTick());
         IaijutsuVfxRenderer.renderHudOverlay(event);
@@ -83,9 +88,9 @@ public class ClientForgeEvents {
         NineCalamitiesClientDisplay.renderHud(event);
         BondWillClientDisplay.render(event);
         IaijutsuClientDisplay.render(event);
-        BookburnerClientDisplay.renderHud(event);
         GunWitchsReceiverClientDisplay.renderHud(event);
         PlaybookClientDisplay.renderHud(event);
+        PlaybookFinaleFeedback.renderFallbackOverlay(event.getGuiGraphics());
         UndertakerClientDisplay.renderHud(event);
     }
 
@@ -98,17 +103,20 @@ public class ClientForgeEvents {
         UndertakerClientDisplay.renderWorld(event);
         GunWitchsReceiverClientDisplay.renderWorld(event);
         PlaybookClientDisplay.renderWorld(event);
+        PlaybookFinaleFeedback.onRenderLevel(event);
         TaczClientCompat.renderHeadshot(event);
     }
 
     @SubscribeEvent
     public static void onComputeFov(ComputeFovModifierEvent event) {
         IaijutsuVfxRenderer.onComputeFov(event);
+        PlaybookFinaleFeedback.applyFovModifier(event);
     }
 
     @SubscribeEvent
     public static void onComputeCameraAngles(ViewportEvent.ComputeCameraAngles event) {
         IaijutsuVfxRenderer.onComputeCameraAngles(event);
+        PlaybookFinaleFeedback.applyCameraAngles(event);
     }
 
     @SubscribeEvent

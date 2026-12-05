@@ -6,10 +6,10 @@ package com.luckgoose.goosecurios.combat;
 public enum CombatStyle {
     VANILLA_MELEE("vanilla_melee", 0xDCE6F2),
     VANILLA_ARROW("vanilla_arrow", 0x52E68C),
-    TACZ("tacz", 0xFFB338),
-    IRONS_SPELLS("irons_spells", 0x4DC8FF),
+    TACZ("tacz", 0xFF4D6A),
+    IRONS_SPELLS("irons_spells", 0xFFB338),
     GOETY_FOCUS("goety_focus", 0xC266FF),
-    SLASHBLADE("slashblade", 0xFF4D6A);
+    SLASHBLADE("slashblade", 0x4DC8FF);
 
     public static final CombatStyle[] VALUES = values();
 

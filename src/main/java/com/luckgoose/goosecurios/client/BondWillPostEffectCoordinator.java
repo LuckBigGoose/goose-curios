@@ -15,7 +15,8 @@ public final class BondWillPostEffectCoordinator {
     public enum Effect {
         TIME_STOP_GRAY(new ResourceLocation(GooseCuriosMod.MOD_ID, "shaders/post/bond_will_timestop_gray.json"), "bond_will_timestop_gray", 0),
         PUNCH(new ResourceLocation(GooseCuriosMod.MOD_ID, "shaders/post/bond_will_punch.json"), "bond_will_punch", 1),
-        IAIJUTSU_IMPACT(new ResourceLocation(GooseCuriosMod.MOD_ID, "shaders/post/iaijutsu_impact.json"), "iaijutsu_impact", 2);
+        IAIJUTSU_IMPACT(new ResourceLocation(GooseCuriosMod.MOD_ID, "shaders/post/iaijutsu_impact.json"), "iaijutsu_impact", 2),
+        PLAYBOOK_FINALE(new ResourceLocation(GooseCuriosMod.MOD_ID, "shaders/post/playbook_finale.json"), "playbook_finale", 2);
 
         private final ResourceLocation shader;
         private final String nameFragment;
@@ -85,7 +86,7 @@ public final class BondWillPostEffectCoordinator {
     }
 
     public static void request(Minecraft minecraft, Effect effect) {
-        if (effect == Effect.IAIJUTSU_IMPACT && isExternalShaderModLoaded()) {
+        if ((effect == Effect.IAIJUTSU_IMPACT || effect == Effect.PLAYBOOK_FINALE) && isExternalShaderModLoaded()) {
             return;
         }
         effect.requested = true;

@@ -47,7 +47,6 @@ public final class ThousandMasksConfig extends BaseGooseConfig {
     public static final ForgeConfigSpec.IntValue FINALE_COOLDOWN_TICKS;
     public static final ForgeConfigSpec.DoubleValue FINALE_MANA_RESTORE_RATIO;
     public static final ForgeConfigSpec.IntValue FINALE_SOUL_RESTORE_AMOUNT;
-    public static final ForgeConfigSpec.DoubleValue FINALE_COOLDOWN_REDUCTION_RATIO;
     public static final ForgeConfigSpec.DoubleValue MIN_MELEE_ATTACK_STRENGTH;
     public static final ForgeConfigSpec.DoubleValue MIN_ARROW_SPEED;
 
@@ -123,14 +122,11 @@ public final class ThousandMasksConfig extends BaseGooseConfig {
         addComment(builder, "【终幕谢礼】资源回流与聚光轰击的最小冷却时间（tick）。");
         FINALE_COOLDOWN_TICKS = builder.defineInRange("finale_cooldown_ticks", 160, 0, 2400);
 
-        addComment(builder, "【终幕谢礼】回复铁之咒语最大法力值的比例（0.25 表示 25%）。");
+        addComment(builder, "【终幕谢礼】收丝时每枚翻面为【铁咒】的面具回复该比例一半的最大法力值（0.25 表示每枚回复 12.5%）。");
         FINALE_MANA_RESTORE_RATIO = builder.defineInRange("finale_mana_restore_ratio", 0.25D, 0.0D, 1.0D);
 
-        addComment(builder, "【终幕谢礼】回复诡厄巫法灵魂能量的点数。");
+        addComment(builder, "【终幕谢礼】收丝时每枚翻面为【诡术】的面具回复该点数一半的灵魂能量（250 表示每枚回复 125 点）。");
         FINALE_SOUL_RESTORE_AMOUNT = builder.defineInRange("finale_soul_restore_amount", 250, 0, 100000);
-
-        addComment(builder, "【终幕谢礼】缩短当前冷却中铁魔法与原版物品剩余冷却的比例（0.20 表示 20%）。");
-        FINALE_COOLDOWN_REDUCTION_RATIO = builder.defineInRange("finale_cooldown_reduction_ratio", 0.20D, 0.0D, 1.0D);
 
         addComment(builder, "【白刃】流派判定有效主动挥砍所需的最低蓄力比例（0.80 表示 80% 满蓄）。");
         MIN_MELEE_ATTACK_STRENGTH = builder.defineInRange("min_melee_attack_strength", 0.80D, 0.0D, 1.0D);

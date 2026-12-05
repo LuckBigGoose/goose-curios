@@ -3,7 +3,6 @@ package com.luckgoose.goosecurios.compat.playbook;
 import com.luckgoose.goosecurios.combat.CombatStyle;
 import com.luckgoose.goosecurios.compat.malum.UndertakerHooks;
 import com.luckgoose.goosecurios.compat.receiver.GunWitchsReceiverEventHandler;
-import com.luckgoose.goosecurios.compat.slashblade.IaijutsuEventHandler;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerPlayer;
@@ -43,9 +42,6 @@ public final class PlaybookStyleResolver {
     }
 
     public static void registerModBridges() {
-        if (isModLoaded("tacz")) {
-            PlaybookTaczBridge.registerEvents();
-        }
         if (isModLoaded("goety")) {
             PlaybookGoetyBridge.registerEvents();
         }
@@ -54,6 +50,12 @@ public final class PlaybookStyleResolver {
     public static void clearPlayerModState(java.util.UUID playerUuid) {
         if (isModLoaded("goety")) {
             PlaybookGoetyBridge.clearPlayer(playerUuid);
+        }
+    }
+
+    public static void clearAllModState() {
+        if (isModLoaded("goety")) {
+            PlaybookGoetyBridge.clearAll();
         }
     }
 
@@ -72,24 +74,21 @@ public final class PlaybookStyleResolver {
         return null;
     }
 
-    @Nullable
-    public static CombatStyle resolveMainHandMeleeStyle(ServerPlayer player) {
-        if (isModLoaded("slashblade") && PlaybookSlashBladeBridge.isHoldingSlashBlade(player)) {
-            return CombatStyle.SLASHBLADE;
+    public static void restoreIronsFinaleMana(ServerPlayer player, double manaRatio) {
+        if (isModLoaded("irons_spellbooks")) {
+            PlaybookIronsBridge.restoreMana(player, manaRatio);
         }
-        return CombatStyle.VANILLA_MELEE;
     }
 
-    public static void applyFinaleModRewards(ServerPlayer player, PlaybookState.Params params) {
-        if (isModLoaded("irons_spellbooks")) {
-            PlaybookIronsBridge.applyFinaleReward(
-                    player,
-                    params.finaleManaRestoreRatio(),
-                    params.finaleCooldownReductionRatio()
-            );
-        }
+    public static void restoreGoetySouls(ServerPlayer player, int amount) {
         if (isModLoaded("goety")) {
-            PlaybookGoetyBridge.restoreSoulEnergy(player, params.finaleSoulRestoreAmount());
+            PlaybookGoetyBridge.restoreSoulEnergy(player, amount);
+        }
+    }
+
+    public static void restoreRoughBladeIntent(ServerPlayer player, double maxRatio) {
+        if (isModLoaded("rough_blade") || isModLoaded("legendary_slash")) {
+            PlaybookRoughBladeBridge.restoreSwordIntent(player, maxRatio);
         }
     }
 
@@ -107,8 +106,7 @@ public final class PlaybookStyleResolver {
             return Classification.EXCLUDED;
         }
         if (GunWitchsReceiverEventHandler.isChainSpellDamage(source)
-                || UndertakerHooks.isInChainDamage()
-                || IaijutsuEventHandler.isInAfterimage()) {
+                || UndertakerHooks.isInChainDamage()) {
             return Classification.EXCLUDED;
         }
 

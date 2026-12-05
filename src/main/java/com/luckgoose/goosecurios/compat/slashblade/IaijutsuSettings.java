@@ -6,7 +6,7 @@ import net.minecraft.world.item.ItemStack;
 import java.util.List;
 
 /**
- * 寸鞘·明镜见切饰品客户端演出设置管理器（持久化在 ItemStack NBT 中，并可压缩为 9-bit 位掩码同步）。
+ * 寸鞘·明镜见切饰品客户端演出设置管理器（持久化在 ItemStack NBT 中，并可压缩为 11-bit 位掩码同步）。
  */
 public final class IaijutsuSettings {
     public static final String ROOT = "IaijutsuSettings";
@@ -20,6 +20,8 @@ public final class IaijutsuSettings {
     public static final String NORMAL_SOUND = "NormalSound";
     public static final String STACK_CHIME_SOUND = "StackChimeSound";
     public static final String HUD_DISPLAY = "HudDisplay";
+    public static final String SIMPLIFY_ALL_VFX = "SimplifyAllVfx";
+    public static final String TARGET_ECHO_VFX = "TargetEchoVfx";
 
     public static final List<String> ORDERED_KEYS = List.of(
             PARRY_VFX_MASTER,
@@ -30,7 +32,9 @@ public final class IaijutsuSettings {
             PRECISE_SOUND,
             NORMAL_SOUND,
             STACK_CHIME_SOUND,
-            HUD_DISPLAY
+            HUD_DISPLAY,
+            SIMPLIFY_ALL_VFX,
+            TARGET_ECHO_VFX
     );
 
     public static final int BIT_PARRY_VFX_MASTER = 1 << 0;
@@ -42,9 +46,11 @@ public final class IaijutsuSettings {
     public static final int BIT_NORMAL_SOUND = 1 << 6;
     public static final int BIT_STACK_CHIME_SOUND = 1 << 7;
     public static final int BIT_HUD_DISPLAY = 1 << 8;
+    public static final int BIT_SIMPLIFY_ALL_VFX = 1 << 9;
+    public static final int BIT_TARGET_ECHO_VFX = 1 << 10;
 
     public static final int VALID_MASK = (1 << ORDERED_KEYS.size()) - 1;
-    public static final int DEFAULT_MASK = VALID_MASK;
+    public static final int DEFAULT_MASK = VALID_MASK & ~BIT_SIMPLIFY_ALL_VFX;
 
     private IaijutsuSettings() {
     }
@@ -85,6 +91,14 @@ public final class IaijutsuSettings {
         return getBoolean(stack, HUD_DISPLAY);
     }
 
+    public static boolean isSimplifyAllVfxEnabled(ItemStack stack) {
+        return getBoolean(stack, SIMPLIFY_ALL_VFX);
+    }
+
+    public static boolean isTargetEchoVfxEnabled(ItemStack stack) {
+        return getBoolean(stack, TARGET_ECHO_VFX);
+    }
+
     public static void setParryVfxMasterEnabled(ItemStack stack, boolean enabled) {
         setBoolean(stack, PARRY_VFX_MASTER, enabled);
     }
@@ -121,11 +135,19 @@ public final class IaijutsuSettings {
         setBoolean(stack, HUD_DISPLAY, enabled);
     }
 
+    public static void setSimplifyAllVfxEnabled(ItemStack stack, boolean enabled) {
+        setBoolean(stack, SIMPLIFY_ALL_VFX, enabled);
+    }
+
+    public static void setTargetEchoVfxEnabled(ItemStack stack, boolean enabled) {
+        setBoolean(stack, TARGET_ECHO_VFX, enabled);
+    }
+
     public static void writeDefaultsIfMissing(ItemStack stack) {
         CompoundTag settings = getOrCreateSettings(stack);
         for (String key : ORDERED_KEYS) {
             if (!settings.contains(key)) {
-                settings.putBoolean(key, true);
+                settings.putBoolean(key, defaultValueForKey(key));
             }
         }
     }
@@ -156,7 +178,7 @@ public final class IaijutsuSettings {
         int mask = 0;
         for (int i = 0; i < ORDERED_KEYS.size(); i++) {
             String key = ORDERED_KEYS.get(i);
-            boolean enabled = !source.contains(key) || source.getBoolean(key);
+            boolean enabled = source.contains(key) ? source.getBoolean(key) : defaultValueForKey(key);
             if (enabled) {
                 mask |= (1 << i);
             }
@@ -215,10 +237,22 @@ public final class IaijutsuSettings {
         return (mask & BIT_HUD_DISPLAY) != 0;
     }
 
+    public static boolean isSimplifyAllVfxEnabled(int mask) {
+        return (mask & BIT_SIMPLIFY_ALL_VFX) != 0;
+    }
+
+    public static boolean isTargetEchoVfxEnabled(int mask) {
+        return isParryVfxMasterEnabled(mask) && (mask & BIT_TARGET_ECHO_VFX) != 0;
+    }
+
+    private static boolean defaultValueForKey(String key) {
+        return !SIMPLIFY_ALL_VFX.equals(key);
+    }
+
     private static boolean getBoolean(ItemStack stack, String key) {
         CompoundTag settings = getOrCreateSettings(stack);
         if (!settings.contains(key)) {
-            settings.putBoolean(key, true);
+            settings.putBoolean(key, defaultValueForKey(key));
         }
         return settings.getBoolean(key);
     }

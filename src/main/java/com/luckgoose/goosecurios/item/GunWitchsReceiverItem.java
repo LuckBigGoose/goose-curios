@@ -32,11 +32,6 @@ public class GunWitchsReceiverItem extends Item implements ICurioItem {
     }
 
     @Override
-    public boolean canEquipFromUse(SlotContext slotContext, ItemStack stack) {
-        return true;
-    }
-
-    @Override
     public void onEquip(SlotContext context, ItemStack previous, ItemStack stack) {
         requestRefresh(context);
     }

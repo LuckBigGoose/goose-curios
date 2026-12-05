@@ -1,18 +1,17 @@
 package com.luckgoose.goosecurios.compat.playbook;
 
+import com.luckgoose.goosecurios.compat.irons.IronsCompat;
 import io.redspace.ironsspellbooks.api.magic.MagicData;
 import io.redspace.ironsspellbooks.api.registry.AttributeRegistry;
-import io.redspace.ironsspellbooks.capabilities.magic.CooldownInstance;
-import io.redspace.ironsspellbooks.capabilities.magic.PlayerCooldowns;
 import io.redspace.ironsspellbooks.damage.SpellDamageSource;
 import io.redspace.ironsspellbooks.entity.mobs.MagicSummon;
-import io.redspace.ironsspellbooks.network.ClientboundSyncMana;
-import io.redspace.ironsspellbooks.setup.Messages;
+import io.redspace.ironsspellbooks.entity.spells.AbstractConeProjectile;
+import io.redspace.ironsspellbooks.entity.spells.AbstractMagicProjectile;
+import io.redspace.ironsspellbooks.entity.spells.AbstractShieldEntity;
+import io.redspace.ironsspellbooks.entity.spells.AoeEntity;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.damagesource.DamageSource;
-
-import java.util.Iterator;
-import java.util.Map;
+import net.minecraft.world.entity.Entity;
 
 /**
  * 铁之咒语隔离桥接类（仅在确认加载 {@code irons_spellbooks} 时类加载）。
@@ -27,10 +26,20 @@ final class PlaybookIronsBridge {
     }
 
     static boolean isIronsSpellDamage(DamageSource source) {
-        if (source == null || source.getDirectEntity() instanceof MagicSummon) {
+        if (source == null) {
+            return false;
+        }
+        Entity direct = source.getDirectEntity();
+        if (direct instanceof MagicSummon) {
             return false;
         }
         if (source instanceof SpellDamageSource) {
+            return true;
+        }
+        if (direct instanceof AbstractMagicProjectile
+                || direct instanceof AoeEntity
+                || direct instanceof AbstractConeProjectile
+                || direct instanceof AbstractShieldEntity) {
             return true;
         }
         return source.typeHolder().unwrapKey()
@@ -38,43 +47,20 @@ final class PlaybookIronsBridge {
                 .orElse(false);
     }
 
-    static void applyFinaleReward(ServerPlayer player, double manaRestoreRatio, double cooldownReductionRatio) {
+    static void restoreMana(ServerPlayer player, double manaRestoreRatio) {
+        if (manaRestoreRatio <= 0.0D) {
+            return;
+        }
         try {
             MagicData magicData = MagicData.getPlayerMagicData(player);
-            if (magicData == null) {
+            if (magicData == null || !AttributeRegistry.MAX_MANA.isPresent()) {
                 return;
             }
-
-            if (manaRestoreRatio > 0.0D && AttributeRegistry.MAX_MANA.isPresent()) {
-                double maxMana = player.getAttributeValue(AttributeRegistry.MAX_MANA.get());
-                if (maxMana > 0.0D) {
-                    float restored = (float) Math.min(maxMana, magicData.getMana() + maxMana * manaRestoreRatio);
-                    magicData.setMana(restored);
-                    Messages.sendToPlayer(new ClientboundSyncMana(magicData), player);
-                }
-            }
-
-            if (cooldownReductionRatio > 0.0D) {
-                PlayerCooldowns cooldowns = magicData.getPlayerCooldowns();
-                Map<String, CooldownInstance> map = cooldowns.getSpellCooldowns();
-                if (map != null && !map.isEmpty()) {
-                    boolean changed = false;
-                    Iterator<Map.Entry<String, CooldownInstance>> it = map.entrySet().iterator();
-                    while (it.hasNext()) {
-                        CooldownInstance inst = it.next().getValue();
-                        int rem = inst.getCooldownRemaining();
-                        if (rem <= 0) {
-                            continue;
-                        }
-                        int cut = Math.max(1, (int) Math.round(rem * cooldownReductionRatio));
-                        if (cooldowns.decrementCooldown(inst, cut)) {
-                            it.remove();
-                        }
-                        changed = true;
-                    }
-                    if (changed) {
-                        cooldowns.syncToPlayer(player);
-                    }
+            double maxMana = player.getAttributeValue(AttributeRegistry.MAX_MANA.get());
+            if (maxMana > 0.0D) {
+                float delta = (float) Math.min(Math.max(0.0D, maxMana - magicData.getMana()), maxMana * manaRestoreRatio);
+                if (delta > 0.0F) {
+                    IronsCompat.restoreManaSafely(player, delta);
                 }
             }
         } catch (Throwable ignored) {

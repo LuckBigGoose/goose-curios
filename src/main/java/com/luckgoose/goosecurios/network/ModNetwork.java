@@ -17,7 +17,7 @@ import java.util.Optional;
  */
 public class ModNetwork {
 
-    private static final String PROTOCOL_VERSION = "21";
+    private static final String PROTOCOL_VERSION = "24";
     private static final Logger LOGGER = LoggerFactory.getLogger(ModNetwork.class);
 
     public static final SimpleChannel CHANNEL = NetworkRegistry.newSimpleChannel(
@@ -113,6 +113,9 @@ public class ModNetwork {
             CHANNEL.registerMessage(id++, PlaybookFxPacket.class,
                     PlaybookFxPacket::encode, PlaybookFxPacket::decode,
                     PlaybookFxPacket::handle, Optional.of(NetworkDirection.PLAY_TO_CLIENT));
+            CHANNEL.registerMessage(id++, CurioConfigSyncPacket.class,
+                    CurioConfigSyncPacket::encode, CurioConfigSyncPacket::decode,
+                    CurioConfigSyncPacket::handle, Optional.of(NetworkDirection.PLAY_TO_CLIENT));
             LOGGER.info("Successfully registered {} network packets", id);
         } catch (Exception e) {
             LOGGER.error("Failed to register network packets", e);

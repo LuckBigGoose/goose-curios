@@ -29,8 +29,7 @@ public class GooseCuriosMixinPlugin implements IMixinConfigPlugin {
     @Override
     public boolean shouldApplyMixin(String targetClassName, String mixinClassName) {
         if (mixinClassName.contains(".irons.")) {
-            LoadingModList modList = FMLLoader.getLoadingModList();
-            return modList != null && modList.getModFileById("irons_spellbooks") != null;
+            return hasModAndTargetClass("irons_spellbooks", targetClassName);
         }
         if (mixinClassName.endsWith("MalumIronsSpellsCompatMixin")) {
             LoadingModList modList = FMLLoader.getLoadingModList();
@@ -43,26 +42,35 @@ public class GooseCuriosMixinPlugin implements IMixinConfigPlugin {
             return modList != null && modList.getModFileById("malum") != null;
         }
         if (mixinClassName.contains(".goety.")) {
-            LoadingModList modList = FMLLoader.getLoadingModList();
-            return modList != null && modList.getModFileById("goety") != null;
+            return hasModAndTargetClass("goety", targetClassName);
+        }
+        if (mixinClassName.contains(".champions.")) {
+            return hasModAndTargetClass("champions", targetClassName);
+        }
+        if (mixinClassName.contains(".elementalcombat.")) {
+            return hasModAndTargetClass("elementalcombat", targetClassName);
         }
         if (mixinClassName.contains(".slashblade.")) {
-            LoadingModList modList = FMLLoader.getLoadingModList();
-            if (modList == null) {
-                return false;
-            }
-            ModFileInfo modFile = modList.getModFileById("slashblade");
-            if (modFile == null) {
-                return false;
-            }
-            try {
-                Path targetPath = modFile.getFile().findResource(targetClassName.replace('.', '/') + ".class");
-                return targetPath != null && Files.exists(targetPath);
-            } catch (Throwable ignored) {
-                return true;
-            }
+            return hasModAndTargetClass("slashblade", targetClassName);
         }
         return true;
+    }
+
+    private static boolean hasModAndTargetClass(String modId, String targetClassName) {
+        LoadingModList modList = FMLLoader.getLoadingModList();
+        if (modList == null) {
+            return false;
+        }
+        ModFileInfo modFile = modList.getModFileById(modId);
+        if (modFile == null) {
+            return false;
+        }
+        try {
+            Path targetPath = modFile.getFile().findResource(targetClassName.replace('.', '/') + ".class");
+            return targetPath != null && Files.exists(targetPath);
+        } catch (Throwable ignored) {
+            return true;
+        }
     }
 
     @Override

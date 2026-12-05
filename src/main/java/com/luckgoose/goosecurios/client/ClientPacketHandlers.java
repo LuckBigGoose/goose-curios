@@ -93,4 +93,9 @@ public final class ClientPacketHandlers {
     public static void handlePlaybookFx(com.luckgoose.goosecurios.network.PlaybookFxPacket packet) {
         PlaybookClientDisplay.acceptFx(packet);
     }
+
+    public static void handleCurioConfigSync(com.luckgoose.goosecurios.network.CurioConfigSyncPacket packet) {
+        com.luckgoose.goosecurios.compat.slashblade.IaijutsuIroncladState.setClientParams(packet.iaijutsuParams());
+        com.luckgoose.goosecurios.compat.playbook.PlaybookState.setClientParams(packet.playbookParams());
+    }
 }

@@ -4,9 +4,13 @@ import com.luckgoose.goosecurios.compat.irons.BookburnerHooks;
 import com.luckgoose.goosecurios.compat.irons.IronsCompat;
 import io.redspace.ironsspellbooks.api.magic.MagicData;
 import io.redspace.ironsspellbooks.api.spells.AbstractSpell;
+import io.redspace.ironsspellbooks.api.spells.CastResult;
 import io.redspace.ironsspellbooks.api.spells.CastSource;
 import io.redspace.ironsspellbooks.api.spells.CastType;
+import io.redspace.ironsspellbooks.capabilities.magic.PlayerCooldowns;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.level.Level;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Pseudo;
@@ -18,12 +22,11 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 /**
- * 【无声渎神 & 零距殉爆】：
+ * 【无声渎神 / 零距殉爆 / 魔力逆流】：
  * <ul>
- *   <li>拦截 {@code AbstractSpell#getEffectiveCastTime} 及 {@code attemptInitiateCast} 内的虚方法调用点，
- *       确保「地狱浮现 (Raise Hell)」「炽焰斩击」「神圣打击」「践踏」「投矛」等直接重写了
- *       {@code getEffectiveCastTime} 的子类法术同样 100% 强制 0 秒瞬发；</li>
- *   <li>在 {@code onCast} 入口校验目标锁定类法术（如枯萎术、迟缓、念力等），超出最大有效射程时直接消散失效。</li>
+ *   <li>强制将 {@link CastType#LONG} 需吟唱铁魔法的有效施法时间归零（含重写 {@code getEffectiveCastTime} 的子类）；</li>
+ *   <li>在 {@code canBeCastedBy} 内校验冷却赊法所需生命值：不足时静默拒绝并播放音效提示，足够时仅放行冷却判定，保留法力校验（完整兼容 {@code goety_iron}）与冒险模式限制；</li>
+ *   <li>在 {@code castSpell} 入口兜底校验生命值，并在调用 {@code onCast} 前拦截超距目标/区域锁定类法术及维护调用栈作用域。</li>
  * </ul>
  */
 @Pseudo
@@ -33,7 +36,7 @@ public abstract class IronsAbstractSpellMixin {
     @Shadow
     public abstract CastType getCastType();
 
-    @Inject(method = "getEffectiveCastTime", at = @At("HEAD"), cancellable = true)
+    @Inject(method = "getEffectiveCastTime", at = @At("HEAD"), cancellable = true, require = 0)
     private void goose_curios$forceInstantCast(int spellLevel, LivingEntity entity, CallbackInfoReturnable<Integer> cir) {
         if (this.getCastType() == CastType.LONG && BookburnerHooks.isInstantCastActive(entity)) {
             cir.setReturnValue(0);
@@ -55,12 +58,63 @@ public abstract class IronsAbstractSpellMixin {
         return spell.getEffectiveCastTime(spellLevel, entity);
     }
 
-    @Inject(method = "onCast", at = @At("HEAD"), cancellable = true, require = 0)
-    private void goose_curios$dissipateOutOfRangeTargetCast(Level level, int spellLevel, LivingEntity entity,
-                                                            CastSource castSource, MagicData playerMagicData,
-                                                            CallbackInfo ci) {
-        if (IronsCompat.shouldCancelOutOfRangeTargetCast(this, level, entity, playerMagicData)) {
+    @Inject(method = "canBeCastedBy", at = @At("HEAD"), cancellable = true, require = 0)
+    private void goose_curios$rejectInsufficientHpCooldownBorrow(int spellLevel, CastSource castSource,
+                                                                 MagicData playerMagicData, Player player,
+                                                                 CallbackInfoReturnable<CastResult> cir) {
+        if (IronsCompat.shouldRejectInsufficientHpBorrow(this, castSource, playerMagicData, player)) {
+            cir.setReturnValue(new CastResult(CastResult.Type.FAILURE));
+        }
+    }
+
+    @Redirect(
+            method = "canBeCastedBy",
+            at = @At(
+                    value = "INVOKE",
+                    target = "Lio/redspace/ironsspellbooks/capabilities/magic/PlayerCooldowns;isOnCooldown(Lio/redspace/ironsspellbooks/api/spells/AbstractSpell;)Z"
+            ),
+            require = 0
+    )
+    private boolean goose_curios$allowCooldownBorrowCast(PlayerCooldowns cooldowns, AbstractSpell spell,
+                                                         int spellLevel, CastSource castSource,
+                                                         MagicData playerMagicData, Player player) {
+        if (BookburnerHooks.isCooldownBorrowActive(player)) {
+            if (player.level().isClientSide() && IronsCompat.shouldRejectClientCooldownBorrow(cooldowns, spell, player)) {
+                return true;
+            }
+            return false;
+        }
+        return cooldowns.isOnCooldown(spell);
+    }
+
+    @Inject(method = "castSpell", at = @At("HEAD"), cancellable = true, require = 0)
+    private void goose_curios$guardCastSpellInsufficientHp(Level level, int spellLevel, ServerPlayer serverPlayer,
+                                                           CastSource castSource, boolean triggerCooldown,
+                                                           CallbackInfo ci) {
+        if (IronsCompat.shouldRejectCastForInsufficientHp(this, serverPlayer, castSource)) {
             ci.cancel();
+        }
+    }
+
+    @Redirect(
+            method = "castSpell",
+            at = @At(
+                    value = "INVOKE",
+                    target = "Lio/redspace/ironsspellbooks/api/spells/AbstractSpell;onCast(Lnet/minecraft/world/level/Level;ILnet/minecraft/world/entity/LivingEntity;Lio/redspace/ironsspellbooks/api/spells/CastSource;Lio/redspace/ironsspellbooks/api/magic/MagicData;)V"
+            ),
+            require = 0
+    )
+    private void goose_curios$guardAndScopeOnCast(AbstractSpell spell, Level level, int spellLevel,
+                                                  LivingEntity entity, CastSource castSource,
+                                                  MagicData playerMagicData) {
+        if (IronsCompat.shouldCancelOutOfRangeTargetCast(spell, level, entity, playerMagicData)) {
+            return;
+        }
+        IronsCompat.enterOnCastScope(spell, spellLevel, entity);
+        try {
+            spell.onCast(level, spellLevel, entity, castSource, playerMagicData);
+        } finally {
+            IronsCompat.exitOnCastScope();
         }
     }
 }

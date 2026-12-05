@@ -5,7 +5,9 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.Level;
 import net.minecraftforge.fml.ModList;
 import org.jetbrains.annotations.Nullable;
 import org.slf4j.Logger;
@@ -69,6 +71,18 @@ public final class SlashBladeCompat {
         return isLoaded() && SlashBladeIaijutsuBridge.isBladeOnClick(player);
     }
 
+    public static boolean isAuthorizedCounterAttack(ServerPlayer player, boolean saAuthorized) {
+        return isLoaded() && SlashBladeIaijutsuBridge.isAuthorizedCounterAttack(player, saAuthorized);
+    }
+
+    public static boolean isCounterSaEntity(DamageSource source) {
+        return isLoaded() && SlashBladeIaijutsuBridge.isCounterSaEntity(source);
+    }
+
+    public static IaijutsuIroncladState.GuardGrade resolveCounterSaGrade(DamageSource source) {
+        return isLoaded() ? SlashBladeIaijutsuBridge.resolveCounterSaGrade(source) : IaijutsuIroncladState.GuardGrade.NONE;
+    }
+
     public static double getCounterSaEntityMultiplier(DamageSource source) {
         return isLoaded() ? SlashBladeIaijutsuBridge.getCounterSaEntityMultiplier(source) : 1.0D;
     }
@@ -85,16 +99,42 @@ public final class SlashBladeCompat {
         }
     }
 
-    public static void freezeConcentrationDecay(ServerPlayer player) {
+    public enum RankTarget {
+        PRESERVE,
+        SS,
+        SSS
+    }
+
+    public static boolean maintainConcentrationRank(ServerPlayer player, boolean wasFrozen, int pointsToAdd,
+                                                    boolean holdActive, boolean heartbeatSync) {
+        return isLoaded() && SlashBladeIaijutsuBridge.maintainConcentrationRank(
+                player, wasFrozen, pointsToAdd, holdActive, heartbeatSync);
+    }
+
+    public static void elevateConcentrationToTier(ServerPlayer player, RankTarget tier, boolean wasFrozen) {
         if (isLoaded()) {
-            SlashBladeIaijutsuBridge.freezeConcentrationDecay(player);
+            SlashBladeIaijutsuBridge.elevateConcentrationToTier(player, tier, wasFrozen);
         }
     }
 
-    public static void grantConcentrationPoints(ServerPlayer player, int points) {
+    public static long snapshotConcentrationBase(ServerPlayer player, boolean wasFrozen) {
+        return isLoaded() ? SlashBladeIaijutsuBridge.snapshotConcentrationBase(player, wasFrozen) : -1L;
+    }
+
+    public static void restoreAndElevateConcentration(ServerPlayer player, long basePoints, RankTarget tier) {
         if (isLoaded()) {
-            SlashBladeIaijutsuBridge.grantConcentrationPoints(player, points);
+            SlashBladeIaijutsuBridge.restoreAndElevateConcentration(player, basePoints, tier);
         }
+    }
+
+    public static boolean tickClientConcentrationFreeze(Player player, boolean shouldFreeze,
+                                                        boolean wasClientFrozen, boolean holdActive) {
+        return isLoaded() && SlashBladeIaijutsuBridge.tickClientConcentrationFreeze(
+                player, shouldFreeze, wasClientFrozen, holdActive);
+    }
+
+    public static boolean advanceCounterSaTick(ServerPlayer player, int extraSteps) {
+        return isLoaded() && SlashBladeIaijutsuBridge.advanceCounterSaTick(player, extraSteps);
     }
 
     public static String triggerCounterSlashArt(ServerPlayer player, boolean perfectSa, @Nullable Entity fallbackTarget) {
@@ -108,8 +148,40 @@ public final class SlashBladeCompat {
     }
 
     public static void applyClientComboMotion(Entity entity, String comboId) {
+        applyClientComboMotion(entity, comboId, 0.0F);
+    }
+
+    public static void applyClientComboMotion(Entity entity, String comboId, float saSpeedBonus) {
         if (isLoaded() && comboId != null && !comboId.isEmpty()) {
-            SlashBladeIaijutsuBridge.applyClientComboMotion(entity, comboId);
+            SlashBladeIaijutsuBridge.applyClientComboMotion(entity, comboId, saSpeedBonus);
+        }
+    }
+
+    public static void tickClientCounterSaSpeeds(@Nullable Level level) {
+        if (isLoaded() && level != null) {
+            SlashBladeIaijutsuBridge.tickClientCounterSaSpeeds(level);
+        }
+    }
+
+    public static void removeClientSaSpeed(int entityId) {
+        if (isLoaded()) {
+            SlashBladeIaijutsuBridge.removeClientSaSpeed(entityId);
+        }
+    }
+
+    public static void clearClientSaSpeeds() {
+        if (isLoaded()) {
+            SlashBladeIaijutsuBridge.clearClientSaSpeeds();
+        }
+    }
+
+    public static boolean interruptComboForGuard(ServerPlayer player) {
+        return isLoaded() && SlashBladeIaijutsuBridge.interruptComboForGuard(player);
+    }
+
+    public static void interruptClientComboForGuard(Entity entity) {
+        if (isLoaded()) {
+            SlashBladeIaijutsuBridge.interruptClientComboForGuard(entity);
         }
     }
 }

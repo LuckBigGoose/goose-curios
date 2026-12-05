@@ -4,7 +4,7 @@ package com.luckgoose.goosecurios.client;
  * 准星下方多饰品 HUD 纵向区间动态让位协调器（零堆内存分配，每渲染帧重置）。
  * <p>
  * 当玩家仅激活单个饰品 HUD 时，保持其原始默认纵坐标不变；
- * 当同时激活多个准星下 HUD（如居合铁则 / 焚书者舌钉 / 枪巫机匣 / 千面戏谱 / 葬仪师提灯）时，
+ * 当同时激活多个准星下 HUD（如邦德的意志 / 枪巫机匣 / 葬仪师提灯）时，
  * 自动按实际渲染高度向下顺延避让，避免条块与数值重叠。
  */
 public final class CrosshairHudLayout {

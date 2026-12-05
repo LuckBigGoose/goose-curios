@@ -59,6 +59,10 @@ final class PlaybookGoetyBridge {
         RECENT_CAST_TICK.remove(playerUuid);
     }
 
+    static void clearAll() {
+        RECENT_CAST_TICK.clear();
+    }
+
     static boolean isSummonOrOwnedDamage(DamageSource source) {
         if (source == null) {
             return false;

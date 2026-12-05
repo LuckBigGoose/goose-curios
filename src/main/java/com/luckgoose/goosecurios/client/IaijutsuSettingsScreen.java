@@ -60,14 +60,16 @@ public class IaijutsuSettingsScreen extends Screen {
 
     enum SettingOption {
         PARRY_VFX_MASTER("01", "parry_vfx_master", "parry_vfx_master_hint", 1, true, false),
-        PERFECT_VFX("02", "perfect_vfx", "perfect_vfx_hint", 1, true, true),
-        PRECISE_VFX("03", "precise_vfx", "precise_vfx_hint", 1, true, true),
-        NORMAL_VFX("04", "normal_vfx", "normal_vfx_hint", 1, true, true),
-        PERFECT_SOUND("05", "perfect_sound", "perfect_sound_hint", 2, true, false),
-        PRECISE_SOUND("06", "precise_sound", "precise_sound_hint", 2, true, false),
-        NORMAL_SOUND("07", "normal_sound", "normal_sound_hint", 2, true, false),
-        STACK_CHIME_SOUND("08", "stack_chime_sound", "stack_chime_sound_hint", 2, true, false),
-        HUD_DISPLAY("09", "hud_display", "hud_display_hint", 2, true, false);
+        SIMPLIFY_ALL_VFX("02", "simplify_all_vfx", "simplify_all_vfx_hint", 1, false, true),
+        PERFECT_VFX("03", "perfect_vfx", "perfect_vfx_hint", 1, true, true),
+        PRECISE_VFX("04", "precise_vfx", "precise_vfx_hint", 1, true, true),
+        NORMAL_VFX("05", "normal_vfx", "normal_vfx_hint", 1, true, true),
+        TARGET_ECHO_VFX("06", "target_echo_vfx", "target_echo_vfx_hint", 1, true, true),
+        PERFECT_SOUND("07", "perfect_sound", "perfect_sound_hint", 2, true, false),
+        PRECISE_SOUND("08", "precise_sound", "precise_sound_hint", 2, true, false),
+        NORMAL_SOUND("09", "normal_sound", "normal_sound_hint", 2, true, false),
+        STACK_CHIME_SOUND("10", "stack_chime_sound", "stack_chime_sound_hint", 2, true, false),
+        HUD_DISPLAY("11", "hud_display", "hud_display_hint", 2, true, false);
 
         final String code;
         final String labelKey;
@@ -89,9 +91,11 @@ public class IaijutsuSettingsScreen extends Screen {
         boolean isEnabled(ItemStack stack) {
             return switch (this) {
                 case PARRY_VFX_MASTER -> IaijutsuSettings.isParryVfxMasterEnabled(stack);
+                case SIMPLIFY_ALL_VFX -> IaijutsuSettings.isSimplifyAllVfxEnabled(stack);
                 case PERFECT_VFX -> IaijutsuSettings.isPerfectVfxEnabled(stack);
                 case PRECISE_VFX -> IaijutsuSettings.isPreciseVfxEnabled(stack);
                 case NORMAL_VFX -> IaijutsuSettings.isNormalVfxEnabled(stack);
+                case TARGET_ECHO_VFX -> IaijutsuSettings.isTargetEchoVfxEnabled(stack);
                 case PERFECT_SOUND -> IaijutsuSettings.isPerfectSoundEnabled(stack);
                 case PRECISE_SOUND -> IaijutsuSettings.isPreciseSoundEnabled(stack);
                 case NORMAL_SOUND -> IaijutsuSettings.isNormalSoundEnabled(stack);
@@ -103,9 +107,11 @@ public class IaijutsuSettingsScreen extends Screen {
         void setEnabled(ItemStack stack, boolean enabled) {
             switch (this) {
                 case PARRY_VFX_MASTER -> IaijutsuSettings.setParryVfxMasterEnabled(stack, enabled);
+                case SIMPLIFY_ALL_VFX -> IaijutsuSettings.setSimplifyAllVfxEnabled(stack, enabled);
                 case PERFECT_VFX -> IaijutsuSettings.setPerfectVfxEnabled(stack, enabled);
                 case PRECISE_VFX -> IaijutsuSettings.setPreciseVfxEnabled(stack, enabled);
                 case NORMAL_VFX -> IaijutsuSettings.setNormalVfxEnabled(stack, enabled);
+                case TARGET_ECHO_VFX -> IaijutsuSettings.setTargetEchoVfxEnabled(stack, enabled);
                 case PERFECT_SOUND -> IaijutsuSettings.setPerfectSoundEnabled(stack, enabled);
                 case PRECISE_SOUND -> IaijutsuSettings.setPreciseSoundEnabled(stack, enabled);
                 case NORMAL_SOUND -> IaijutsuSettings.setNormalSoundEnabled(stack, enabled);
@@ -562,7 +568,9 @@ public class IaijutsuSettingsScreen extends Screen {
             int right = i == segments - 1 ? x + w : Math.min(x + w, sx + segW);
             boolean muted = all[i].controlledByVfxMaster && !vfxMasterOn;
             float on = muted ? 0.0F : toggleAnim[i];
-            int litColor = all[i] == SettingOption.PERFECT_VFX || all[i] == SettingOption.PERFECT_SOUND ? GOLD : COMPLETE;
+            int litColor = all[i] == SettingOption.PERFECT_VFX || all[i] == SettingOption.PERFECT_SOUND
+                    ? GOLD
+                    : (all[i] == SettingOption.SIMPLIFY_ALL_VFX ? ACCENT : COMPLETE);
             int fill = lerpColor(LED_EMPTY, litColor, on);
             if (i == hoveredRowIndex) {
                 fill = lerpColor(fill, 0xFFFFFFFF, 0.25F);
@@ -677,7 +685,9 @@ public class IaijutsuSettingsScreen extends Screen {
         float hover = rowHoverAnim[idx];
         float on = toggleAnim[idx];
         boolean masterMuted = option.controlledByVfxMaster && !isOptionEnabled(SettingOption.PARRY_VFX_MASTER);
-        int activeAccent = (option == SettingOption.PERFECT_VFX || option == SettingOption.PERFECT_SOUND) ? GOLD : COMPLETE;
+        int activeAccent = (option == SettingOption.PERFECT_VFX || option == SettingOption.PERFECT_SOUND)
+                ? GOLD
+                : (option == SettingOption.SIMPLIFY_ALL_VFX ? ACCENT : COMPLETE);
         int effectiveAccent = masterMuted ? MUTED_OVERRIDE : activeAccent;
 
         int bg = lerpColor(ROW_BG, ROW_HOVER, hover);

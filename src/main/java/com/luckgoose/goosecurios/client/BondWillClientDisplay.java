@@ -182,7 +182,7 @@ public class BondWillClientDisplay {
         int height = minecraft.getWindow().getGuiScaledHeight();
         String text = cooldownTicks > 0 ? String.format(Locale.ROOT, "%ds", Math.max(1, (cooldownTicks + 19) / 20)) : Component.translatable("hud.goose_curios.bond_will.ready").getString();
         int x = width - 117;
-        int y = height - 58;
+        int y = BottomRightHudLayout.allocate(height - 58, 12);
         int textColor = cooldownTicks > 0 ? 0xFFFF7777 : 0xFFFFE680;
         PoseStack pose = graphics.pose();
         pose.pushPose();

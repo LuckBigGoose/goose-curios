@@ -4,7 +4,7 @@ import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.player.Player;
 
 /**
- * 供 Mixin 调用的轻量安全钩子门面。
+ * 供 Mixin 调用的轻量安全钩子门面（双端安全，不直接引用客户端类）。
  */
 public final class BookburnerHooks {
 
@@ -16,8 +16,12 @@ public final class BookburnerHooks {
             return false;
         }
         if (player.level().isClientSide()) {
-            return BookburnerState.isClientLocalEquipped();
+            return player.isLocalPlayer() && BookburnerState.isClientLocalEquipped();
         }
         return BookburnerState.isServerEquipped(player.getUUID());
+    }
+
+    public static boolean isCooldownBorrowActive(LivingEntity entity) {
+        return isInstantCastActive(entity);
     }
 }

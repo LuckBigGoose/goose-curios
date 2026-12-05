@@ -6,12 +6,14 @@ import com.luckgoose.goosecurios.util.ComponentUtils;
 import net.minecraft.ChatFormatting;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.TooltipFlag;
 import net.minecraft.world.level.Level;
 import net.minecraftforge.fml.loading.FMLEnvironment;
 import org.jetbrains.annotations.Nullable;
+import top.theillusivec4.curios.api.CuriosApi;
 import top.theillusivec4.curios.api.SlotContext;
 import top.theillusivec4.curios.api.type.capability.ICurioItem;
 
@@ -33,8 +35,21 @@ public class IaijutsuIroncladItem extends Item implements ICurioItem {
     }
 
     @Override
+    public boolean canEquip(SlotContext slotContext, ItemStack stack) {
+        LivingEntity entity = slotContext.entity();
+        if (entity == null) {
+            return true;
+        }
+        return CuriosApi.getCuriosInventory(entity)
+                .map(inv -> inv.findCurios(this).stream().noneMatch(existing ->
+                        !(existing.slotContext().identifier().equals(slotContext.identifier())
+                                && existing.slotContext().index() == slotContext.index())))
+                .orElse(true);
+    }
+
+    @Override
     public boolean canEquipFromUse(SlotContext slotContext, ItemStack stack) {
-        return true;
+        return canEquip(slotContext, stack);
     }
 
     @Override
@@ -94,7 +109,10 @@ public class IaijutsuIroncladItem extends Item implements ICurioItem {
     }
 
     private void addDetailedTooltip(List<Component> tooltip) {
-        IaijutsuIroncladState.Params params = IaijutsuIroncladState.Params.fromConfig();
+        addDetailedTooltip(tooltip, IaijutsuIroncladState.getClientParams());
+    }
+
+    public static void addDetailedTooltip(List<Component> tooltip, IaijutsuIroncladState.Params params) {
         int perfTicks = params.perfectWindowTicks();
         int precTicks = Math.max(perfTicks + 1, params.preciseWindowTicks());
 
@@ -118,14 +136,28 @@ public class IaijutsuIroncladItem extends Item implements ICurioItem {
                 ComponentUtils.gold(formatDurationSeconds(params.counterLeftClickWindowTicks()))));
         tooltip.add(Component.translatable("tooltip.goose_curios.iaijutsu_ironclad.ability.3.perfect",
                 ComponentUtils.gold(formatDurationSeconds(perfTicks))));
-        tooltip.add(Component.translatable("tooltip.goose_curios.iaijutsu_ironclad.ability.3.perfect_sub",
-                ComponentUtils.percent(params.perfectDamageBonusPerStack())));
+        String perfectSubKey = IaijutsuIroncladState.resolvePerfectSubTooltipKey(params);
+        if (params.perfectCounterSaSpeedBonus() > 1.0E-4D) {
+            tooltip.add(Component.translatable(perfectSubKey,
+                    ComponentUtils.percent(params.perfectDamageBonusPerStack()),
+                    ComponentUtils.percent(params.perfectCounterSaSpeedBonus())));
+        } else {
+            tooltip.add(Component.translatable(perfectSubKey,
+                    ComponentUtils.percent(params.perfectDamageBonusPerStack())));
+        }
         tooltip.add(Component.translatable("tooltip.goose_curios.iaijutsu_ironclad.ability.3.precise",
                 ComponentUtils.gold(formatDurationSeconds(perfTicks)),
                 ComponentUtils.gold(formatDurationSeconds(precTicks)),
                 ComponentUtils.percent(params.preciseDamageReduction())));
-        tooltip.add(Component.translatable("tooltip.goose_curios.iaijutsu_ironclad.ability.3.precise_sub",
-                ComponentUtils.percent(params.preciseDamageBonusPerStack())));
+        String preciseSubKey = IaijutsuIroncladState.resolvePreciseSubTooltipKey(params);
+        if (params.preciseCounterSaSpeedBonus() > 1.0E-4D) {
+            tooltip.add(Component.translatable(preciseSubKey,
+                    ComponentUtils.percent(params.preciseDamageBonusPerStack()),
+                    ComponentUtils.percent(params.preciseCounterSaSpeedBonus())));
+        } else {
+            tooltip.add(Component.translatable(preciseSubKey,
+                    ComponentUtils.percent(params.preciseDamageBonusPerStack())));
+        }
         tooltip.add(Component.translatable("tooltip.goose_curios.iaijutsu_ironclad.ability.3.normal",
                 ComponentUtils.gold(formatDurationSeconds(precTicks)),
                 ComponentUtils.percent(params.normalDamageReduction())));

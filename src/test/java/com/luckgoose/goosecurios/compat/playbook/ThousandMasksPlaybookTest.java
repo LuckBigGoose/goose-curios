@@ -6,6 +6,8 @@ import com.luckgoose.goosecurios.combat.CombatStyleAvailability;
 import com.luckgoose.goosecurios.compat.playbook.PlaybookState.Params;
 import com.luckgoose.goosecurios.compat.playbook.PlaybookState.PlayerData;
 import com.luckgoose.goosecurios.compat.playbook.PlaybookState.Tier;
+import com.luckgoose.goosecurios.compat.slashblade.IaijutsuIroncladState;
+import com.luckgoose.goosecurios.network.CurioConfigSyncPacket;
 import com.luckgoose.goosecurios.network.PlaybookFxPacket;
 import com.luckgoose.goosecurios.network.PlaybookSyncPacket;
 import io.netty.buffer.Unpooled;
@@ -124,7 +126,7 @@ class ThousandMasksPlaybookTest {
     }
 
     @Test
-    void multiHitWithinActWindowNeverFatiguesWhileOverstayingAppliesFatigueAndBlocksCrits() {
+    void multiHitWithinActWindowNeverFatiguesWhileOverstayingAppliesFatigueDamagePenalty() {
         PlayerData data = new PlayerData();
         long start = 500L;
 
@@ -145,12 +147,11 @@ class ThousandMasksPlaybookTest {
         assertEquals(24, data.remainingPatienceTicks(act2Tick, params));
         assertEquals(1.00F, act2.damageMultiplier(), 1.0E-4F);
 
-        // At +48 ticks: enters Act 3 -> Fatigue stack 1 (0.75x damage, crits/headshots suppressed)
+        // At +48 ticks: enters Act 3 -> Fatigue stack 1 (0.75x damage)
         long act3Tick = start + 48L;
         assertTrue(PlaybookState.wouldHitBeFatigued(data, CombatStyle.TACZ, act3Tick, params));
         var act3 = PlaybookState.onActiveHit(data, CombatStyle.TACZ, 80.0F, 5000.0F, 2, act3Tick, params);
         assertTrue(act3.fatigued());
-        assertTrue(act3.cancelCritical());
         assertEquals(0.75F, act3.damageMultiplier(), 1.0E-4F);
 
         // Act 4 -> 0.50x; Act 5 & Act 6 -> clamped at 0.25x floor
@@ -240,8 +241,10 @@ class ThousandMasksPlaybookTest {
 
         PlaybookSyncPacket sync = new PlaybookSyncPacket(true, Tier.SS.ordinal(),
                 CombatStyle.GOETY_FOCUS.ordinal(), 3, packed, 4, 1, 2, 36, 48, 0, 120, 1.70F);
-        PlaybookFxPacket fx = new PlaybookFxPacket(PlaybookFxPacket.Kind.GRAND_FINALE,
-                12.5D, 65.0D, -8.25D, 0xFFD966, Tier.SSS.ordinal());
+        PlaybookFxPacket fx = new PlaybookFxPacket(PlaybookFxPacket.Kind.FINALE_MASK_FLIP,
+                12.5D, 65.0D, -8.25D, 0x4DC8FF, CombatStyle.SLASHBLADE.ordinal(), 42, 3);
+        CurioConfigSyncPacket cfgSync = new CurioConfigSyncPacket(
+                IaijutsuIroncladState.Params.defaults(), Params.defaults());
 
         FriendlyByteBuf buf = new FriendlyByteBuf(Unpooled.buffer());
         try {
@@ -250,6 +253,9 @@ class ThousandMasksPlaybookTest {
 
             PlaybookFxPacket.encode(fx, buf);
             assertEquals(fx, PlaybookFxPacket.decode(buf));
+
+            CurioConfigSyncPacket.encode(cfgSync, buf);
+            assertEquals(cfgSync, CurioConfigSyncPacket.decode(buf));
         } finally {
             buf.release();
         }

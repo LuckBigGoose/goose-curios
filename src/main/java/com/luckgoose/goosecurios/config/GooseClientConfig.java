@@ -17,10 +17,10 @@ public class GooseClientConfig {
     public static final ForgeConfigSpec.IntValue NINE_CALAMITIES_HUD_Y;
     public static final ForgeConfigSpec.BooleanValue IAIJUTSU_HUD_ENABLED;
     public static final ForgeConfigSpec.BooleanValue IAIJUTSU_VFX_ENABLED;
+    public static final ForgeConfigSpec.BooleanValue IAIJUTSU_TARGET_ECHO_ENABLED;
     public static final ForgeConfigSpec.BooleanValue IAIJUTSU_HITLAG_ENABLED;
     public static final ForgeConfigSpec.BooleanValue IAIJUTSU_IMPACT_SHADER_ENABLED;
     public static final ForgeConfigSpec.DoubleValue IAIJUTSU_CAMERA_MOTION_STRENGTH;
-    public static final ForgeConfigSpec.BooleanValue BOOKBURNER_HUD_ENABLED;
     public static final ForgeConfigSpec.BooleanValue BOOKBURNER_VFX_ENABLED;
     public static final ForgeConfigSpec.BooleanValue UNDERTAKER_HUD_ENABLED;
     public static final ForgeConfigSpec.BooleanValue UNDERTAKER_VFX_ENABLED;
@@ -43,12 +43,12 @@ public class GooseClientConfig {
         builder.push("iaijutsu_ironclad");
         IAIJUTSU_HUD_ENABLED = builder.define("hud_enabled", true);
         IAIJUTSU_VFX_ENABLED = builder.define("vfx_enabled", true);
+        IAIJUTSU_TARGET_ECHO_ENABLED = builder.define("target_echo_enabled", true);
         IAIJUTSU_HITLAG_ENABLED = builder.define("hitlag_enabled", true);
         IAIJUTSU_IMPACT_SHADER_ENABLED = builder.define("impact_shader_enabled", true);
         IAIJUTSU_CAMERA_MOTION_STRENGTH = builder.defineInRange("camera_motion_strength", 1.0D, 0.0D, 2.0D);
         builder.pop();
         builder.push("bookburner_tongue_stud");
-        BOOKBURNER_HUD_ENABLED = builder.define("hud_enabled", true);
         BOOKBURNER_VFX_ENABLED = builder.define("vfx_enabled", true);
         builder.pop();
         builder.push("undertaker_lantern");

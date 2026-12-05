@@ -9,13 +9,14 @@ import net.minecraftforge.client.event.ViewportEvent;
 
 /**
  * 寸鞘·明镜见切镜头力学反馈控制器：
- * 基于临界阻尼二阶弹簧（≤ 1/240s 子步积分）与受击方位侧倾实现格挡与破防镜头冲击回弹。
+ * 基于欠阻尼二阶谐振弹簧（\(\zeta = 0.5\)，\(\le 1/240\,\text{s}\) 子步积分）与受击方位侧倾，
+ * 在顿帧解冻瞬间呈现干脆利落的先猛挑后弹性回正的镜头震感。
  */
 public final class IaijutsuCameraMotion {
 
-    private static final float STIFFNESS = 170.0F;
-    private static final float DAMPING = 2.0F * (float) Math.sqrt(STIFFNESS);
-    private static final float LIMIT_DEG = 6.0F;
+    static final float STIFFNESS = 170.0F;
+    static final float DAMPING = 1.0F * (float) Math.sqrt(STIFFNESS);
+    static final float LIMIT_DEG = 7.5F;
 
     private static float pitchOffset;
     private static float yawOffset;
@@ -26,8 +27,8 @@ public final class IaijutsuCameraMotion {
     private static long lastNanoTime;
 
     private static float leanSide;
-    private static long shakeStartMs;
-    private static int shakeDurationMs;
+    private static long shakeStartNanos;
+    private static long shakeDurationNanos;
     private static float shakeStrength;
 
     private IaijutsuCameraMotion() {
@@ -38,12 +39,16 @@ public final class IaijutsuCameraMotion {
         pitchVel = yawVel = rollVel = 0.0F;
         lastNanoTime = 0L;
         leanSide = 0.0F;
-        shakeStartMs = 0L;
-        shakeDurationMs = 0;
+        shakeStartNanos = 0L;
+        shakeDurationNanos = 0L;
         shakeStrength = 0.0F;
     }
 
-    public static void triggerClashKick(double sparkX, double sparkZ, boolean perfect, boolean apexOrFull) {
+    public static void triggerClashKick(double sparkX, double sparkZ, boolean preciseOrPerfect, boolean perfect) {
+        triggerClashKick(sparkX, sparkZ, perfect, preciseOrPerfect && !perfect, false);
+    }
+
+    public static void triggerClashKick(double sparkX, double sparkZ, boolean perfect, boolean precise, boolean fullAzure) {
         double userScale = GooseClientConfig.IAIJUTSU_CAMERA_MOTION_STRENGTH.get();
         if (userScale <= 0.001D) {
             return;
@@ -61,26 +66,36 @@ public final class IaijutsuCameraMotion {
         if (horiz > 1.0E-4D) {
             dx /= horiz;
             dz /= horiz;
-            // 右叉乘分量决定镜头左右侧倾方向
             double cross = look.x * dz - look.z * dx;
-            leanSide = (float) Mth.clamp(cross * 1.8D, -1.0D, 1.0D);
-            if (Math.abs(leanSide) < 0.25F) {
-                leanSide = player.getRandom().nextBoolean() ? 0.55F : -0.55F;
+            leanSide = (float) Mth.clamp(cross * 1.9D, -1.0D, 1.0D);
+            if (Math.abs(leanSide) < 0.28F) {
+                leanSide = player.getRandom().nextBoolean() ? 0.58F : -0.58F;
             }
         } else {
             leanSide = player.getRandom().nextBoolean() ? 0.65F : -0.65F;
         }
 
-        float strength = (float) userScale * (apexOrFull ? 4.5F : (perfect ? 3.1F : 1.75F));
-        // 初速度脉冲驱动二阶弹簧产生先猛偏转后平滑回弹的真实力学响应
-        pitchVel -= strength * 19.5F;
-        yawVel += leanSide * strength * 14.0F;
-        rollVel += leanSide * strength * 24.0F;
-
+        float scale = (float) userScale;
         if (perfect) {
-            shakeStartMs = System.currentTimeMillis();
-            shakeDurationMs = apexOrFull ? 210 : 140;
-            shakeStrength = (float) userScale * (apexOrFull ? 1.0F : 0.62F);
+            float tier = fullAzure ? 1.24F : 1.0F;
+            pitchVel -= scale * 36.0F * tier;
+            yawVel += leanSide * scale * 22.0F * tier;
+            rollVel += leanSide * scale * 32.0F * tier;
+            shakeStartNanos = System.nanoTime();
+            shakeDurationNanos = fullAzure ? 235_000_000L : 185_000_000L;
+            shakeStrength = scale * (fullAzure ? 1.02F : 0.78F);
+        } else if (precise) {
+            pitchVel -= scale * 25.0F;
+            yawVel += leanSide * scale * 16.0F;
+            rollVel += leanSide * scale * 24.0F;
+            shakeStartNanos = System.nanoTime();
+            shakeDurationNanos = 145_000_000L;
+            shakeStrength = scale * 0.48F;
+        } else {
+            // 普通格挡：沉刀受压下沉微倾，不叠加剧烈高频抖动
+            pitchVel += scale * 13.5F;
+            yawVel += leanSide * scale * 7.5F;
+            rollVel += leanSide * scale * 14.0F;
         }
     }
 
@@ -90,11 +105,28 @@ public final class IaijutsuCameraMotion {
             return;
         }
         float s = (float) userScale;
-        pitchVel += 42.0F * s;
-        rollVel += (leanSide >= 0.0F ? 1.0F : -1.0F) * 38.0F * s;
-        shakeStartMs = System.currentTimeMillis();
-        shakeDurationMs = 240;
-        shakeStrength = 0.85F * s;
+        pitchVel += 46.0F * s;
+        rollVel += (leanSide >= 0.0F ? 1.0F : -1.0F) * 42.0F * s;
+        shakeStartNanos = System.nanoTime();
+        shakeDurationNanos = 250_000_000L;
+        shakeStrength = 0.90F * s;
+    }
+
+    /**
+     * 纯数值欠阻尼二阶弹簧积分步进（供运行时与单元测试共用）：返回 {@code [nextOffset, nextVel]}。
+     */
+    static float[] integrateSpring(float offset, float vel, float dt) {
+        if (dt <= 0.0F) {
+            return new float[]{offset, vel};
+        }
+        int steps = Math.max(1, (int) Math.ceil(dt * 240.0F));
+        float h = dt / steps;
+        for (int i = 0; i < steps; i++) {
+            float acc = -STIFFNESS * offset - DAMPING * vel;
+            vel += acc * h;
+            offset = Mth.clamp(offset + vel * h, -LIMIT_DEG, LIMIT_DEG);
+        }
+        return new float[]{offset, vel};
     }
 
     public static void apply(ViewportEvent.ComputeCameraAngles event) {
@@ -126,19 +158,33 @@ public final class IaijutsuCameraMotion {
                 yawOffset = Mth.clamp(yawOffset + yawVel * h, -LIMIT_DEG, LIMIT_DEG);
                 rollOffset = Mth.clamp(rollOffset + rollVel * h, -LIMIT_DEG, LIMIT_DEG);
             }
+            if (Math.abs(pitchOffset) < 1.0E-4F && Math.abs(pitchVel) < 1.0E-3F) {
+                pitchOffset = 0.0F;
+                pitchVel = 0.0F;
+            }
+            if (Math.abs(yawOffset) < 1.0E-4F && Math.abs(yawVel) < 1.0E-3F) {
+                yawOffset = 0.0F;
+                yawVel = 0.0F;
+            }
+            if (Math.abs(rollOffset) < 1.0E-4F && Math.abs(rollVel) < 1.0E-3F) {
+                rollOffset = 0.0F;
+                rollVel = 0.0F;
+            }
         }
 
         float extraPitch = 0.0F;
         float extraRoll = 0.0F;
-        if (shakeDurationMs > 0) {
-            long elapsed = System.currentTimeMillis() - shakeStartMs;
-            if (elapsed >= 0L && elapsed < shakeDurationMs) {
-                float factor = (1.0F - (float) elapsed / shakeDurationMs) * shakeStrength
-                        * (mc.options.getCameraType().isFirstPerson() ? 0.42F : 0.90F);
-                extraRoll = (float) Math.sin(elapsed * 0.095D) * 2.4F * factor;
-                extraPitch = (float) Math.sin(elapsed * 0.135D) * 1.35F * factor;
+        if (shakeDurationNanos > 0L) {
+            long elapsedNanos = now - shakeStartNanos;
+            if (elapsedNanos >= 0L && elapsedNanos < shakeDurationNanos) {
+                float elapsedMs = elapsedNanos * 1.0E-6F;
+                float rem = 1.0F - (float) elapsedNanos / shakeDurationNanos;
+                float factor = rem * rem * shakeStrength
+                        * (mc.options.getCameraType().isFirstPerson() ? 0.50F : 0.95F);
+                extraRoll = (float) Math.sin(elapsedMs * 0.105D) * 2.5F * factor;
+                extraPitch = (float) Math.sin(elapsedMs * 0.145D) * 1.45F * factor;
             } else {
-                shakeDurationMs = 0;
+                shakeDurationNanos = 0L;
             }
         }
 

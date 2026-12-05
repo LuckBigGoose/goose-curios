@@ -1,0 +1,27 @@
+{
+  "targets": [
+    "swap"
+  ],
+  "passes": [
+    {
+      "name": "playbook_finale",
+      "intarget": "minecraft:main",
+      "outtarget": "swap",
+      "uniforms": [
+        { "name": "Center", "values": [ 0.5, 0.5 ] },
+        { "name": "Aspect", "values": [ 1.777 ] },
+        { "name": "ShockwaveRadius", "values": [ 0.0 ] },
+        { "name": "DistortionPower", "values": [ 0.0 ] },
+        { "name": "ChromaticAmount", "values": [ 0.0 ] },
+        { "name": "ZoomBlur", "values": [ 0.0 ] },
+        { "name": "VignetteAmount", "values": [ 0.0 ] },
+        { "name": "RingTint", "values": [ 0.55, 0.35, 1.0 ] }
+      ]
+    },
+    {
+      "name": "blit",
+      "intarget": "swap",
+      "outtarget": "minecraft:main"
+    }
+  ]
+}

@@ -49,9 +49,11 @@ public final class IaijutsuVfxRenderer {
         vignetteTicks = 0;
         fovKickTicks = 0;
         IaijutsuParryParticleEngine.clear();
+        IaijutsuParryEchoRenderer.clear();
         IaijutsuHitlagManager.clear();
         IaijutsuCameraMotion.reset();
         IaijutsuPoseController.clear();
+        SlashBladeCompat.clearClientSaSpeeds();
     }
 
     public static void acceptFx(IaijutsuFxPacket packet) {
@@ -61,9 +63,32 @@ public final class IaijutsuVfxRenderer {
         }
         boolean isLocalActor = packet.actorEntityId() == mc.player.getId();
 
-        // 1. 架刀姿态广播同步（联机第三人称 + 本机校验）
+        // 1. 架刀姿态广播同步（联机第三人称 + 本机校验；举刀瞬间同步打断残余 SA / 收刀动作）
         if (packet.kind() == IaijutsuFxPacket.Kind.GUARD_STANCE) {
-            IaijutsuPoseController.setEntityGuarding(packet.actorEntityId(), packet.flags() != 0);
+            boolean enteringGuard = packet.flags() != 0;
+            if (enteringGuard) {
+                Entity actor = mc.level.getEntity(packet.actorEntityId());
+                if (actor != null) {
+                    SlashBladeCompat.interruptClientComboForGuard(actor);
+                }
+            }
+            IaijutsuPoseController.setEntityGuarding(packet.actorEntityId(), enteringGuard);
+            return;
+        }
+
+        // 1b. 被弹反目标模型的「白影放大再缩小」残影脉冲（若顿帧活跃，渲染器自动挂起直至解冻瞬间才起播）
+        if (packet.kind() == IaijutsuFxPacket.Kind.TARGET_ECHO) {
+            boolean perfect = packet.isPerfect();
+            boolean fullAzure = packet.isFullStackAzure();
+            boolean vfxAllowed = IaijutsuClientDisplay.isEquipped()
+                    ? IaijutsuClientDisplay.isTargetEchoVfxEnabled()
+                    : (GooseClientConfig.IAIJUTSU_VFX_ENABLED.get()
+                    && GooseClientConfig.IAIJUTSU_TARGET_ECHO_ENABLED.get());
+            if (vfxAllowed) {
+                int targetId = packet.actorEntityId();
+                boolean simplified = IaijutsuClientDisplay.isEquipped() && IaijutsuClientDisplay.isSimplifiedVfxEnabled();
+                IaijutsuParryEchoRenderer.triggerEcho(targetId, perfect, fullAzure, simplified);
+            }
             return;
         }
 
@@ -91,33 +116,57 @@ public final class IaijutsuVfxRenderer {
                     IaijutsuClientDisplay.notifyLocalGuardResult(perfect, precise, keepStance);
                 }
                 boolean vfxEnabled = IaijutsuClientDisplay.isVfxEnabledForGrade(perfect, precise);
+                boolean simplified = IaijutsuClientDisplay.isSimplifiedVfxEnabled();
                 boolean soundEnabled = IaijutsuClientDisplay.isSoundEnabledForGrade(perfect, precise);
-                // 碰撞瞬间播放对应等级刀鸣（受音效开关控制）并生成绑定刀锋锚点的火花星芒（受特效总开关与分等级开关控制）
+                // 碰撞瞬间以分层响度零延迟播放对应刀鸣，并在刀锋接触点生成火花（供顿帧锁定碰撞闪光瞬间）
                 if (soundEnabled) {
-                    playLocalClashSound(mc, clashPos.x, clashPos.y, clashPos.z, perfect, precise);
+                    playLocalClashSound(mc, clashPos.x, clashPos.y, clashPos.z, perfect, precise, fullAzure);
                 }
                 if (vfxEnabled) {
                     IaijutsuParryParticleEngine.spawnClashBurst(
                             packet.actorEntityId(), clashPos.x, clashPos.y, clashPos.z,
-                            bladeFacingYaw, packet.impactPower(), perfect || precise, perfect, fullAzure);
+                            bladeFacingYaw, packet.impactPower(), perfect || precise, perfect, fullAzure, simplified);
                     if (!followUp && (perfect || precise)) {
-                        IaijutsuHitlagManager.triggerParryHitlag(true, perfect, fullAzure);
+                        IaijutsuHitlagManager.triggerParryHitlag(perfect, precise, fullAzure, simplified);
+                    }
+                    if (!followUp && keepStance) {
+                        int hitsLeft = IaijutsuClientDisplay.getNormalBlockHitsRemaining();
+                        triggerScreenPulse(
+                                hitsLeft <= 1 ? 10 : 7,
+                                simplified ? (hitsLeft <= 1 ? 0.14F : 0.08F) : (hitsLeft <= 1 ? 0.24F : 0.12F),
+                                hitsLeft <= 1 ? 0xB8461C : 0x263442
+                        );
                     }
                 }
-                // 关闭弹反特效仅关闭火花/星环/顿帧/色散，弹刀动作与镜头回弹始终保留
+                // 顿帧解冻瞬间同步爆发：径向 RGB 色散（光影下自动切为无白雾边缘光晕）+ 欠阻尼镜头回弹 + FOV 冲击
                 final double kickX = clashPos.x;
                 final double kickZ = clashPos.z;
                 IaijutsuHitlagManager.afterFreeze(() -> {
-                    IaijutsuCameraMotion.triggerClashKick(kickX, kickZ, perfect || precise, perfect);
-                    triggerFovKick(perfect ? 7 : 5, perfect ? -0.038F : (precise ? -0.024F : -0.014F));
+                    if (vfxEnabled && (perfect || precise)) {
+                        IaijutsuHitlagManager.triggerImpactChromatic(perfect, precise, fullAzure, simplified);
+                        if (BondWillPostEffectCoordinator.isExternalShaderModLoaded()) {
+                            boolean azureEdge = !simplified && perfect && fullAzure;
+                            triggerScreenPulse(
+                                    perfect ? 5 : 4,
+                                    simplified ? (perfect ? 0.11F : 0.07F) : (perfect ? 0.16F : 0.10F),
+                                    azureEdge ? 0x64E8FF : 0xFFE38A
+                            );
+                        }
+                    }
+                    IaijutsuCameraMotion.triggerClashKick(kickX, kickZ, perfect, precise, fullAzure);
+                    triggerFovKick(
+                            perfect ? 7 : (precise ? 5 : 4),
+                            perfect ? (fullAzure ? -0.044F : -0.036F) : (precise ? -0.022F : -0.012F)
+                    );
                 });
             } else {
                 boolean remoteVfx = GooseClientConfig.IAIJUTSU_VFX_ENABLED.get()
                         && (!IaijutsuClientDisplay.isEquipped() || IaijutsuClientDisplay.isVfxEnabledForGrade(perfect, precise));
                 if (remoteVfx) {
+                    boolean simplified = IaijutsuClientDisplay.isEquipped() && IaijutsuClientDisplay.isSimplifiedVfxEnabled();
                     IaijutsuParryParticleEngine.spawnClashBurst(
                             packet.actorEntityId(), clashPos.x, clashPos.y, clashPos.z,
-                            bladeFacingYaw, packet.impactPower(), perfect || precise, perfect, fullAzure);
+                            bladeFacingYaw, packet.impactPower(), perfect || precise, perfect, fullAzure, simplified);
                 }
             }
             return;
@@ -130,21 +179,22 @@ public final class IaijutsuVfxRenderer {
                 IaijutsuClientDisplay.notifyLocalGuardBroken();
                 boolean soundEnabled = IaijutsuClientDisplay.isNormalSoundEnabled();
                 boolean vfxEnabled = IaijutsuClientDisplay.isVfxEnabledForGrade(false, false);
-                IaijutsuHitlagManager.triggerGuardBrokenFeel(soundEnabled, vfxEnabled);
+                boolean simplified = IaijutsuClientDisplay.isSimplifiedVfxEnabled();
+                IaijutsuHitlagManager.triggerGuardBrokenFeel(soundEnabled, vfxEnabled, simplified);
                 IaijutsuCameraMotion.triggerBrokenKick();
                 triggerFovKick(10, 0.045F);
                 if (vfxEnabled) {
-                    triggerScreenPulse(20, 0.38F, 0x9E1422);
+                    triggerScreenPulse(simplified ? 12 : 20, simplified ? 0.18F : 0.38F, 0x9E1422);
                 }
             }
             return;
         }
 
-        // 4. 拔刀剑反击 SA 动作同步
+        // 4. 拔刀剑反击 SA 动作与客户端释放提速同步
         if (!packet.comboId().isEmpty()) {
             Entity actor = mc.level.getEntity(packet.actorEntityId());
             if (actor != null) {
-                SlashBladeCompat.applyClientComboMotion(actor, packet.comboId());
+                SlashBladeCompat.applyClientComboMotion(actor, packet.comboId(), packet.impactPower());
             }
         }
     }
@@ -187,15 +237,18 @@ public final class IaijutsuVfxRenderer {
         return actorEye.add(bladeDir.scale(0.78D)).add(0.0D, -0.20D, 0.0D);
     }
 
-    private static void playLocalClashSound(Minecraft mc, double x, double y, double z, boolean perfect, boolean precise) {
+    private static void playLocalClashSound(Minecraft mc, double x, double y, double z,
+                                            boolean perfect, boolean precise, boolean fullAzure) {
         if (mc.level == null) {
             return;
         }
         SoundEvent sound = perfect
                 ? ModSounds.IAIJUTSU_GUARD_PERFECT.get()
                 : (precise ? ModSounds.IAIJUTSU_GUARD_PRECISE.get() : ModSounds.IAIJUTSU_GUARD_NORMAL.get());
-        float pitch = 0.96F + mc.level.random.nextFloat() * 0.08F;
-        mc.level.playLocalSound(x, y, z, sound, SoundSource.PLAYERS, 1.0F, pitch, false);
+        float volume = perfect ? (fullAzure ? 1.20F : 1.12F) : (precise ? 0.88F : 0.66F);
+        float basePitch = perfect ? (fullAzure ? 1.05F : 1.01F) : (precise ? 0.98F : 0.90F);
+        float pitch = basePitch + mc.level.random.nextFloat() * 0.06F;
+        mc.level.playLocalSound(x, y, z, sound, SoundSource.PLAYERS, volume, pitch, false);
     }
 
     public static void tick() {
@@ -205,8 +258,13 @@ public final class IaijutsuVfxRenderer {
         }
         if (!GooseClientConfig.IAIJUTSU_VFX_ENABLED.get()) {
             IaijutsuParryParticleEngine.clear();
+            IaijutsuParryEchoRenderer.clear();
             vignetteTicks = 0;
             return;
+        }
+        if (!GooseClientConfig.IAIJUTSU_TARGET_ECHO_ENABLED.get()
+                || (IaijutsuClientDisplay.isEquipped() && !IaijutsuClientDisplay.isTargetEchoVfxEnabled())) {
+            IaijutsuParryEchoRenderer.clear();
         }
         IaijutsuParryParticleEngine.tick();
 
