@@ -1098,7 +1098,7 @@ public final class LovinsWrathScreen extends Screen {
             case ATTRIBUTE -> drawAttributeRow(graphics, rx, y, rw, entry, hovered, hoverAnim, ledScale);
             case COVENANT_BANNER -> drawCovenantBanner(graphics, rx, y, rw, entry);
             case PACT_HEADER -> drawPactHeader(graphics, rx, y, rw, entry);
-            case PACT_ROW -> drawPactSlotsRow(graphics, rx, y, rw, entry, localMx - 9, relY);
+            case PACT_ROW -> drawPactSlotsRow(graphics, rx, y, rw, entry, hovered, localMx - 9, relY);
         }
     }
 
@@ -1241,14 +1241,16 @@ public final class LovinsWrathScreen extends Screen {
         drawScaledString(graphics, cnt, x + w - scaledWidth(cnt, 0.74F), y + 5, DIM, 0.74F);
     }
 
-    private void drawPactSlotsRow(GuiGraphics graphics, int x, int y, int w, Entry entry, int relX, int relY) {
+    private void drawPactSlotsRow(GuiGraphics graphics, int x, int y, int w, Entry entry,
+                                  boolean rowHovered, int relX, int relY) {
         int cols = mainW >= 230 ? 2 : 1;
         int gap = 6;
         int cellW = cols == 2 ? (w - gap) / 2 : w;
         for (int c = 0; c < entry.pactSlots().size(); c++) {
             PactSlot ps = entry.pactSlots().get(c);
             int cx = x + c * (cellW + gap);
-            boolean over = relX >= c * (cellW + gap) && relX < c * (cellW + gap) + cellW
+            boolean over = rowHovered
+                    && relX >= c * (cellW + gap) && relX < c * (cellW + gap) + cellW
                     && relY >= 0 && relY < entry.height();
             graphics.fill(cx, y, cx + cellW, y + entry.height(), over ? ROW_HOVER : SLOT_BG);
             drawOutline(graphics, cx, y, cellW, entry.height(), over ? ACCENT : CARD_BORDER);

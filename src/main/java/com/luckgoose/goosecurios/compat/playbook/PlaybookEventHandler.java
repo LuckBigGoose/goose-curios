@@ -1,8 +1,10 @@
 package com.luckgoose.goosecurios.compat.playbook;
 
+import com.luckgoose.goosecurios.advancement.GooseAdvancements;
 import com.luckgoose.goosecurios.combat.CombatStyle;
 import com.luckgoose.goosecurios.combat.CombatStyleAvailability;
 import com.luckgoose.goosecurios.init.ModItems;
+import com.luckgoose.goosecurios.network.CurioConfigSyncPacket;
 import com.luckgoose.goosecurios.network.ModNetwork;
 import com.luckgoose.goosecurios.network.PlaybookFxPacket;
 import com.luckgoose.goosecurios.network.PlaybookSyncPacket;
@@ -74,6 +76,7 @@ public class PlaybookEventHandler {
 
     private static final class ActiveFinaleStage {
         final UUID playerUuid;
+        final int actorEntityId;
         final ServerLevel level;
         final int targetEntityId;
         final PlaybookState.Params params;
@@ -88,9 +91,10 @@ public class PlaybookEventHandler {
         double lastY;
         double lastZ;
 
-        ActiveFinaleStage(UUID playerUuid, ServerLevel level, LivingEntity target,
+        ActiveFinaleStage(ServerPlayer player, ServerLevel level, LivingEntity target,
                           long endTick, PlaybookState.Params params) {
-            this.playerUuid = playerUuid;
+            this.playerUuid = player.getUUID();
+            this.actorEntityId = player.getId();
             this.level = level;
             this.targetEntityId = target.getId();
             this.endTick = endTick;
@@ -118,6 +122,7 @@ public class PlaybookEventHandler {
     public void onPlayerRespawn(PlayerEvent.PlayerRespawnEvent event) {
         if (event.getEntity() instanceof ServerPlayer player) {
             LAST_SENT_SYNC.remove(player.getUUID());
+            CurioConfigSyncPacket.sendTo(player);
             refreshEquipment(player);
         }
     }
@@ -132,6 +137,7 @@ public class PlaybookEventHandler {
                 broadcastFinaleRetract(stage, 6);
             }
             LAST_SENT_SYNC.remove(uuid);
+            CurioConfigSyncPacket.sendTo(player);
             refreshEquipment(player);
         }
     }
@@ -296,9 +302,13 @@ public class PlaybookEventHandler {
     /**
      * 跨流派高速切招首段命中时，在无敌帧拦截前破除目标本次受击保护，防止切招被 10 tick 原版无敌帧吞伤。
      */
-    @SubscribeEvent(priority = EventPriority.HIGH)
+    @SubscribeEvent(priority = EventPriority.LOWEST, receiveCanceled = false)
     public void onLivingAttack(LivingAttackEvent event) {
-        if (event.getEntity().level().isClientSide() || isInPlaybookBonusDamage() || event.getAmount() <= 0.0F) {
+        LivingEntity target = event.getEntity();
+        if (target.level().isClientSide() || isInPlaybookBonusDamage() || event.getAmount() <= 0.0F) {
+            return;
+        }
+        if (target.isInvulnerableTo(event.getSource()) || target.isDeadOrDying()) {
             return;
         }
         ServerPlayer player = PlaybookStyleResolver.resolveAttackingPlayer(event.getSource());
@@ -312,10 +322,10 @@ public class PlaybookEventHandler {
         long nowTick = player.level().getGameTime();
         PlaybookState.Params params = currentParams();
         PlaybookStyleResolver.Classification cls = PlaybookStyleResolver.classify(
-                player, event.getEntity(), event.getSource(), data, nowTick, params, false);
+                player, target, event.getSource(), data, nowTick, params, false);
         if (cls.kind() == PlaybookStyleResolver.Kind.ACTIVE_STYLE
                 && PlaybookState.willTriggerVariation(data, cls.style(), nowTick, params)) {
-            event.getEntity().invulnerableTime = 0;
+            target.invulnerableTime = 0;
         }
     }
 
@@ -356,6 +366,14 @@ public class PlaybookEventHandler {
                 data, cls.style(), rawPreDamage, target.getMaxHealth(), target.getId(), nowTick, params);
 
         event.setAmount(rawPreDamage * eval.damageMultiplier());
+
+        // 成就：开幕（首次切招）/ 看客之倦减伤触及下限
+        if (eval.variationTriggered()) {
+            GooseAdvancements.trigger(player, GooseAdvancements.PLAYBOOK_CURTAIN_UP);
+        }
+        if (eval.fatigued() && eval.damageMultiplier() <= (float) params.minFatigueMultiplier() + 1.0E-4F) {
+            GooseAdvancements.trigger(player, GooseAdvancements.PLAYBOOK_BORED);
+        }
 
         if (eval.echoFloorTargetDamage() > 0.0F) {
             data.armPendingEcho(nowTick, target.getId(), eval.echoFloorTargetDamage());
@@ -405,12 +423,14 @@ public class PlaybookEventHandler {
         PlaybookState.Params params = currentParams();
         float echoDamage = PlaybookState.computeSpotlightEchoDamage(
                 echoFloor, event.getAmount(), target.getMaxHealth(), params);
-        if (echoDamage > 0.0F) {
+        if (echoDamage > 0.0F
+                && target.level() instanceof ServerLevel targetLevel
+                && targetLevel == player.serverLevel()) {
             CombatStyle style = data.currentStyle();
             int rgb = style != null ? style.colorRgb() : 0xFFE680;
             PENDING_STRIKES.add(new PendingSpotlightStrike(
                     player.getUUID(),
-                    player.serverLevel(),
+                    targetLevel,
                     target.getId(),
                     echoDamage,
                     nowTick + 2L,
@@ -455,13 +475,18 @@ public class PlaybookEventHandler {
                                                 PlaybookState.HitEvaluation eval,
                                                 long nowTick,
                                                 PlaybookState.Params params) {
-        ServerLevel level = player.serverLevel();
         int durationTicks = Math.max(20, params.encoreDurationTicks());
+        // 成就：终幕谢礼触发
+        GooseAdvancements.trigger(player, GooseAdvancements.PLAYBOOK_OVATION);
+
+        if (!(target.level() instanceof ServerLevel targetLevel) || targetLevel != player.serverLevel()) {
+            return;
+        }
 
         if (eval.finaleBurstDamage() > 0.0F) {
             PENDING_STRIKES.add(new PendingSpotlightStrike(
                     player.getUUID(),
-                    level,
+                    targetLevel,
                     target.getId(),
                     eval.finaleBurstDamage(),
                     nowTick + FINALE_DAMAGE_DELAY_TICKS,
@@ -478,23 +503,23 @@ public class PlaybookEventHandler {
         }
 
         ACTIVE_FINALES.put(player.getUUID(), new ActiveFinaleStage(
-                player.getUUID(),
-                level,
+                player,
+                targetLevel,
                 target,
                 nowTick + durationTicks,
                 params
         ));
 
-        level.playSound(null, target.getX(), target.getY(), target.getZ(),
+        targetLevel.playSound(null, target.getX(), target.getY(), target.getZ(),
                 SoundEvents.BELL_BLOCK, SoundSource.PLAYERS, 0.90F, 0.60F);
-        level.playSound(null, target.getX(), target.getY(), target.getZ(),
+        targetLevel.playSound(null, target.getX(), target.getY(), target.getZ(),
                 SoundEvents.ILLUSIONER_MIRROR_MOVE, SoundSource.PLAYERS, 0.90F, 0.92F);
-        level.playSound(null, target.getX(), target.getY(), target.getZ(),
+        targetLevel.playSound(null, target.getX(), target.getY(), target.getZ(),
                 SoundEvents.AMETHYST_BLOCK_RESONATE, SoundSource.PLAYERS, 0.75F, 0.82F);
         ModNetwork.CHANNEL.send(PacketDistributor.TRACKING_ENTITY_AND_SELF.with(() -> target),
                 new PlaybookFxPacket(PlaybookFxPacket.Kind.GRAND_FINALE,
                         target.getX(), target.getY(0.5D), target.getZ(),
-                        0xFFD966, PlaybookState.Tier.SSS.ordinal(), target.getId(), durationTicks));
+                        0xFFD966, PlaybookState.Tier.SSS.ordinal(), target.getId(), durationTicks, player.getId()));
     }
 
     private static void tryFlipActiveFinaleMask(ServerPlayer player,
@@ -522,6 +547,10 @@ public class PlaybookEventHandler {
         stage.maskStyles[slot] = styleOrd;
         stage.lastFlipTick = nowTick;
         stage.lastFlippedStyle = styleOrd;
+        // 成就：同一终幕内翻开全部空白面具
+        if (stage.flippedCount >= FINALE_MASK_COUNT) {
+            GooseAdvancements.trigger(player, GooseAdvancements.PLAYBOOK_ALL_MASKS);
+        }
 
         float potPitch = 1.18F + 0.045F * stage.flippedCount;
         float chimePitch = 0.95F + 0.075F * stage.flippedCount;
@@ -532,7 +561,7 @@ public class PlaybookEventHandler {
         ModNetwork.CHANNEL.send(PacketDistributor.TRACKING_ENTITY_AND_SELF.with(() -> target),
                 new PlaybookFxPacket(PlaybookFxPacket.Kind.FINALE_MASK_FLIP,
                         target.getX(), target.getY(0.5D), target.getZ(),
-                        style.colorRgb(), styleOrd, target.getId(), slot));
+                        style.colorRgb(), styleOrd, target.getId(), slot, stage.actorEntityId));
     }
 
     private static void settleFinaleStageRecovery(ActiveFinaleStage stage) {
@@ -597,7 +626,7 @@ public class PlaybookEventHandler {
                 new PlaybookFxPacket(PlaybookFxPacket.Kind.FINALE_RETRACT,
                         stage.lastX, stage.lastY, stage.lastZ,
                         0xFFD966, PlaybookState.Tier.SSS.ordinal(),
-                        stage.targetEntityId, Math.max(1, remainTicks)));
+                        stage.targetEntityId, Math.max(1, remainTicks), stage.actorEntityId));
     }
 
     private static void executeSpotlightStrike(PendingSpotlightStrike strike) {
@@ -612,9 +641,12 @@ public class PlaybookEventHandler {
 
         IN_PLAYBOOK_BONUS_DAMAGE.set(Boolean.TRUE);
         try {
+            int prevInvul = target.invulnerableTime;
             target.invulnerableTime = 0;
             boolean hit = target.hurt(attacker.damageSources().indirectMagic(attacker, attacker), strike.damage());
-            if (hit && !strike.isGrandFinale()) {
+            if (!hit) {
+                target.invulnerableTime = prevInvul;
+            } else if (!strike.isGrandFinale()) {
                 strike.level().sendParticles(
                         ParticleTypes.ENCHANTED_HIT,
                         target.getX(), target.getY(0.6D), target.getZ(),
@@ -623,10 +655,10 @@ public class PlaybookEventHandler {
                 );
                 strike.level().playSound(null, target.getX(), target.getY(), target.getZ(),
                         SoundEvents.AMETHYST_CLUSTER_BREAK, SoundSource.PLAYERS, 0.55F, 1.55F);
-                ModNetwork.CHANNEL.send(PacketDistributor.TRACKING_ENTITY_AND_SELF.with(() -> target),
+                ModNetwork.CHANNEL.send(PacketDistributor.PLAYER.with(() -> attacker),
                         new PlaybookFxPacket(PlaybookFxPacket.Kind.SPOTLIGHT_ECHO,
                                 target.getX(), target.getY(0.55D), target.getZ(),
-                                strike.colorRgb(), strike.tierOrdinal(), target.getId()));
+                                strike.colorRgb(), strike.tierOrdinal(), target.getId(), 0, attacker.getId()));
             }
         } finally {
             IN_PLAYBOOK_BONUS_DAMAGE.set(Boolean.FALSE);

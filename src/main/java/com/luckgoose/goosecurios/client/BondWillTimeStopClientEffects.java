@@ -1,5 +1,7 @@
 package com.luckgoose.goosecurios.client;
 
+import net.minecraft.client.Minecraft;
+
 /**
  * 邦德的意志时停客户端特效管理器
  * 
@@ -17,7 +19,15 @@ public final class BondWillTimeStopClientEffects {
     }
 
     public static void tick() {
+        if (Minecraft.getInstance().level == null) {
+            clear();
+            return;
+        }
         BondWillGrayPostEffect.tick(BondWillClientDisplay.isTimeStopActive());
+    }
+
+    public static void clear() {
+        BondWillGrayPostEffect.clear();
     }
 
     public static boolean areLocalVisualEffectsEnabled() {

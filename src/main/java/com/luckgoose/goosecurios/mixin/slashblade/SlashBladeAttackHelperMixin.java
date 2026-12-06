@@ -18,7 +18,10 @@ import org.spongepowered.asm.mixin.injection.Redirect;
 public abstract class SlashBladeAttackHelperMixin {
 
     @Redirect(
-            method = "attack(Lnet/minecraft/world/entity/LivingEntity;Lnet/minecraft/world/entity/Entity;F)V",
+            method = {
+                    "attack(Lnet/minecraft/world/entity/LivingEntity;Lnet/minecraft/world/entity/Entity;F)V",
+                    "attack(Lnet/minecraft/world/entity/LivingEntity;Lnet/minecraft/world/entity/Entity;FLnet/minecraft/world/damagesource/DamageSource;)V"
+            },
             at = @At(
                     value = "INVOKE",
                     target = "Lnet/minecraft/world/entity/Entity;hurt(Lnet/minecraft/world/damagesource/DamageSource;F)Z",

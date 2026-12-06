@@ -1,0 +1,27 @@
+{
+  "parent": "goose_curios:cyber/root",
+  "display": {
+    "icon": {
+      "item": "goose_curios:advancement_icon",
+      "nbt": "{CustomModelData:16}"
+    },
+    "title": {
+      "translate": "advancements.goose_curios.cyber.forsaken.title"
+    },
+    "description": {
+      "translate": "advancements.goose_curios.cyber.forsaken.description"
+    },
+    "frame": "task",
+    "show_toast": true,
+    "announce_to_chat": false,
+    "hidden": true
+  },
+  "criteria": {
+    "event": {
+      "trigger": "goose_curios:curio_event",
+      "conditions": {
+        "event": "cyber.forsaken"
+      }
+    }
+  }
+}

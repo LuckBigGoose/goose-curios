@@ -23,7 +23,7 @@ public abstract class BondWillEntityRenderDispatcherFreezeMixin {
     private <E extends Entity> void goose_curios$lockBondWillFrozenEntityBeforeRender(E entity, double x, double y, double z, float rotationYaw, float partialTick, PoseStack poseStack, MultiBufferSource buffer, int packedLight, CallbackInfo ci) {
         ClientBondWillFreezeState.FrozenSnapshot snapshot = ClientBondWillFreezeState.snapshot(entity);
         if (snapshot != null) {
-            snapshot.lockEntity(entity);
+            snapshot.lockForRender(entity);
         }
     }
 }

@@ -10,6 +10,7 @@ import mods.flammpfeil.slashblade.entity.EntityJudgementCut;
 import mods.flammpfeil.slashblade.entity.EntitySlashEffect;
 import mods.flammpfeil.slashblade.entity.IShootable;
 import mods.flammpfeil.slashblade.event.BladeMotionEvent;
+import mods.flammpfeil.slashblade.event.Scheduler;
 import mods.flammpfeil.slashblade.item.ItemSlashBlade;
 import mods.flammpfeil.slashblade.item.SwordType;
 import mods.flammpfeil.slashblade.registry.ComboStateRegistry;
@@ -34,6 +35,7 @@ import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.entity.projectile.Projectile;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.timers.TimerQueue;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import net.minecraftforge.common.MinecraftForge;
@@ -48,6 +50,7 @@ import org.slf4j.Logger;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.Comparator;
 import java.util.EnumSet;
@@ -103,6 +106,7 @@ final class SlashBladeIaijutsuBridge {
     private static final Map<UUID, HomingContext> PARRY_HOMING_TARGETS = new ConcurrentHashMap<>();
     private static final ConcurrentLinkedQueue<TrackedProjectile> TRACKED_PROJECTILES = new ConcurrentLinkedQueue<>();
     private static final Map<Integer, ClientSaSpeedTracker> CLIENT_SA_SPEEDS = new ConcurrentHashMap<>();
+    private static final Map<Class<?>, Boolean> COMBAT_ENTITY_CLASS_CACHE = new ConcurrentHashMap<>();
     private static volatile boolean playerAnimLookedUp;
     @Nullable
     private static MethodHandle playerAnimGetLayerMh;
@@ -118,6 +122,10 @@ final class SlashBladeIaijutsuBridge {
     private static final MethodHandle PLAY_PIERCING_SOUND_MH = resolvePlayPiercingSound();
     @Nullable
     private static final MethodHandle GET_PROUD_SOUL_COST_MH = resolveGetProudSoulCost();
+    @Nullable
+    private static final MethodHandle PEEK_CURRENT_COMBO_STATE_TICKS_MH = resolvePeekCurrentComboStateTicks();
+    @Nullable
+    private static final Field SCHEDULER_QUEUE_FIELD = resolveSchedulerQueueField();
 
     private SlashBladeIaijutsuBridge() {
     }
@@ -162,9 +170,27 @@ final class SlashBladeIaijutsuBridge {
         if (!isSlashBlade(stack)) {
             return true;
         }
+        boolean clientSide = entity != null && entity.level() != null && entity.level().isClientSide();
         return stack.getCapability(ItemSlashBlade.BLADESTATE)
-                .map(state -> isSheathedComboId(state.resolvCurrentComboState(entity), state.getComboRoot()))
+                .map(state -> isSheathedComboId(resolveComboId(state, entity, clientSide), state.getComboRoot()))
                 .orElse(true);
+    }
+
+    @Nullable
+    static ResourceLocation resolveComboId(ISlashBladeState state, @Nullable LivingEntity entity, boolean readOnly) {
+        if (readOnly) {
+            if (entity != null && PEEK_CURRENT_COMBO_STATE_TICKS_MH != null) {
+                try {
+                    Map.Entry<?, ?> entry = (Map.Entry<?, ?>) PEEK_CURRENT_COMBO_STATE_TICKS_MH.invokeExact(state, entity);
+                    if (entry != null && entry.getValue() instanceof ResourceLocation loc) {
+                        return loc;
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+            return state.getComboSeq();
+        }
+        return entity != null ? state.resolvCurrentComboState(entity) : state.getComboSeq();
     }
 
     private static boolean isSheathedComboId(@Nullable ResourceLocation resolved, @Nullable ResourceLocation comboRoot) {
@@ -664,6 +690,56 @@ final class SlashBladeIaijutsuBridge {
     }
 
     @Nullable
+    private static MethodHandle resolvePeekCurrentComboStateTicks() {
+        try {
+            return MethodHandles.publicLookup().findVirtual(
+                    ISlashBladeState.class,
+                    "peekCurrentComboStateTicks",
+                    MethodType.methodType(Map.Entry.class, LivingEntity.class));
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    @Nullable
+    private static Field resolveSchedulerQueueField() {
+        try {
+            Class<?> cls = Scheduler.class;
+            try {
+                Field f = cls.getDeclaredField("queue");
+                if (TimerQueue.class.isAssignableFrom(f.getType())) {
+                    f.setAccessible(true);
+                    return f;
+                }
+            } catch (NoSuchFieldException ignored) {
+            }
+            for (Field f : cls.getDeclaredFields()) {
+                if (TimerQueue.class.isAssignableFrom(f.getType())) {
+                    f.setAccessible(true);
+                    return f;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    static void cancelSuperSaTimers(@Nullable Scheduler scheduler) {
+        if (scheduler == null || SCHEDULER_QUEUE_FIELD == null) {
+            return;
+        }
+        try {
+            Object raw = SCHEDULER_QUEUE_FIELD.get(scheduler);
+            if (raw instanceof TimerQueue<?> queue) {
+                queue.remove("sendPartical");
+                queue.remove("chargeSuperSA");
+            }
+        } catch (Throwable t) {
+            LOGGER.debug("Failed removing SuperSlashArts timers from Scheduler queue", t);
+        }
+    }
+
+    @Nullable
     private static MethodHandle resolvePlayPiercingSound() {
         try {
             Class<?> cls = Class.forName("mods.flammpfeil.slashblade.util.AttackManager",
@@ -1084,9 +1160,7 @@ final class SlashBladeIaijutsuBridge {
                         return;
                     }
                     if (getStateMh.invoke(event) instanceof IInputState state) {
-                        long farFuture = player.level().getGameTime() + 100000L;
-                        state.getScheduler().schedule("sendPartical", farFuture, (e, q, t) -> {});
-                        state.getScheduler().schedule("chargeSuperSA", farFuture, (e, q, t) -> {});
+                        cancelSuperSaTimers(state.getScheduler());
                     }
                 } catch (Throwable t) {
                     LOGGER.debug("Failed handling SlashBlade InputCommandEvent (post)", t);
@@ -1096,12 +1170,20 @@ final class SlashBladeIaijutsuBridge {
     }
 
     static boolean isSlashBladeCombatEntity(Entity entity) {
-        if (entity instanceof IShootable
-                || entity instanceof mods.flammpfeil.slashblade.entity.Projectile) {
+        if (entity == null) {
+            return false;
+        }
+        return COMBAT_ENTITY_CLASS_CACHE.computeIfAbsent(
+                entity.getClass(), SlashBladeIaijutsuBridge::computeIsSlashBladeCombatEntity);
+    }
+
+    private static boolean computeIsSlashBladeCombatEntity(Class<?> cls) {
+        if (IShootable.class.isAssignableFrom(cls)
+                || mods.flammpfeil.slashblade.entity.Projectile.class.isAssignableFrom(cls)) {
             return true;
         }
-        if (entity instanceof Projectile) {
-            String pkg = entity.getClass().getPackageName().toLowerCase(Locale.ROOT);
+        if (Projectile.class.isAssignableFrom(cls)) {
+            String pkg = cls.getPackageName().toLowerCase(Locale.ROOT);
             return pkg.contains("slashblade")
                     || pkg.contains("rough_blade")
                     || pkg.contains("prinegorerouse")
@@ -1164,16 +1246,16 @@ final class SlashBladeIaijutsuBridge {
     }
 
     private static void onEntityJoinLevel(EntityJoinLevelEvent event) {
-        if (!(event.getLevel() instanceof ServerLevel level)) {
+        if (event.loadedFromDisk() || !(event.getLevel() instanceof ServerLevel level)) {
             return;
         }
         Entity entity = event.getEntity();
         ServerPlayer player = resolveCombatEntityOwner(entity);
-        boolean combatEntity = isSlashBladeCombatEntity(entity);
-        if (!combatEntity && !isEligibleDirectCastSpawn(entity, player)) {
+        if (player == null) {
             return;
         }
-        if (player == null) {
+        boolean combatEntity = isSlashBladeCombatEntity(entity);
+        if (!combatEntity && !isEligibleDirectCastSpawn(entity, player)) {
             return;
         }
 

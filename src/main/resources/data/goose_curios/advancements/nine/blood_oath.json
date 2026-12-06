@@ -1,0 +1,27 @@
+{
+  "parent": "goose_curios:nine/root",
+  "display": {
+    "icon": {
+      "item": "goose_curios:advancement_icon",
+      "nbt": "{CustomModelData:17}"
+    },
+    "title": {
+      "translate": "advancements.goose_curios.nine.blood_oath.title"
+    },
+    "description": {
+      "translate": "advancements.goose_curios.nine.blood_oath.description"
+    },
+    "frame": "task",
+    "show_toast": true,
+    "announce_to_chat": true,
+    "hidden": false
+  },
+  "criteria": {
+    "event": {
+      "trigger": "goose_curios:curio_event",
+      "conditions": {
+        "event": "nine.blood_oath"
+      }
+    }
+  }
+}

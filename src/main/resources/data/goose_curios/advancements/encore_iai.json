@@ -1,0 +1,30 @@
+{
+  "parent": "goose_curios:playbook/ovation",
+  "display": {
+    "icon": {
+      "item": "goose_curios:advancement_icon",
+      "nbt": "{CustomModelData:33}"
+    },
+    "title": {
+      "translate": "advancements.goose_curios.encore_iai.title"
+    },
+    "description": {
+      "translate": "advancements.goose_curios.encore_iai.description"
+    },
+    "frame": "challenge",
+    "show_toast": true,
+    "announce_to_chat": true,
+    "hidden": false
+  },
+  "criteria": {
+    "event": {
+      "trigger": "goose_curios:curio_event",
+      "conditions": {
+        "event": "cross.encore_iai"
+      }
+    }
+  },
+  "rewards": {
+    "experience": 50
+  }
+}

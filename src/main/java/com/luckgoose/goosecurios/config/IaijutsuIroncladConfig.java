@@ -352,8 +352,40 @@ public class IaijutsuIroncladConfig extends BaseGooseConfig {
         SPEC = build(builder);
     }
 
+    @Nullable
+    private static volatile List<String> cachedAggroBlacklist;
+
+    public static void invalidateConfigCache() {
+        cachedAggroBlacklist = null;
+    }
+
     public static boolean isAggroBlacklisted(@Nullable ResourceLocation entityTypeId) {
-        return matchesEntityRule(entityTypeId, safeGetStringList(AGGRO_BLACKLIST, List.of()));
+        if (entityTypeId == null) {
+            return false;
+        }
+        List<String> blacklist = getCachedAggroBlacklist();
+        if (blacklist.isEmpty()) {
+            return false;
+        }
+        return matchesEntityRule(entityTypeId, blacklist);
+    }
+
+    private static List<String> getCachedAggroBlacklist() {
+        List<String> cached = cachedAggroBlacklist;
+        if (cached != null) {
+            return cached;
+        }
+        try {
+            List<? extends String> list = AGGRO_BLACKLIST.get();
+            List<String> normalized = list == null ? List.of() : list.stream()
+                    .filter(s -> s != null && !s.isBlank())
+                    .map(s -> s.trim().toLowerCase(Locale.ROOT))
+                    .toList();
+            cachedAggroBlacklist = normalized;
+            return normalized;
+        } catch (IllegalStateException ignored) {
+            return List.of();
+        }
     }
 
     public static boolean safeGetBool(ForgeConfigSpec.BooleanValue value, boolean fallback) {

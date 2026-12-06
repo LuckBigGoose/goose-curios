@@ -65,10 +65,15 @@ public final class IronsCompat {
     }
 
     public static boolean shouldRejectClientCooldownBorrow(Object cooldowns, Object spell, Player player) {
+        return shouldRejectClientCooldownBorrow(cooldowns, null, null, spell, player);
+    }
+
+    public static boolean shouldRejectClientCooldownBorrow(Object cooldowns, Object recasts,
+                                                           Object castSource, Object spell, Player player) {
         if (!isLoaded() || player == null) {
             return false;
         }
-        return IronsBookburnerBridge.shouldRejectClientCooldownBorrow(cooldowns, spell, player);
+        return IronsBookburnerBridge.shouldRejectClientCooldownBorrow(cooldowns, recasts, castSource, spell, player);
     }
 
     public static boolean shouldRejectCastForInsufficientHp(Object spell, ServerPlayer player, Object castSource) {
@@ -76,6 +81,12 @@ public final class IronsCompat {
             return false;
         }
         return IronsBookburnerBridge.shouldRejectCastForInsufficientHp(spell, player, castSource);
+    }
+
+    public static void cancelCastWithoutCooldown(ServerPlayer player) {
+        if (isLoaded() && player != null) {
+            IronsBookburnerBridge.cancelCastWithoutCooldown(player);
+        }
     }
 
     public static boolean shouldCancelOutOfRangeTargetCast(Object spell, Level level,
@@ -86,10 +97,8 @@ public final class IronsCompat {
         return IronsBookburnerBridge.shouldCancelOutOfRangeTargetCast(spell, level, entity, magicData);
     }
 
-    public static void enterOnCastScope(Object spell, int spellLevel, LivingEntity entity) {
-        if (isLoaded()) {
-            IronsBookburnerBridge.enterOnCastScope(spell, spellLevel, entity);
-        }
+    public static boolean enterOnCastScope(Object spell, int spellLevel, LivingEntity entity) {
+        return isLoaded() && IronsBookburnerBridge.enterOnCastScope(spell, spellLevel, entity);
     }
 
     public static void exitOnCastScope() {

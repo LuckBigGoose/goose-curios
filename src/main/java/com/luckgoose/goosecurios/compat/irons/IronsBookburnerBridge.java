@@ -12,6 +12,7 @@ import io.redspace.ironsspellbooks.api.spells.ICastData;
 import io.redspace.ironsspellbooks.api.util.Utils;
 import io.redspace.ironsspellbooks.capabilities.magic.CooldownInstance;
 import io.redspace.ironsspellbooks.capabilities.magic.PlayerCooldowns;
+import io.redspace.ironsspellbooks.capabilities.magic.PlayerRecasts;
 import io.redspace.ironsspellbooks.config.ServerConfigs;
 import io.redspace.ironsspellbooks.damage.DamageSources;
 import io.redspace.ironsspellbooks.damage.SpellDamageSource;
@@ -85,7 +86,7 @@ final class IronsBookburnerBridge {
     private static final Map<Class<?>, Optional<Method>> CAST_DATA_POS_METHOD_CACHE = new ConcurrentHashMap<>();
     private static final Map<Class<?>, Optional<Method>> CAST_DATA_CENTER_METHOD_CACHE = new ConcurrentHashMap<>();
     private static final Map<Class<?>, Optional<Method>> CAST_DATA_TARGETS_METHOD_CACHE = new ConcurrentHashMap<>();
-    private static final ThreadLocal<Deque<OnCastScope>> ON_CAST_SCOPES = ThreadLocal.withInitial(ArrayDeque::new);
+    private static final ThreadLocal<Deque<OnCastScope>> ON_CAST_SCOPES = new ThreadLocal<>();
     private static final ThreadLocal<IdentityHashMap<DamageSource, HandledDamageEntry>> HANDLED_SPELL_DAMAGES =
             ThreadLocal.withInitial(IdentityHashMap::new);
 
@@ -111,23 +112,42 @@ final class IronsBookburnerBridge {
                 TickEvent.ServerTickEvent.class, IronsBookburnerBridge::onServerTick);
     }
 
-    static void enterOnCastScope(Object spellObj, int spellLevel, LivingEntity entity) {
+    static boolean enterOnCastScope(Object spellObj, int spellLevel, LivingEntity entity) {
         if (!(entity instanceof ServerPlayer player) || !(spellObj instanceof AbstractSpell spell)) {
-            return;
+            return false;
         }
         if (!BookburnerState.isServerEquipped(player.getUUID())) {
-            return;
+            return false;
         }
-        ON_CAST_SCOPES.get().push(new OnCastScope(player.getUUID(), spell.getSpellId(), Math.max(1, spellLevel)));
+        Deque<OnCastScope> stack = ON_CAST_SCOPES.get();
+        if (stack == null) {
+            stack = new ArrayDeque<>();
+            ON_CAST_SCOPES.set(stack);
+        }
+        stack.push(new OnCastScope(player.getUUID(), spell.getSpellId(), Math.max(1, spellLevel)));
+        return true;
     }
 
     static void exitOnCastScope() {
         Deque<OnCastScope> stack = ON_CAST_SCOPES.get();
+        if (stack == null) {
+            return;
+        }
         if (!stack.isEmpty()) {
             stack.pop();
         }
         if (stack.isEmpty()) {
             ON_CAST_SCOPES.remove();
+        }
+    }
+
+    static void cancelCastWithoutCooldown(ServerPlayer player) {
+        if (player == null) {
+            return;
+        }
+        MagicData magicData = MagicData.getPlayerMagicData(player);
+        if (magicData != null && magicData.isCasting()) {
+            Utils.serverSideCancelCast(player, false);
         }
     }
 
@@ -150,16 +170,24 @@ final class IronsBookburnerBridge {
         return castSourceObj == CastSource.SPELLBOOK || castSourceObj == CastSource.SWORD;
     }
 
-    static boolean shouldRejectClientCooldownBorrow(Object cooldownsObj, Object spellObj, Player player) {
+    static boolean shouldRejectClientCooldownBorrow(Object cooldownsObj, Object recastsObj,
+                                                    Object castSourceObj, Object spellObj, Player player) {
         if (!(cooldownsObj instanceof PlayerCooldowns cooldowns)
                 || !(spellObj instanceof AbstractSpell spell)
                 || player == null) {
             return false;
         }
+        if (castSourceObj != null && !supportsCooldownBorrowSource(castSourceObj)) {
+            return false;
+        }
         if (player.isCreative() || player.isSpectator() || player.getAbilities().invulnerable) {
             return false;
         }
-        int remainingTicks = getRemainingCooldownTicks(cooldowns, spell.getSpellId());
+        String spellId = spell.getSpellId();
+        if (recastsObj instanceof PlayerRecasts recasts && recasts.hasRecastForSpell(spellId)) {
+            return false;
+        }
+        int remainingTicks = getRemainingCooldownTicks(cooldowns, spellId);
         if (remainingTicks <= 0) {
             return false;
         }
@@ -212,13 +240,17 @@ final class IronsBookburnerBridge {
         if (!(spellObj instanceof AbstractSpell spell)) {
             return baseEffectiveCooldown;
         }
+        String spellId = spell.getSpellId();
         BookburnerState.PlayerData data = BookburnerState.getIfPresent(player.getUUID());
-        if (data == null) {
-            return baseEffectiveCooldown;
-        }
-        int carried = data.consumeCarriedCooldown(spell.getSpellId(), player.level().getGameTime());
+        int carried = data != null
+                ? data.consumeCarriedCooldown(spellId, player.level().getGameTime())
+                : 0;
         if (carried <= 0) {
-            return baseEffectiveCooldown;
+            MagicData magicData = MagicData.getPlayerMagicData(player);
+            int existingRemaining = magicData != null
+                    ? getRemainingCooldownTicks(magicData.getPlayerCooldowns(), spellId)
+                    : 0;
+            return Math.max(baseEffectiveCooldown, existingRemaining);
         }
         BookburnerState.Params params = BookburnerState.Params.fromConfig();
         return BookburnerState.computeStackedCooldownTicks(baseEffectiveCooldown, carried, params);
@@ -514,7 +546,11 @@ final class IronsBookburnerBridge {
         if (cooldowns == null || spellId == null || spellId.isEmpty()) {
             return 0;
         }
-        CooldownInstance instance = cooldowns.getSpellCooldowns().get(spellId);
+        Map<String, CooldownInstance> spellCooldowns = cooldowns.getSpellCooldowns();
+        if (spellCooldowns == null) {
+            return 0;
+        }
+        CooldownInstance instance = spellCooldowns.get(spellId);
         return instance != null ? Math.max(0, instance.getCooldownRemaining()) : 0;
     }
 
@@ -530,6 +566,11 @@ final class IronsBookburnerBridge {
         int spellLevel = event.getSpellLevel();
         BookburnerState.PlayerData data = BookburnerState.getOrCreate(player.getUUID());
         data.recordSpellLevel(spellId, spellLevel);
+        // 成就：无声渎神 —— 佩戴舌钉时需吟唱的 LONG 型法术被瞬发施放
+        if (isChantedLongSpell(spell, spellLevel)) {
+            com.luckgoose.goosecurios.advancement.GooseAdvancements.trigger(player,
+                    com.luckgoose.goosecurios.advancement.GooseAdvancements.BOOKBURNER_INSTANT);
+        }
 
         // 仅对受冷却机制约束的来源（法术书/法杖与武器灌注）执行赊法结算，与拒放检查严格对齐
         CastSource source = event.getCastSource();
@@ -671,7 +712,8 @@ final class IronsBookburnerBridge {
 
         boolean isSummon = entity instanceof MagicSummon;
         boolean ironsNative = isSummon || isIronsSpellEntity(entity);
-        OnCastScope activeScope = ON_CAST_SCOPES.get().peek();
+        Deque<OnCastScope> scopeStack = ON_CAST_SCOPES.get();
+        OnCastScope activeScope = scopeStack != null ? scopeStack.peek() : null;
 
         // 严格过滤非铁魔法实体：非铁魔法原生/召唤实体仅在同步执行 AbstractSpell#onCast 栈帧内且为非生物法术实体时才被捕获
         if (!ironsNative) {
@@ -846,26 +888,37 @@ final class IronsBookburnerBridge {
         return null;
     }
 
-    private static ServerPlayer resolveIronsEntityCaster(Entity entity, ServerLevel level, boolean isSummon) {
+    static ServerPlayer resolveIronsEntityCaster(Entity entity, ServerLevel level, boolean isSummon) {
         if (entity == null) {
             return null;
         }
-        if (isSummon && entity instanceof MagicSummon summon && summon.getSummoner() instanceof ServerPlayer sp) {
-            return sp;
+        if (isSummon && entity instanceof MagicSummon summon) {
+            LivingEntity summoner = summon.getSummoner();
+            if (summoner != null) {
+                return summoner instanceof ServerPlayer sp ? sp : null;
+            }
         }
         // 非 MagicSummon 的活体生物仅允许铁魔法自身法术生物（如 VoidTentacle）走反射找 owner，绝不匹配女仆/仆从/宠物的 OwnableEntity
         if (entity instanceof LivingEntity && !isIronsSpellEntity(entity)) {
             return null;
         }
-        if (entity instanceof Projectile proj && proj.getOwner() instanceof ServerPlayer sp) {
-            return sp;
+        if (entity instanceof Projectile proj) {
+            Entity owner = proj.getOwner();
+            if (owner != null) {
+                return owner instanceof ServerPlayer sp ? sp : null;
+            }
         }
-        if (entity instanceof TraceableEntity traceable && traceable.getOwner() instanceof ServerPlayer sp) {
-            return sp;
+        if (entity instanceof TraceableEntity traceable) {
+            Entity owner = traceable.getOwner();
+            if (owner != null) {
+                return owner instanceof ServerPlayer sp ? sp : null;
+            }
         }
-        if (!(entity instanceof LivingEntity) && entity instanceof OwnableEntity ownable
-                && ownable.getOwner() instanceof ServerPlayer sp) {
-            return sp;
+        if (!(entity instanceof LivingEntity) && entity instanceof OwnableEntity ownable) {
+            Entity owner = ownable.getOwner();
+            if (owner != null) {
+                return owner instanceof ServerPlayer sp ? sp : null;
+            }
         }
 
         Class<?> cls = entity.getClass();

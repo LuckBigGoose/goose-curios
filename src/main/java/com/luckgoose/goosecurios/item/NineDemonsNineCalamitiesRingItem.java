@@ -1,5 +1,6 @@
 package com.luckgoose.goosecurios.item;
 
+import com.luckgoose.goosecurios.advancement.GooseAdvancements;
 import com.luckgoose.goosecurios.config.NineCalamitiesConfig;
 import com.luckgoose.goosecurios.util.ClientUtils;
 import com.luckgoose.goosecurios.util.ComponentUtils;
@@ -80,6 +81,14 @@ public class NineDemonsNineCalamitiesRingItem extends Item implements ICurioItem
     }
 
     @Override
+    public void onEquip(SlotContext slotContext, ItemStack prevStack, ItemStack stack) {
+        // 成就：血誓（仅服务端玩家，trigger 内部过滤）
+        if (!slotContext.entity().level().isClientSide) {
+            GooseAdvancements.trigger(slotContext.entity(), GooseAdvancements.NINE_BLOOD_OATH);
+        }
+    }
+
+    @Override
     public void appendHoverText(ItemStack stack, @Nullable Level level, List<Component> tooltip, TooltipFlag flag) {
         // Lore 装饰文字
         tooltip.add(Component.translatable("tooltip.goose_curios.nine_calamities.lore.1"));
@@ -122,29 +131,28 @@ public class NineDemonsNineCalamitiesRingItem extends Item implements ICurioItem
         // 能力1：魔杖共鸣
         tooltip.add(Component.translatable("tooltip.goose_curios.nine_calamities.ability.1"));
         
-        // 获取真实的玩家数据
-        int currentWands = 0;
-        double currentBonus = 0.0;
-        int maxWands = NineCalamitiesConfig.MAX_WANDS.get();
+        // 获取真实的玩家数据（读取服务端同步参数快照）
+        NineCalamitiesConfig.Params params = NineCalamitiesConfig.getClientParams();
+        int maxWands = params.maxWands();
         
         // 在客户端且有玩家时获取实时数据
-        currentWands = ClientUtils.getNineCalamitiesWandTypeCount();
-        currentBonus = ClientUtils.getNineCalamitiesBaseBonusPercent();
+        int currentWands = ClientUtils.getNineCalamitiesWandTypeCount();
+        double currentBonus = ClientUtils.getNineCalamitiesBaseBonusPercent();
         
         tooltip.add(Component.translatable("tooltip.goose_curios.nine_calamities.ability.1.detail1",
                 ComponentUtils.gold(currentWands), ComponentUtils.gold(maxWands), ComponentUtils.gold(String.format(Locale.ROOT, "%.2f", currentBonus))));
         tooltip.add(Component.translatable("tooltip.goose_curios.nine_calamities.ability.1.detail2",
-                percentPoint(NineCalamitiesConfig.FIRST_WAND_BONUS_PERCENT.get()),
-                percentPoint(NineCalamitiesConfig.BONUS_DECAY_PER_WAND_PERCENT.get()),
-                percentPoint(NineCalamitiesConfig.MIN_WAND_BONUS_PERCENT.get())));
+                percentPoint(params.firstWandBonusPercent()),
+                percentPoint(params.bonusDecayPerWandPercent()),
+                percentPoint(params.minWandBonusPercent())));
         tooltip.add(Component.empty());
         
         // 能力2：施法共振
         tooltip.add(Component.translatable("tooltip.goose_curios.nine_calamities.ability.2"));
         tooltip.add(Component.translatable("tooltip.goose_curios.nine_calamities.ability.2.detail1",
-                ComponentUtils.seconds(NineCalamitiesConfig.CAST_BONUS_DURATION_TICKS.get())));
+                ComponentUtils.seconds(params.castBonusDurationTicks())));
         tooltip.add(Component.translatable("tooltip.goose_curios.nine_calamities.ability.2.detail2"));
         tooltip.add(Component.translatable("tooltip.goose_curios.nine_calamities.ability.2.detail3",
-                percentPoint(NineCalamitiesConfig.CAST_BONUS_PER_WAND_PERCENT.get())));
+                percentPoint(params.castBonusPerWandPercent())));
     }
 }

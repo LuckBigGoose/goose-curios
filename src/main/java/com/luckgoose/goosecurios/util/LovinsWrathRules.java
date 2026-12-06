@@ -53,11 +53,14 @@ public class LovinsWrathRules {
         return isArmorSlot(slot) && hasLovinsWrath(entity) && !isAllowedArmor(stack);
     }
 
-    public static void dropOtherCurios(LivingEntity entity, String currentIdentifier, int currentIndex) {
+    /** @return 是否有饰品被卸下并掉落 */
+    public static boolean dropOtherCurios(LivingEntity entity, String currentIdentifier, int currentIndex) {
         if (entity.level().isClientSide()) {
-            return;
+            return false;
         }
-        CuriosApi.getCuriosInventory(entity).resolve().ifPresent(handler -> dropOtherCurios(handler, currentIdentifier, currentIndex));
+        return CuriosApi.getCuriosInventory(entity).resolve()
+                .map(handler -> dropOtherCurios(handler, currentIdentifier, currentIndex))
+                .orElse(false);
     }
 
     public static void dropInvalidCurioSlot(LivingEntity entity, String identifier, int index) {
@@ -69,10 +72,12 @@ public class LovinsWrathRules {
                 .ifPresent(stacksHandler -> dropCurioSlot(entity, stacksHandler, index));
     }
 
-    public static void dropInvalidArmor(LivingEntity entity) {
+    /** @return 是否有护甲被卸下并掉落 */
+    public static boolean dropInvalidArmor(LivingEntity entity) {
         if (entity.level().isClientSide()) {
-            return;
+            return false;
         }
+        boolean dropped = false;
         for (EquipmentSlot slot : EquipmentSlot.values()) {
             if (!isArmorSlot(slot)) {
                 continue;
@@ -86,7 +91,9 @@ public class LovinsWrathRules {
             }
             entity.setItemSlot(slot, ItemStack.EMPTY);
             drop(entity, stack);
+            dropped = true;
         }
+        return dropped;
     }
 
     public static void dropArmorSlot(LivingEntity entity, EquipmentSlot slot) {
@@ -107,7 +114,8 @@ public class LovinsWrathRules {
         }
     }
 
-    private static void dropOtherCurios(ICuriosItemHandler handler, String currentIdentifier, int currentIndex) {
+    private static boolean dropOtherCurios(ICuriosItemHandler handler, String currentIdentifier, int currentIndex) {
+        boolean[] dropped = {false};
         handler.getCurios().forEach((identifier, stacksHandler) -> {
             IDynamicStackHandler stacks = stacksHandler.getStacks();
             for (int slot = 0; slot < stacks.getSlots(); slot++) {
@@ -116,25 +124,29 @@ public class LovinsWrathRules {
                 }
                 ItemStack stack = stacks.getStackInSlot(slot);
                 if (LovinsWrathItem.isLovinsWrath(stack) || !isAllowedCurio(stack)) {
-                    dropCurioSlot(handler.getWearer(), stacksHandler, slot);
+                    if (dropCurioSlot(handler.getWearer(), stacksHandler, slot)) {
+                        dropped[0] = true;
+                    }
                 }
             }
         });
+        return dropped[0];
     }
 
-    private static void dropCurioSlot(LivingEntity wearer, ICurioStacksHandler stacksHandler, int slot) {
+    private static boolean dropCurioSlot(LivingEntity wearer, ICurioStacksHandler stacksHandler, int slot) {
         IDynamicStackHandler stacks = stacksHandler.getStacks();
         if (slot < 0 || slot >= stacks.getSlots()) {
-            return;
+            return false;
         }
 
         ItemStack stack = stacks.getStackInSlot(slot);
         if (stack.isEmpty()) {
-            return;
+            return false;
         }
 
         stacks.setStackInSlot(slot, ItemStack.EMPTY);
         // Preserve the previous stack so Curios removes its modifiers and calls onUnequip.
         drop(wearer, stack);
+        return true;
     }
 }

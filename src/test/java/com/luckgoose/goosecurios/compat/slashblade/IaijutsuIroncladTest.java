@@ -11,14 +11,18 @@ import com.luckgoose.goosecurios.network.IaijutsuSyncPacket;
 import io.netty.buffer.Unpooled;
 import mods.flammpfeil.slashblade.capability.concentrationrank.ConcentrationRank;
 import mods.flammpfeil.slashblade.capability.concentrationrank.IConcentrationRank;
+import mods.flammpfeil.slashblade.capability.slashblade.ISlashBladeState;
+import mods.flammpfeil.slashblade.event.Scheduler;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.FriendlyByteBuf;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.util.GsonHelper;
 import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.timers.TimerQueue;
 import net.minecraftforge.eventbus.api.EventPriority;
 import net.minecraftforge.eventbus.api.IEventBus;
 import org.junit.jupiter.api.AfterEach;
@@ -861,6 +865,54 @@ class IaijutsuIroncladTest {
         assertTrue(SlashBladeIaijutsuBridge.isCounterSaEntity(taggedSrc),
                 "0-stack counter SA entity must still be recognized via COUNTER_SA_TAG");
         assertEquals(1.0D, SlashBladeIaijutsuBridge.getCounterSaEntityMultiplier(taggedSrc), 1.0E-6D);
+    }
+
+    @Test
+    void duplicateGuardDownDeathResetSuperSaQueueRemovalAndClientReadOnlyComboPeekWork() throws Exception {
+        // 1. 重复 GUARD_DOWN 在预置冷却 > 0 时仍保持 GUARDING 且 guardInputHeld == true
+        PlayerData data = new PlayerData();
+        assertTrue(IaijutsuIroncladState.tryStartGuard(data, 1L, params));
+        assertTrue(data.guardCooldownTicks() > 0);
+        assertTrue(IaijutsuIroncladState.tryStartGuard(data, 2L, params),
+                "Duplicate GUARD_DOWN while GUARDING must preserve guard even with pre-armed cooldown");
+        assertEquals(Phase.GUARDING, data.phase());
+        assertTrue(data.guardInputHeld());
+        assertEquals(2L, data.activeInputId());
+
+        // 2. resetTransientOnDeath 清空同源高频历史与上次弹反源记录
+        IaijutsuIroncladState.recordIncomingSourceHit(data, "owner:boss", 100L, params);
+        IaijutsuIroncladState.recordIncomingSourceHit(data, "owner:boss", 102L, params);
+        IaijutsuIroncladState.evaluateIncomingHit(data, true, true, "owner:boss", 102L, false, params);
+        assertTrue(IaijutsuIroncladState.wouldRecordAsContinuousStream(data, "owner:boss", 104L, params));
+        IaijutsuIroncladState.resetTransientOnDeath(data);
+        assertFalse(IaijutsuIroncladState.wouldRecordAsContinuousStream(data, "owner:boss", 104L, params),
+                "Death reset must clear sourceHitHistories");
+        assertTrue(IaijutsuIroncladState.tryStartGuard(data, 3L, params));
+        var postDeathParry = IaijutsuIroncladState.evaluateIncomingHit(data, true, true, "owner:boss", 104L, false, params);
+        assertEquals(GuardGrade.PERFECT_GUARD, postDeathParry.grade(),
+                "Death reset must clear lastParrySourceKey/lastParrySuccessTick");
+
+        // 3. SuperSlashArts 封锁直接从 Scheduler 的 TimerQueue 移除 sendPartical 与 chargeSuperSA，不泄漏远期条目
+        Scheduler scheduler = new Scheduler();
+        scheduler.schedule("sendPartical", 500L, (e, q, t) -> {});
+        scheduler.schedule("chargeSuperSA", 520L, (e, q, t) -> {});
+        scheduler.schedule("keepMe", 530L, (e, q, t) -> {});
+        SlashBladeIaijutsuBridge.cancelSuperSaTimers(scheduler);
+        var queueField = Scheduler.class.getDeclaredField("queue");
+        queueField.setAccessible(true);
+        TimerQueue<?> timerQueue = (TimerQueue<?>) queueField.get(scheduler);
+        assertFalse(timerQueue.getEventsIds().contains("sendPartical"));
+        assertFalse(timerQueue.getEventsIds().contains("chargeSuperSA"));
+        assertTrue(timerQueue.getEventsIds().contains("keepMe"));
+
+        // 4. 客户端只读判断绝不调用会修改状态的 resolvCurrentComboState
+        ISlashBladeState bladeState = Mockito.mock(ISlashBladeState.class);
+        LivingEntity entity = Mockito.mock(LivingEntity.class);
+        ResourceLocation standbyId = new ResourceLocation("slashblade", "standby");
+        Mockito.when(bladeState.peekCurrentComboStateTicks(entity)).thenReturn(java.util.Map.entry(0, standbyId));
+        Mockito.when(bladeState.getComboSeq()).thenReturn(standbyId);
+        assertEquals(standbyId, SlashBladeIaijutsuBridge.resolveComboId(bladeState, entity, true));
+        Mockito.verify(bladeState, Mockito.never()).resolvCurrentComboState(Mockito.any());
     }
 
     @SuppressWarnings("unchecked")

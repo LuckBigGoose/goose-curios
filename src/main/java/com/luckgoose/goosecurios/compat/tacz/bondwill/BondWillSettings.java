@@ -33,23 +33,23 @@ public final class BondWillSettings {
     }
 
     public static boolean isTimeStopDesaturationEnabled(ItemStack stack) {
-        return getBoolean(stack, TIME_STOP_DESATURATION);
+        return getBoolean(stack, TIME_STOP_DESATURATION, true);
     }
 
     public static boolean isTimeStopDistortionEnabled(ItemStack stack) {
-        return getBoolean(stack, TIME_STOP_DISTORTION);
+        return getBoolean(stack, TIME_STOP_DISTORTION, true);
     }
 
     public static boolean isShotSoundEnabled(ItemStack stack) {
-        return getBoolean(stack, SHOT_SOUND);
+        return getBoolean(stack, SHOT_SOUND, true);
     }
 
     public static boolean isShotEffectEnabled(ItemStack stack) {
-        return getBoolean(stack, SHOT_EFFECT);
+        return getBoolean(stack, SHOT_EFFECT, true);
     }
 
     public static boolean isHitboxDisplayEnabled(ItemStack stack) {
-        return getBoolean(stack, HITBOX_DISPLAY);
+        return getBoolean(stack, HITBOX_DISPLAY, false);
     }
 
     public static void setTimeStopDesaturationEnabled(ItemStack stack, boolean enabled) {
@@ -82,13 +82,18 @@ public final class BondWillSettings {
     }
 
     public static CompoundTag copySettings(ItemStack stack) {
-        writeDefaultsIfMissing(stack);
-        return getOrCreateSettings(stack).copy();
+        CompoundTag copy = new CompoundTag();
+        copy.putBoolean(TIME_STOP_DESATURATION, isTimeStopDesaturationEnabled(stack));
+        copy.putBoolean(TIME_STOP_DISTORTION, isTimeStopDistortionEnabled(stack));
+        copy.putBoolean(SHOT_SOUND, isShotSoundEnabled(stack));
+        copy.putBoolean(SHOT_EFFECT, isShotEffectEnabled(stack));
+        copy.putBoolean(HITBOX_DISPLAY, isHitboxDisplayEnabled(stack));
+        return copy;
     }
 
     public static void applySettings(ItemStack stack, CompoundTag settings) {
         // 修复：处理嵌套的BondWillSettings结构
-        CompoundTag source = settings.contains(ROOT) ? settings.getCompound(ROOT) : settings;
+        CompoundTag source = settings.contains(ROOT, CompoundTag.TAG_COMPOUND) ? settings.getCompound(ROOT) : settings;
         
         CompoundTag target = getOrCreateSettings(stack);
         target.putBoolean(TIME_STOP_DESATURATION, readBoolean(source, TIME_STOP_DESATURATION));
@@ -98,10 +103,16 @@ public final class BondWillSettings {
         target.putBoolean(HITBOX_DISPLAY, readBooleanDefaultFalse(source, HITBOX_DISPLAY));
     }
 
-    private static boolean getBoolean(ItemStack stack, String key) {
-        CompoundTag settings = getOrCreateSettings(stack);
-        putDefault(settings, key);
-        return settings.getBoolean(key);
+    private static boolean getBoolean(ItemStack stack, String key, boolean defaultValue) {
+        if (stack == null || stack.isEmpty()) {
+            return defaultValue;
+        }
+        CompoundTag tag = stack.getTag();
+        if (tag == null || !tag.contains(ROOT, CompoundTag.TAG_COMPOUND)) {
+            return defaultValue;
+        }
+        CompoundTag settings = tag.getCompound(ROOT);
+        return settings.contains(key) ? settings.getBoolean(key) : defaultValue;
     }
 
     private static void setBoolean(ItemStack stack, String key, boolean enabled) {

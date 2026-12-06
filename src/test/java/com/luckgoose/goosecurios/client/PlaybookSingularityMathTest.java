@@ -4,6 +4,7 @@ import com.luckgoose.goosecurios.combat.CombatStyle;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class PlaybookSingularityMathTest {
@@ -81,5 +82,22 @@ class PlaybookSingularityMathTest {
                 > PlaybookFinaleFeedback.evaluateShockwaveRadius(0.2F, false));
         assertTrue(PlaybookFinaleFeedback.evaluateShockwaveRadius(0.8F, true)
                 < PlaybookFinaleFeedback.evaluateShockwaveRadius(0.2F, true));
+    }
+
+    @Test
+    void finaleStageMatchingIsolatesMultiplePlaybookWearersOnSameBoss() {
+        // Player 10 and Player 20 both targeting Boss 99 must never collide
+        assertTrue(PlaybookSingularityRenderer.matchesStage(10, 99, 10, 99, false));
+        assertFalse(PlaybookSingularityRenderer.matchesStage(10, 99, 20, 99, false));
+        assertFalse(PlaybookSingularityRenderer.matchesStage(10, 99, 20, 99, true));
+
+        // Same player targeting a different boss does not match unless wildcard target is allowed
+        assertFalse(PlaybookSingularityRenderer.matchesStage(10, 99, 10, 100, false));
+        assertTrue(PlaybookSingularityRenderer.matchesStage(10, 99, 10, -1, true));
+        assertFalse(PlaybookSingularityRenderer.matchesStage(10, 99, 20, -1, true));
+
+        // Legacy packets with actorEntityId == -1 match targetEntityId cleanly
+        assertTrue(PlaybookSingularityRenderer.matchesStage(10, 99, -1, 99, false));
+        assertTrue(PlaybookSingularityRenderer.matchesStage(-1, 99, 10, 99, false));
     }
 }

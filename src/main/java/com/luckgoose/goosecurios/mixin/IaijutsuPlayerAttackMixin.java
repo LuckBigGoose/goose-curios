@@ -22,7 +22,7 @@ public abstract class IaijutsuPlayerAttackMixin {
 
     @Inject(method = "hurt(Lnet/minecraft/world/damagesource/DamageSource;F)Z", at = @At("HEAD"))
     private void goose_curios$protectCreativeHurtHead(DamageSource source, float amount, CallbackInfoReturnable<Boolean> cir) {
-        IaijutsuPenetrationHandler.onPlayerHurtHead((Player) (Object) this);
+        IaijutsuPenetrationHandler.onPlayerHurtHead((Player) (Object) this, source);
     }
 
     @Inject(method = "hurt(Lnet/minecraft/world/damagesource/DamageSource;F)Z", at = @At("RETURN"))
@@ -30,7 +30,13 @@ public abstract class IaijutsuPlayerAttackMixin {
         IaijutsuPenetrationHandler.onPlayerHurtReturn((Player) (Object) this);
     }
 
-    @Inject(method = "attack(Lnet/minecraft/world/entity/Entity;)V", at = @At("HEAD"))
+    @Inject(
+            method = "attack(Lnet/minecraft/world/entity/Entity;)V",
+            at = @At(
+                    value = "INVOKE",
+                    target = "Lnet/minecraft/world/entity/Entity;isAttackable()Z"
+            )
+    )
     private void goose_curios$onPlayerAttackHead(Entity target, CallbackInfo ci) {
         IaijutsuPenetrationHandler.onPlayerAttackHead((Player) (Object) this, target);
     }

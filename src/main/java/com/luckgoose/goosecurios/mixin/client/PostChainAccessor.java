@@ -18,5 +18,11 @@ import java.util.List;
 public interface PostChainAccessor {
     @Accessor("passes")
     List<PostPass> goose_curios$getPasses();
+
+    @Accessor("screenWidth")
+    int goose_curios$getScreenWidth();
+
+    @Accessor("screenHeight")
+    int goose_curios$getScreenHeight();
 }
 

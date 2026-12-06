@@ -105,10 +105,11 @@ public final class PlaybookStyleResolver {
         if (source.is(DamageTypes.THORNS)) {
             return Classification.EXCLUDED;
         }
-        if (GunWitchsReceiverEventHandler.isChainSpellDamage(source)
-                || UndertakerHooks.isInChainDamage()) {
-            return Classification.EXCLUDED;
-        }
+        // 枪巫的机匣与葬仪师的提灯暂未完成，相关链式伤害拦截先注释停用
+        // if (GunWitchsReceiverEventHandler.isChainSpellDamage(source)
+        //         || UndertakerHooks.isInChainDamage()) {
+        //     return Classification.EXCLUDED;
+        // }
 
         Entity direct = source.getDirectEntity();
         // 一行通杀全模组生物型召唤兽、车万女仆与宠物，仅保留玩家自身与投射物

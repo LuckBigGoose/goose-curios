@@ -1,5 +1,6 @@
 package com.luckgoose.goosecurios.network;
 
+import com.luckgoose.goosecurios.client.BondWillImpactEffects;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraftforge.api.distmarker.Dist;
 import net.minecraftforge.fml.DistExecutor;
@@ -30,26 +31,50 @@ import java.util.function.Supplier;
 public class BondWillImpactPacket {
     /** 被命中的实体ID（-1表示本地玩家） */
     private final int entityId;
+
+    /** 开火者实体ID（-1表示本地触发或旧协议兼容） */
+    private final int shooterEntityId;
     
     /** 蓄力进度（0.0-1.0，影响特效强度） */
     private final float progress;
 
     public BondWillImpactPacket(int entityId, float progress) {
+        this(entityId, -1, progress);
+    }
+
+    public BondWillImpactPacket(int entityId, int shooterEntityId, float progress) {
         this.entityId = entityId;
+        this.shooterEntityId = shooterEntityId;
         this.progress = progress;
+    }
+
+    public int getEntityId() {
+        return entityId;
+    }
+
+    public int getShooterEntityId() {
+        return shooterEntityId;
+    }
+
+    public float getProgress() {
+        return progress;
     }
 
     public static void encode(BondWillImpactPacket msg, FriendlyByteBuf buf) {
         buf.writeVarInt(msg.entityId);
+        buf.writeVarInt(msg.shooterEntityId);
         buf.writeFloat(msg.progress);
     }
 
     public static BondWillImpactPacket decode(FriendlyByteBuf buf) {
-        return new BondWillImpactPacket(buf.readVarInt(), buf.readFloat());
+        return new BondWillImpactPacket(buf.readVarInt(), buf.readVarInt(), buf.readFloat());
     }
 
     public static void handle(BondWillImpactPacket msg, Supplier<NetworkEvent.Context> ctx) {
-        ctx.get().enqueueWork(() -> DistExecutor.unsafeRunWhenOn(Dist.CLIENT, () -> () -> ClientPacketHandlerInvoker.invoke("handleBondWillImpact", new Class<?>[]{int.class, float.class}, msg.entityId, msg.progress)));
+        ctx.get().enqueueWork(() -> DistExecutor.unsafeRunWhenOn(
+                Dist.CLIENT,
+                () -> () -> BondWillImpactEffects.play(msg.entityId, msg.shooterEntityId, msg.progress)
+        ));
         ctx.get().setPacketHandled(true);
     }
 }

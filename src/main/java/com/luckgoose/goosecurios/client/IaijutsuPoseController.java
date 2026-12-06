@@ -71,6 +71,7 @@ public final class IaijutsuPoseController {
     private static boolean currentFirstPerson;
     private static final Matrix4f CURRENT_CHEST_SPACE = new Matrix4f();
     private static boolean chestSpaceValid;
+    private static int guardTransformDepth;
 
     private IaijutsuPoseController() {
     }
@@ -186,15 +187,15 @@ public final class IaijutsuPoseController {
     }
 
     public static boolean isEntityVisiblyGuarding(LivingEntity entity) {
-        if (entity == null || !entity.isAlive()) {
+        if (entity == null || ENTITY_STANCES.isEmpty()) {
+            return false;
+        }
+        StanceTracker tracker = ENTITY_STANCES.get(entity.getId());
+        if (tracker == null || !entity.isAlive()) {
             return false;
         }
         ItemStack mainHand = entity.getMainHandItem();
         if (!SlashBladeCompat.isSlashBlade(mainHand) || !SlashBladeCompat.isBladeSheathed(entity, mainHand)) {
-            return false;
-        }
-        StanceTracker tracker = ENTITY_STANCES.get(entity.getId());
-        if (tracker == null) {
             return false;
         }
         PoseSample sample = samplePose(entity.getId(), tracker, System.currentTimeMillis());
@@ -205,11 +206,15 @@ public final class IaijutsuPoseController {
      * 第三人称玩家手臂与衣袖骨骼招架 / 居合弹刀姿态同步。
      */
     public static void applyThirdPersonArmPose(HumanoidModel<?> model, LivingEntity entity) {
-        if (!isEntityVisiblyGuarding(entity)) {
+        if (entity == null || ENTITY_STANCES.isEmpty()) {
             return;
         }
         StanceTracker tracker = ENTITY_STANCES.get(entity.getId());
-        if (tracker == null) {
+        if (tracker == null || !entity.isAlive()) {
+            return;
+        }
+        ItemStack mainHand = entity.getMainHandItem();
+        if (!SlashBladeCompat.isSlashBlade(mainHand) || !SlashBladeCompat.isBladeSheathed(entity, mainHand)) {
             return;
         }
         PoseSample sample = samplePose(entity.getId(), tracker, System.currentTimeMillis());
@@ -250,12 +255,18 @@ public final class IaijutsuPoseController {
     }
 
     public static void beginBladeLayerRender(LivingEntity entity, float partialTick) {
-        currentRenderEntity = entity;
-        chestSpaceValid = false;
         Minecraft mc = Minecraft.getInstance();
-        currentFirstPerson = mc.player != null
+        boolean firstPerson = mc.player != null
                 && entity == mc.player
                 && mc.options.getCameraType().isFirstPerson();
+        beginBladeLayerRenderContext(entity, firstPerson);
+    }
+
+    static void beginBladeLayerRenderContext(LivingEntity entity, boolean firstPerson) {
+        currentRenderEntity = entity;
+        chestSpaceValid = false;
+        guardTransformDepth = 0;
+        currentFirstPerson = firstPerson;
     }
 
     public static void captureChestSpaceAfterSetUserPose(PoseStack poseStack) {
@@ -272,26 +283,29 @@ public final class IaijutsuPoseController {
     public static void endBladeLayerRender() {
         currentRenderEntity = null;
         chestSpaceValid = false;
+        guardTransformDepth = 0;
         currentFirstPerson = false;
     }
 
     /**
-     * 在 BladeRenderState.renderOverrided 绘制刀身（{@code target.startsWith("blade")}）前推入弹簧横刀格挡 / 弹刀插值矩阵。
+     * 在拔刀剑刀身绘制入口（{@code target.startsWith("blade")}）前推入弹簧横刀格挡 / 弹刀插值矩阵。
+     * 内置重入保护，防止兼容多个渲染优化路径时重复叠加变换。
      *
-     * @return 是否推入了新的 PoseStack 层（需在 RETURN 成对 popPose）
+     * @return 是否推入了新的 PoseStack 层（需在 RETURN 调用 {@link #popGuardBladeTransform(PoseStack)} 成对出栈）
      */
     public static boolean pushGuardBladeTransformIfActive(ItemStack stack, String targetPart, PoseStack poseStack) {
         LivingEntity entity = currentRenderEntity;
-        if (entity == null || !chestSpaceValid || targetPart == null || !targetPart.startsWith("blade")) {
+        if (guardTransformDepth > 0 || entity == null || !chestSpaceValid
+                || targetPart == null || !targetPart.startsWith("blade")
+                || ENTITY_STANCES.isEmpty()) {
+            return false;
+        }
+        StanceTracker tracker = ENTITY_STANCES.get(entity.getId());
+        if (tracker == null) {
             return false;
         }
         // 一旦进入 SA 等真实拔刀动作（comboSeq != NONE / STANDBY），立即 100% 交还拔刀剑原生 MMD 骨骼动画
         if (!SlashBladeCompat.isBladeSheathed(entity, stack)) {
-            return false;
-        }
-
-        StanceTracker tracker = ENTITY_STANCES.get(entity.getId());
-        if (tracker == null) {
             return false;
         }
         PoseSample sample = samplePose(entity.getId(), tracker, System.currentTimeMillis());
@@ -330,7 +344,15 @@ public final class IaijutsuPoseController {
         if (Math.abs(outNormal.determinant()) > 1.0E-8F) {
             outNormal.invert().transpose();
         }
+        guardTransformDepth++;
         return true;
+    }
+
+    public static void popGuardBladeTransform(PoseStack poseStack) {
+        if (guardTransformDepth > 0) {
+            guardTransformDepth--;
+        }
+        poseStack.popPose();
     }
 
     private static Matrix4f blendRigidTransform(Matrix4f a, Matrix4f b, float t) {

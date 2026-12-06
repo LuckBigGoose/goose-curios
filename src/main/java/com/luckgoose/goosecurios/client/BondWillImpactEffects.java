@@ -15,7 +15,6 @@ import net.minecraft.client.Camera;
 import net.minecraft.client.renderer.GameRenderer;
 import net.minecraft.client.renderer.PostChain;
 import net.minecraft.client.renderer.PostPass;
-import net.minecraft.resources.ResourceLocation;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.util.Mth;
 import net.minecraft.world.entity.Entity;
@@ -58,42 +57,60 @@ public class BondWillImpactEffects {
     /** 本地玩家冲击特效剩余tick */
     private static int localTicks;
     
-    /** 上次播放特效的实体ID */
-    private static int lastPlayedEntityId = -1;
+    /** 上次播放特效的开火者实体ID（用于本地开火与服务端命中包去重） */
+    private static int lastPlayedShooterId = -1;
     
-    /** 去重冷却tick（防止同一实体短时间内重复触发） */
+    /** 去重冷却tick（防止同一开火者短时间内重复触发） */
     private static int duplicateCooldownTicks;
 
     /**
-     * 播放射击冲击特效
-     * 
+     * 播放射击冲击特效（兼容旧 2 参调用）
+     *
      * @param entityId 命中的实体ID（-1表示本地玩家）
      * @param progress 蓄力进度（0.0-1.0）
      */
     public static void play(int entityId, float progress) {
-        if (!BondWillClientDisplay.isShotEffectEnabled()) {
+        play(entityId, -1, progress);
+    }
+
+    /**
+     * 播放射击冲击特效与音效（视觉与音效独立开关，仅对开火者本人施加镜头冲击着色器）。
+     *
+     * @param targetEntityId  被命中的实体ID（-1表示本地玩家）
+     * @param shooterEntityId 开火者实体ID（-1表示本地/旧调用）
+     * @param progress        蓄力进度（0.0-1.0）
+     */
+    public static void play(int targetEntityId, int shooterEntityId, float progress) {
+        boolean effectEnabled = BondWillClientDisplay.isShotEffectEnabled();
+        boolean soundEnabled = BondWillClientDisplay.isShotSoundEnabled();
+        if (!effectEnabled && !soundEnabled) {
             return;
         }
         Minecraft minecraft = Minecraft.getInstance();
         if (minecraft.player == null || minecraft.level == null) {
             return;
         }
-        Entity entity = entityId >= 0 ? minecraft.level.getEntity(entityId) : minecraft.player;
+        Entity entity = targetEntityId >= 0 ? minecraft.level.getEntity(targetEntityId) : minecraft.player;
         if (entity == null) {
             entity = minecraft.player;
         }
-        if (duplicateCooldownTicks > 0 && lastPlayedEntityId == entity.getId()) {
+        int dedupKey = shooterEntityId >= 0 ? shooterEntityId : entity.getId();
+        if (duplicateCooldownTicks > 0 && lastPlayedShooterId == dedupKey) {
             return;
         }
-        lastPlayedEntityId = entity.getId();
+        lastPlayedShooterId = dedupKey;
         duplicateCooldownTicks = 2;
-        INSTANCES.add(new PunchInstance(entity.getId(), 20));
-        if (entity.getId() == minecraft.player.getId()) {
-            localTicks = 20;
-            BondWillPostEffectCoordinator.request(minecraft, BondWillPostEffectCoordinator.Effect.PUNCH);
-            updateShader(minecraft, 0.0F);
+        if (effectEnabled) {
+            INSTANCES.add(new PunchInstance(entity.getId(), 20));
+            boolean isLocalShooter = shooterEntityId == minecraft.player.getId()
+                    || (shooterEntityId < 0 && (targetEntityId < 0 || targetEntityId == minecraft.player.getId()));
+            if (isLocalShooter) {
+                localTicks = 20;
+                BondWillPostEffectCoordinator.request(minecraft, BondWillPostEffectCoordinator.Effect.PUNCH);
+                updateShader(minecraft, 0.0F);
+            }
         }
-        if (BondWillClientDisplay.isShotSoundEnabled()) {
+        if (soundEnabled) {
             float volume = 1.0F;
             float pitch = 1.04F;
             minecraft.level.playLocalSound(entity.getX(), entity.getY(), entity.getZ(), ModSounds.BOND_WILL_BOOM.get(), SoundSource.MASTER, volume, pitch, false);
@@ -101,23 +118,32 @@ public class BondWillImpactEffects {
     }
 
     public static void clear() {
+        clearVisuals(Minecraft.getInstance());
+        lastPlayedShooterId = -1;
+        duplicateCooldownTicks = 0;
+    }
+
+    private static void clearVisuals(Minecraft minecraft) {
         INSTANCES.clear();
         localTicks = 0;
-        lastPlayedEntityId = -1;
-        duplicateCooldownTicks = 0;
-        BondWillPostEffectCoordinator.release(Minecraft.getInstance(), BondWillPostEffectCoordinator.Effect.PUNCH);
+        BondWillPostEffectCoordinator.release(minecraft, BondWillPostEffectCoordinator.Effect.PUNCH);
     }
 
     public static void tick() {
-        if (!BondWillClientDisplay.isShotEffectEnabled()) {
+        Minecraft minecraft = Minecraft.getInstance();
+        if (minecraft.level == null) {
             clear();
+            return;
+        }
+        if (duplicateCooldownTicks > 0) {
+            duplicateCooldownTicks--;
+        }
+        if (!BondWillClientDisplay.isShotEffectEnabled()) {
+            clearVisuals(minecraft);
             return;
         }
         if (localTicks > 0) {
             localTicks--;
-        }
-        if (duplicateCooldownTicks > 0) {
-            duplicateCooldownTicks--;
         }
         Iterator<PunchInstance> iterator = INSTANCES.iterator();
         while (iterator.hasNext()) {
@@ -127,7 +153,6 @@ public class BondWillImpactEffects {
                 iterator.remove();
             }
         }
-        Minecraft minecraft = Minecraft.getInstance();
         if (localTicks > 0) {
             BondWillPostEffectCoordinator.request(minecraft, BondWillPostEffectCoordinator.Effect.PUNCH);
             updateShader(minecraft, 0.0F);

@@ -1,0 +1,30 @@
+{
+  "parent": "goose_curios:iaijutsu/parry_chain",
+  "display": {
+    "icon": {
+      "item": "goose_curios:advancement_icon",
+      "nbt": "{CustomModelData:7}"
+    },
+    "title": {
+      "translate": "advancements.goose_curios.iaijutsu.unmoving.title"
+    },
+    "description": {
+      "translate": "advancements.goose_curios.iaijutsu.unmoving.description"
+    },
+    "frame": "challenge",
+    "show_toast": true,
+    "announce_to_chat": true,
+    "hidden": false
+  },
+  "criteria": {
+    "event": {
+      "trigger": "goose_curios:curio_event",
+      "conditions": {
+        "event": "iaijutsu.unmoving"
+      }
+    }
+  },
+  "rewards": {
+    "experience": 50
+  }
+}

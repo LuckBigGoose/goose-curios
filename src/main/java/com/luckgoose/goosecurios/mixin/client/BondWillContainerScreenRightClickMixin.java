@@ -5,7 +5,10 @@ import com.luckgoose.goosecurios.init.ModItems;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
+import net.minecraft.client.gui.screens.inventory.CreativeModeInventoryScreen;
 import net.minecraft.world.inventory.AbstractContainerMenu;
+import net.minecraft.world.inventory.MerchantResultSlot;
+import net.minecraft.world.inventory.ResultSlot;
 import net.minecraft.world.inventory.Slot;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
@@ -35,8 +38,39 @@ public abstract class BondWillContainerScreenRightClickMixin<T extends AbstractC
             return;
         }
         Minecraft minecraft = Minecraft.getInstance();
+        if (minecraft.player == null) {
+            return;
+        }
+        if (hoveredSlot instanceof ResultSlot || hoveredSlot instanceof MerchantResultSlot
+                || !hoveredSlot.mayPickup(minecraft.player)) {
+            return;
+        }
         AbstractContainerScreen<?> screen = (AbstractContainerScreen<?>) (Object) this;
-        minecraft.setScreen(new BondWillSettingsScreen(minecraft.screen, screen.getMenu(), hoveredSlot));
+        Slot targetSlot = hoveredSlot;
+        int serverSlotIndex = hoveredSlot.index;
+
+        // 创造模式背包界面客户端使用 ItemPickerMenu（containerId=0），仅放行玩家真实背包槽位并映射至 InventoryMenu 真实槽位号
+        if (screen instanceof CreativeModeInventoryScreen) {
+            if (hoveredSlot.container != minecraft.player.getInventory()) {
+                return;
+            }
+            int targetInvSlot = hoveredSlot.getSlotIndex();
+            Slot realInvSlot = null;
+            for (Slot s : minecraft.player.inventoryMenu.slots) {
+                if (s.container == minecraft.player.getInventory()
+                        && s.getSlotIndex() == targetInvSlot) {
+                    realInvSlot = s;
+                    break;
+                }
+            }
+            if (realInvSlot == null) {
+                return;
+            }
+            targetSlot = realInvSlot;
+            serverSlotIndex = realInvSlot.index;
+        }
+
+        minecraft.setScreen(new BondWillSettingsScreen(minecraft.screen, screen.getMenu(), targetSlot, serverSlotIndex));
         cir.setReturnValue(true);
     }
 }

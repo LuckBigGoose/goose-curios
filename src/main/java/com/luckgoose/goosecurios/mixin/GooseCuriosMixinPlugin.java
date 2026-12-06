@@ -31,15 +31,23 @@ public class GooseCuriosMixinPlugin implements IMixinConfigPlugin {
         if (mixinClassName.contains(".irons.")) {
             return hasModAndTargetClass("irons_spellbooks", targetClassName);
         }
-        if (mixinClassName.endsWith("MalumIronsSpellsCompatMixin")) {
-            LoadingModList modList = FMLLoader.getLoadingModList();
-            return modList != null
-                    && modList.getModFileById("malum") != null
-                    && modList.getModFileById("irons_spellbooks") != null;
-        }
+        // 葬仪师的提灯（.malum.）与枪巫的机匣（GoetySpellTargetingMixin / GoetyMobUtilMixin）暂未完成，功能 Mixin 先注释停用
         if (mixinClassName.contains(".malum.")) {
+            return false;
+            /*
+            if (mixinClassName.endsWith("MalumIronsSpellsCompatMixin")) {
+                LoadingModList modList = FMLLoader.getLoadingModList();
+                return modList != null
+                        && modList.getModFileById("malum") != null
+                        && modList.getModFileById("irons_spellbooks") != null;
+            }
             LoadingModList modList = FMLLoader.getLoadingModList();
             return modList != null && modList.getModFileById("malum") != null;
+            */
+        }
+        if (mixinClassName.endsWith(".GoetySpellTargetingMixin")
+                || mixinClassName.endsWith(".GoetyMobUtilMixin")) {
+            return false;
         }
         if (mixinClassName.contains(".goety.")) {
             return hasModAndTargetClass("goety", targetClassName);
@@ -50,8 +58,18 @@ public class GooseCuriosMixinPlugin implements IMixinConfigPlugin {
         if (mixinClassName.contains(".elementalcombat.")) {
             return hasModAndTargetClass("elementalcombat", targetClassName);
         }
+        if (mixinClassName.endsWith(".LayerMainBladeGuardMixin")) {
+            return hasModAndTargetClass("slashblade", targetClassName)
+                    && !hasModAndTargetClass("slashblade",
+                    "mods.flammpfeil.slashblade.client.renderer.layers.LayerSlashBlade");
+        }
         if (mixinClassName.contains(".slashblade.")) {
             return hasModAndTargetClass("slashblade", targetClassName);
+        }
+        if (mixinClassName.contains(".belatedgift.")) {
+            return hasModAndTargetClass("slashblade",
+                    "mods.flammpfeil.slashblade.client.renderer.util.BladeRenderState")
+                    && hasModAndTargetClass("a_belated_gift", targetClassName);
         }
         return true;
     }

@@ -1,0 +1,27 @@
+{
+  "parent": "goose_curios:iaijutsu/perfect_parry",
+  "display": {
+    "icon": {
+      "item": "goose_curios:advancement_icon",
+      "nbt": "{CustomModelData:4}"
+    },
+    "title": {
+      "translate": "advancements.goose_curios.iaijutsu.reflect_kill.title"
+    },
+    "description": {
+      "translate": "advancements.goose_curios.iaijutsu.reflect_kill.description"
+    },
+    "frame": "goal",
+    "show_toast": true,
+    "announce_to_chat": true,
+    "hidden": false
+  },
+  "criteria": {
+    "event": {
+      "trigger": "goose_curios:curio_event",
+      "conditions": {
+        "event": "iaijutsu.reflect_kill"
+      }
+    }
+  }
+}

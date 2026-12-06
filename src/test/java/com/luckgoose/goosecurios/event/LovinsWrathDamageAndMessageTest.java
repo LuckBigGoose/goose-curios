@@ -4,16 +4,28 @@ import com.luckgoose.goosecurios.config.LovinsWrathConfig;
 import com.luckgoose.goosecurios.data.LovinsWrathSavedData;
 import com.luckgoose.goosecurios.util.LovinsWrathRules;
 import net.minecraft.SharedConstants;
+import net.minecraft.core.BlockPos;
+import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.Bootstrap;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.tags.DamageTypeTags;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.InteractionResult;
 import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.effect.MobEffects;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.projectile.Projectile;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.level.Level;
+import net.minecraftforge.event.entity.EntityJoinLevelEvent;
+import net.minecraftforge.event.entity.EntityLeaveLevelEvent;
+import net.minecraftforge.event.entity.living.LivingAttackEvent;
+import net.minecraftforge.event.entity.living.LivingDamageEvent;
 import net.minecraftforge.event.entity.living.LivingDeathEvent;
+import net.minecraftforge.event.entity.player.PlayerInteractEvent;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import top.theillusivec4.curios.api.SlotResult;
@@ -116,5 +128,133 @@ class LovinsWrathDamageAndMessageTest {
         assertNull(LovinsWrathEventHandler.resolveKillPlayer(target, source));
         when(credited.getKillCredit()).thenReturn(credited);
         assertNull(LovinsWrathEventHandler.resolveKillPlayer(credited, source));
+    }
+
+    @Test void selfDamageIsNotBlockedOrReflected() {
+        ServerPlayer player = mock(ServerPlayer.class);
+        Level level = mock(Level.class);
+        when(level.isClientSide()).thenReturn(false);
+        when(player.level()).thenReturn(level);
+        DamageSource source = mock(DamageSource.class);
+        when(source.getEntity()).thenReturn(player);
+
+        LovinsWrathEventHandler handler = new LovinsWrathEventHandler();
+        try (var rules = mockStatic(LovinsWrathRules.class)) {
+            rules.when(() -> LovinsWrathRules.hasLovinsWrath(player)).thenReturn(true);
+            rules.when(() -> LovinsWrathRules.isAllowedWeapon(any())).thenReturn(false);
+
+            LivingAttackEvent attack = new LivingAttackEvent(player, source, 6.0F);
+            handler.onLivingAttack(attack);
+            assertFalse(attack.isCanceled());
+
+            LivingDamageEvent damage = new LivingDamageEvent(player, source, 6.0F);
+            handler.onLivingDamage(damage);
+            assertEquals(6.0F, damage.getAmount());
+            verify(player, never()).hurt(any(), anyFloat());
+        }
+    }
+
+    @Test void offhandAndHotbarSwappedProjectilesCannotBypassWeaponLock() {
+        ServerPlayer player = mock(ServerPlayer.class);
+        UUID playerId = UUID.randomUUID();
+        when(player.getUUID()).thenReturn(playerId);
+        Level level = mock(Level.class);
+        when(level.isClientSide()).thenReturn(false);
+        when(level.getGameTime()).thenReturn(100L);
+        when(player.level()).thenReturn(level);
+        when(player.getPersistentData()).thenReturn(new CompoundTag());
+        when(player.blockPosition()).thenReturn(BlockPos.ZERO);
+
+        ItemStack allowedSword = new ItemStack(Items.DIAMOND_SWORD);
+        ItemStack disallowedBow = new ItemStack(Items.BOW);
+        ItemStack disallowedCrossbow = new ItemStack(Items.CROSSBOW);
+        when(player.getMainHandItem()).thenReturn(allowedSword);
+        when(player.isUsingItem()).thenReturn(true);
+        when(player.getUseItem()).thenReturn(disallowedBow);
+
+        Projectile arrow = mock(Projectile.class);
+        when(arrow.getUUID()).thenReturn(UUID.randomUUID());
+        when(arrow.getOwner()).thenReturn(player);
+        doReturn(EntityType.ARROW).when(arrow).getType();
+
+        LovinsWrathEventHandler handler = new LovinsWrathEventHandler();
+        try (var rules = mockStatic(LovinsWrathRules.class)) {
+            rules.when(() -> LovinsWrathRules.hasLovinsWrath(player)).thenReturn(true);
+            rules.when(() -> LovinsWrathRules.blocksArmor(any(), any(), any())).thenReturn(false);
+            rules.when(() -> LovinsWrathRules.isAllowedWeapon(allowedSword)).thenReturn(true);
+            rules.when(() -> LovinsWrathRules.isAllowedWeapon(disallowedBow)).thenReturn(false);
+            rules.when(() -> LovinsWrathRules.isAllowedWeapon(disallowedCrossbow)).thenReturn(false);
+
+            // 使用副手/非白名单弓生成箭矢后，即使立刻切回主手白名单剑也必须拦截
+            handler.onEntityJoinLevel(new EntityJoinLevelEvent(arrow, level, false));
+            when(player.isUsingItem()).thenReturn(false);
+
+            DamageSource arrowSource = mock(DamageSource.class);
+            when(arrowSource.getEntity()).thenReturn(player);
+            when(arrowSource.getDirectEntity()).thenReturn(arrow);
+            assertFalse(handler.isAttackWeaponAllowed(player, arrowSource));
+
+            LivingEntity victim = mock(LivingEntity.class);
+            when(victim.level()).thenReturn(level);
+            victim.invulnerableTime = 20;
+            LivingAttackEvent attack = new LivingAttackEvent(victim, arrowSource, 8.0F);
+            handler.onLivingAttack(attack);
+            assertTrue(attack.isCanceled());
+
+            // 弹射物离开世界后清理追踪记录
+            handler.onEntityLeaveLevel(new EntityLeaveLevelEvent(arrow, level));
+            assertTrue(handler.isAttackWeaponAllowed(player, arrowSource));
+
+            // 副手上膛弩右键瞬发同样不能借主手白名单武器绕过
+            when(player.getItemInHand(InteractionHand.OFF_HAND)).thenReturn(disallowedCrossbow);
+            handler.onRightClickItem(new PlayerInteractEvent.RightClickItem(player, InteractionHand.OFF_HAND));
+            Projectile bolt = mock(Projectile.class);
+            when(bolt.getUUID()).thenReturn(UUID.randomUUID());
+            when(bolt.getOwner()).thenReturn(player);
+            handler.onEntityJoinLevel(new EntityJoinLevelEvent(bolt, level, false));
+
+            DamageSource boltSource = mock(DamageSource.class);
+            when(boltSource.getEntity()).thenReturn(player);
+            when(boltSource.getDirectEntity()).thenReturn(bolt);
+            assertFalse(handler.isAttackWeaponAllowed(player, boltSource));
+        }
+    }
+
+    @Test void rightClickEquipableArmorIsBlockedIncludingPumpkinHeadAndAllowsShield() {
+        ServerPlayer player = mock(ServerPlayer.class);
+        Level level = mock(Level.class);
+        when(level.isClientSide()).thenReturn(false);
+        when(player.level()).thenReturn(level);
+        when(player.blockPosition()).thenReturn(BlockPos.ZERO);
+        when(player.getUUID()).thenReturn(UUID.randomUUID());
+
+        LovinsWrathEventHandler handler = new LovinsWrathEventHandler();
+        try (var rules = mockStatic(LovinsWrathRules.class, CALLS_REAL_METHODS)) {
+            rules.when(() -> LovinsWrathRules.hasLovinsWrath(player)).thenReturn(true);
+            rules.when(() -> LovinsWrathRules.isAllowedArmor(any())).thenReturn(false);
+            rules.when(() -> LovinsWrathRules.isAllowedWeapon(any())).thenReturn(false);
+
+            for (ItemStack armor : new ItemStack[]{new ItemStack(Items.DIAMOND_HELMET), new ItemStack(Items.ELYTRA)}) {
+                when(player.getItemInHand(InteractionHand.MAIN_HAND)).thenReturn(armor);
+                var event = new PlayerInteractEvent.RightClickItem(player, InteractionHand.MAIN_HAND);
+                handler.onRightClickItem(event);
+                assertTrue(event.isCanceled());
+                assertEquals(InteractionResult.FAIL, event.getCancellationResult());
+            }
+
+            for (ItemStack wearableBlock : new ItemStack[]{new ItemStack(Items.CARVED_PUMPKIN), new ItemStack(Items.ZOMBIE_HEAD)}) {
+                when(player.getItemInHand(InteractionHand.MAIN_HAND)).thenReturn(wearableBlock);
+                var event = new PlayerInteractEvent.RightClickItem(player, InteractionHand.MAIN_HAND);
+                handler.onRightClickItem(event);
+                assertTrue(event.isCanceled());
+                assertEquals(InteractionResult.PASS, event.getCancellationResult());
+            }
+
+            ItemStack shield = new ItemStack(Items.SHIELD);
+            when(player.getItemInHand(InteractionHand.OFF_HAND)).thenReturn(shield);
+            var shieldEvent = new PlayerInteractEvent.RightClickItem(player, InteractionHand.OFF_HAND);
+            handler.onRightClickItem(shieldEvent);
+            assertFalse(shieldEvent.isCanceled());
+        }
     }
 }

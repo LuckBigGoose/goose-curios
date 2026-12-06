@@ -22,6 +22,8 @@ import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class BondWillSettingsScreenTest {
@@ -35,11 +37,13 @@ class BondWillSettingsScreenTest {
         CompoundTag tag = new CompoundTag();
         ItemStack stack = mock(ItemStack.class);
         when(stack.isEmpty()).thenReturn(false);
+        when(stack.getTag()).thenReturn(tag);
         when(stack.getOrCreateTag()).thenReturn(tag);
         when(stack.copy()).thenAnswer(inv -> {
             CompoundTag copyTag = tag.copy();
             ItemStack copy = mock(ItemStack.class);
             when(copy.isEmpty()).thenReturn(false);
+            when(copy.getTag()).thenReturn(copyTag);
             when(copy.getOrCreateTag()).thenReturn(copyTag);
             when(copy.copy()).thenReturn(copy);
             return copy;
@@ -47,6 +51,28 @@ class BondWillSettingsScreenTest {
         Slot slot = mock(Slot.class);
         when(slot.getItem()).thenReturn(stack);
         return slot;
+    }
+
+    @Test
+    void readOnlyGettersDoNotMutateNbtAndHitboxDefaultsFalse() {
+        ItemStack stack = mock(ItemStack.class);
+        when(stack.isEmpty()).thenReturn(false);
+        when(stack.getTag()).thenReturn(null);
+
+        assertTrue(BondWillSettings.isTimeStopDesaturationEnabled(stack));
+        assertTrue(BondWillSettings.isTimeStopDistortionEnabled(stack));
+        assertTrue(BondWillSettings.isShotSoundEnabled(stack));
+        assertTrue(BondWillSettings.isShotEffectEnabled(stack));
+        assertFalse(BondWillSettings.isHitboxDisplayEnabled(stack));
+
+        CompoundTag copied = BondWillSettings.copySettings(stack);
+        assertTrue(copied.getBoolean(BondWillSettings.TIME_STOP_DESATURATION));
+        assertTrue(copied.getBoolean(BondWillSettings.TIME_STOP_DISTORTION));
+        assertTrue(copied.getBoolean(BondWillSettings.SHOT_SOUND));
+        assertTrue(copied.getBoolean(BondWillSettings.SHOT_EFFECT));
+        assertFalse(copied.getBoolean(BondWillSettings.HITBOX_DISPLAY));
+
+        verify(stack, never()).getOrCreateTag();
     }
 
     @Test

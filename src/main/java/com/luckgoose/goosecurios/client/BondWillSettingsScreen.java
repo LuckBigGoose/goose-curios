@@ -102,6 +102,7 @@ public class BondWillSettingsScreen extends Screen {
     private final ItemStack stack;
     private final AbstractContainerMenu menu;
     private final Slot slot;
+    private final int serverSlotIndex;
     private final TacticalPanelTarget panelTarget = new TacticalPanelTarget();
 
     private int tab;
@@ -143,10 +144,15 @@ public class BondWillSettingsScreen extends Screen {
     private TacticalPanelProjection mainProjection;
 
     public BondWillSettingsScreen(Screen parent, AbstractContainerMenu menu, Slot slot) {
+        this(parent, menu, slot, slot != null ? slot.index : -1);
+    }
+
+    public BondWillSettingsScreen(Screen parent, AbstractContainerMenu menu, Slot slot, int serverSlotIndex) {
         super(Component.translatable("item.goose_curios.bond_will"));
         this.parent = parent;
         this.menu = menu;
         this.slot = slot;
+        this.serverSlotIndex = serverSlotIndex;
         ItemStack source = slot != null ? slot.getItem() : ItemStack.EMPTY;
         this.stack = source != null ? source.copy() : ItemStack.EMPTY;
         if (!this.stack.isEmpty()) {
@@ -882,9 +888,10 @@ public class BondWillSettingsScreen extends Screen {
     }
 
     private void notifyChanged() {
-        if (minecraft != null && minecraft.player != null && minecraft.player.containerMenu == menu && slot != null) {
+        if (minecraft != null && minecraft.player != null && minecraft.player.containerMenu == menu
+                && slot != null && serverSlotIndex >= 0) {
             ModNetwork.CHANNEL.sendToServer(new BondWillSettingsUpdatePacket(
-                    menu.containerId, slot.index, BondWillSettings.copySettings(stack)));
+                    menu.containerId, serverSlotIndex, BondWillSettings.copySettings(stack)));
         }
     }
 

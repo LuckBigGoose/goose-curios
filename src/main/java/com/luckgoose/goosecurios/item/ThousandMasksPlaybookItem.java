@@ -60,7 +60,7 @@ public class ThousandMasksPlaybookItem extends Item implements ICurioItem {
         tooltip.add(Component.translatable("tooltip.goose_curios.playbook.lore.2"));
         tooltip.add(Component.empty());
 
-        if (level != null && level.isClientSide && isShiftDownClient()) {
+        if ((level == null || level.isClientSide) && isShiftDownClient()) {
             addDetailedTooltip(tooltip);
         } else {
             tooltip.add(Component.translatable("tooltip.goose_curios.playbook.ability.1"));

@@ -215,6 +215,7 @@ public final class PlaybookClientDisplay {
         }
 
         if (equipped && isLiveCombatActive() && packet.kind() == PlaybookFxPacket.Kind.SPOTLIGHT_ECHO
+                && (packet.actorEntityId() < 0 || (mc.player != null && packet.actorEntityId() == mc.player.getId()))
                 && tier.ordinal() == packet.tierOrdinal()) {
             hudScale = Math.max(hudScale, 1.10F);
             hudScaleVel = Math.min(hudScaleVel, -0.7F);
@@ -232,12 +233,12 @@ public final class PlaybookClientDisplay {
             case GRAND_FINALE -> {
                 Vec3 pos = new Vec3(packet.x(), packet.y(), packet.z());
                 int duration = packet.extraData() > 0 ? packet.extraData() : Math.max(20, maxEncoreTicks);
-                PlaybookSingularityRenderer.spawn(pos, packet.targetEntityId(), duration);
+                PlaybookSingularityRenderer.spawn(pos, packet.actorEntityId(), packet.targetEntityId(), duration);
             }
             case FINALE_MASK_FLIP -> PlaybookSingularityRenderer.flipMask(
-                    packet.targetEntityId(), packet.extraData(), packet.tierOrdinal(), packet.rgbColor());
+                    packet.actorEntityId(), packet.targetEntityId(), packet.extraData(), packet.tierOrdinal(), packet.rgbColor());
             case FINALE_RETRACT -> PlaybookSingularityRenderer.retractEarly(
-                    packet.targetEntityId(), packet.extraData());
+                    packet.actorEntityId(), packet.targetEntityId(), packet.extraData());
             default -> {
             }
         }
@@ -317,15 +318,18 @@ public final class PlaybookClientDisplay {
     }
 
     public static void tick() {
-        if (patienceTicks > 0) {
-            patienceTicks--;
-        }
-        if (encoreTicks > 0) {
-            encoreTicks--;
-        }
-        if (isLiveCombatActive()) {
-            displayPatienceTicks = patienceTicks;
-            displayEncoreTicks = encoreTicks;
+        Minecraft mc = Minecraft.getInstance();
+        if (mc == null || !mc.isPaused()) {
+            if (patienceTicks > 0) {
+                patienceTicks--;
+            }
+            if (encoreTicks > 0) {
+                encoreTicks--;
+            }
+            if (isLiveCombatActive()) {
+                displayPatienceTicks = patienceTicks;
+                displayEncoreTicks = encoreTicks;
+            }
         }
         PlaybookSingularityRenderer.tick();
         PlaybookFinaleFeedback.tick();

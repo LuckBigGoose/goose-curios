@@ -20,7 +20,7 @@ import java.util.UUID;
 public final class SlashBladeCompat {
 
     private static final Logger LOGGER = LogUtils.getLogger();
-    private static Boolean loaded;
+    private static volatile Boolean loaded;
 
     private SlashBladeCompat() {
     }

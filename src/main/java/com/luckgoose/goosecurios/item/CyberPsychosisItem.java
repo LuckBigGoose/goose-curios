@@ -6,6 +6,7 @@ import com.luckgoose.goosecurios.util.ClientUtils;
 import com.luckgoose.goosecurios.util.ComponentUtils;
 import net.minecraft.ChatFormatting;
 import net.minecraft.network.chat.Component;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.TooltipFlag;
@@ -65,6 +66,23 @@ public class CyberPsychosisItem extends Item implements ICurioItem {
     @Override
     public boolean canEquipFromUse(SlotContext slotContext, ItemStack stack) {
         return true;
+    }
+
+    @Override
+    public void onEquip(SlotContext context, ItemStack previous, ItemStack stack) {
+        requestEquipmentRefresh(context);
+    }
+
+    @Override
+    public void onUnequip(SlotContext context, ItemStack next, ItemStack stack) {
+        requestEquipmentRefresh(context);
+    }
+
+    private static void requestEquipmentRefresh(SlotContext context) {
+        if (context.entity() instanceof ServerPlayer player) {
+            // Curios 在缩减饰品栏位时会先触发 onUnequip 再移除物品，统一延后到下一刻重算佩戴数。
+            CyberPsychosisState.requestEquipmentRefresh(player.getUUID());
+        }
     }
 
     @Override

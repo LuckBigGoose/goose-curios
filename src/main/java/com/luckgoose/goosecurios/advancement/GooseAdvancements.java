@@ -1,0 +1,96 @@
+package com.luckgoose.goosecurios.advancement;
+
+import net.minecraft.advancements.CriteriaTriggers;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.entity.Entity;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+/**
+ * 饰品成就入口。玩法代码只需调用 {@link #trigger(ServerPlayer, String)} 并传入下列事件常量。
+ */
+public final class GooseAdvancements {
+
+    private static final Logger LOGGER = LoggerFactory.getLogger(GooseAdvancements.class);
+
+    public static final CurioEventTrigger CURIO_EVENT = new CurioEventTrigger();
+
+    // 寸鞘·明镜见切
+    public static final String IAIJUTSU_PERFECT_PARRY = "iaijutsu.perfect_parry";
+    public static final String IAIJUTSU_FULL_MOMENTUM = "iaijutsu.full_momentum";
+    public static final String IAIJUTSU_REFLECT_KILL = "iaijutsu.reflect_kill";
+    public static final String IAIJUTSU_PARRY_CHAIN = "iaijutsu.parry_chain";
+    public static final String IAIJUTSU_ONE_THOUGHT = "iaijutsu.one_thought";
+    public static final String IAIJUTSU_UNMOVING = "iaijutsu.unmoving";
+    public static final String IAIJUTSU_GUARD_BROKEN = "iaijutsu.guard_broken";
+    // 承载着邦德的意志
+    public static final String BOND_TIME_STOP = "bond.time_stop";
+    public static final String BOND_UNSEEN_KILL = "bond.unseen_kill";
+    public static final String BOND_CURTAIN_CALL = "bond.curtain_call";
+    public static final String BOND_EXPOSED = "bond.exposed";
+    // 赛博精神病
+    public static final String CYBER_FIRST_HEADSHOT = "cyber.first_headshot";
+    public static final String CYBER_FOOT_HEADSHOT = "cyber.foot_headshot";
+    public static final String CYBER_PEAK_PARANOIA = "cyber.peak_paranoia";
+    public static final String CYBER_FORSAKEN = "cyber.forsaken";
+    // 九魔·九厄
+    public static final String NINE_BLOOD_OATH = "nine.blood_oath";
+    public static final String NINE_RESONANCE = "nine.resonance";
+    public static final String NINE_NINE_WANDS = "nine.nine_wands";
+    public static final String NINE_OATHBREAKER = "nine.oathbreaker";
+    // 罪业怒火
+    public static final String LOVIN_SHED = "lovin.shed";
+    public static final String LOVIN_FIRST_MILESTONE = "lovin.first_milestone";
+    public static final String LOVIN_ALL_MILESTONES = "lovin.all_milestones";
+    public static final String LOVIN_BACKLASH = "lovin.backlash";
+    // 焚书者的舌钉
+    public static final String BOOKBURNER_INSTANT = "bookburner.instant";
+    public static final String BOOKBURNER_BORROWED = "bookburner.borrowed";
+    public static final String BOOKBURNER_POINT_BLANK = "bookburner.point_blank";
+    public static final String BOOKBURNER_SELF_IMMOLATION = "bookburner.self_immolation";
+    // 倦怠剧场的千面戏谱
+    public static final String PLAYBOOK_CURTAIN_UP = "playbook.curtain_up";
+    public static final String PLAYBOOK_OVATION = "playbook.ovation";
+    public static final String PLAYBOOK_ALL_MASKS = "playbook.all_masks";
+    public static final String PLAYBOOK_BORED = "playbook.bored";
+    // 跨饰品
+    public static final String CROSS_ENCORE_IAI = "cross.encore_iai";
+
+    /** "强敌"判定阈值：最大生命值不低于该值，或为 Boss。 */
+    public static final float STRONG_ENEMY_MAX_HEALTH = 100.0F;
+
+    private GooseAdvancements() {
+    }
+
+    /** 必须在 {@code FMLCommonSetupEvent#enqueueWork} 中调用，避免并发 mod 构造阶段操作非线程安全的 {@link CriteriaTriggers}。 */
+    public static void register() {
+        CriteriaTriggers.register(CURIO_EVENT);
+        LOGGER.debug("Registered advancement trigger {}", CurioEventTrigger.ID);
+    }
+
+    public static void trigger(ServerPlayer player, String event) {
+        if (player == null) {
+            return;
+        }
+        try {
+            CURIO_EVENT.trigger(player, event);
+        } catch (Exception e) {
+            LOGGER.warn("Failed to trigger advancement event {}", event, e);
+        }
+    }
+
+    /** 便捷重载：非服务端玩家时静默忽略。 */
+    public static void trigger(Entity entity, String event) {
+        if (entity instanceof ServerPlayer serverPlayer) {
+            trigger(serverPlayer, event);
+        }
+    }
+
+    public static boolean isStrongEnemy(net.minecraft.world.entity.LivingEntity target) {
+        if (target == null) {
+            return false;
+        }
+        return target.getMaxHealth() >= STRONG_ENEMY_MAX_HEALTH
+                || target.getType().is(net.minecraftforge.common.Tags.EntityTypes.BOSSES);
+    }
+}

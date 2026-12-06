@@ -99,6 +99,10 @@ public final class BondWillHeadshotRenderer {
         renderVanillaEntityAabb(event.getPoseStack(), minecraft, target, getInterpolatedEntityBox(target, partialTick), partialTick);
     }
 
+    public static void clear() {
+        clearTarget();
+    }
+
     private static void clearTarget() {
         cachedTarget = null;
         cacheTickExpire = 0L;
@@ -115,7 +119,11 @@ public final class BondWillHeadshotRenderer {
     private static LivingEntity resolveTarget(Minecraft minecraft, LocalPlayer player, Vec3 eye, Vec3 end, double maxDistance, float partialTick) {
         long currentTick = minecraft.level.getGameTime();
         LivingEntity target = cachedTarget;
-        if (target == null || !target.isAlive() || target.isRemoved() || currentTick >= cacheTickExpire) {
+        if (target == null || !target.isAlive() || target.isRemoved()
+                || target.level() != minecraft.level
+                || target.isInvisibleTo(player)
+                || BondWillCloakRenderState.shouldCloak(target)
+                || currentTick >= cacheTickExpire) {
             target = findLookTarget(minecraft, player, eye, end, maxDistance, partialTick);
             cachedTarget = target;
             cacheTickExpire = currentTick + TARGET_CACHE_TICKS;
@@ -130,7 +138,12 @@ public final class BondWillHeadshotRenderer {
         AABB searchBox = player.getBoundingBox().expandTowards(end.subtract(eye)).inflate(1.0D);
         LivingEntity best = null;
         double bestDistance = maxDistance * maxDistance;
-        for (LivingEntity entity : minecraft.level.getEntitiesOfClass(LivingEntity.class, searchBox, entity -> entity != player && entity.isAlive() && !entity.isSpectator())) {
+        for (LivingEntity entity : minecraft.level.getEntitiesOfClass(LivingEntity.class, searchBox,
+                entity -> entity != player
+                        && entity.isAlive()
+                        && !entity.isSpectator()
+                        && !entity.isInvisibleTo(player)
+                        && !BondWillCloakRenderState.shouldCloak(entity))) {
             AABB bodyBox = getInterpolatedEntityBox(entity, partialTick);
             if (!isRenderableBox(bodyBox)) {
                 continue;

@@ -78,6 +78,10 @@ final class TaczClientCompat {
         BondWillHeadshotRenderer.render(event);
     }
 
+    static void clearHeadshotCache() {
+        BondWillHeadshotRenderer.clear();
+    }
+
     static boolean isGun(ItemStack stack) {
         return stack.getItem() instanceof IGun;
     }

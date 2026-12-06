@@ -6,6 +6,7 @@ import net.minecraft.SharedConstants;
 import net.minecraft.server.Bootstrap;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.Level;
 import net.minecraftforge.common.util.LazyOptional;
 import net.minecraftforge.eventbus.api.Event;
 import org.junit.jupiter.api.BeforeAll;
@@ -92,6 +93,78 @@ class LovinsWrathSlotTest {
             assertEquals(Event.Result.DEFAULT, cosmeticEvent.getResult());
             assertDoesNotThrow(() -> item.onEquip(cosmetic, ItemStack.EMPTY, stack));
             rules.verify(() -> LovinsWrathRules.dropOtherCurios(any(), any(), anyInt()), never());
+        }
+    }
+
+    @Test
+    void onUnequipClampsExcessHealthOnServerOnly() {
+        LovinsWrathItem item = mock(LovinsWrathItem.class, CALLS_REAL_METHODS);
+        LivingEntity wearer = mock(LivingEntity.class);
+        Level serverLevel = mock(Level.class);
+        when(serverLevel.isClientSide()).thenReturn(false);
+        when(wearer.level()).thenReturn(serverLevel);
+        when(wearer.getMaxHealth()).thenReturn(20.0F);
+        when(wearer.getHealth()).thenReturn(35.0F);
+
+        ItemStack oldStack = mock(ItemStack.class);
+        ItemStack emptyNew = mock(ItemStack.class);
+        when(emptyNew.is(item)).thenReturn(false);
+        SlotContext ctx = new SlotContext("ring", wearer, 0, false, true);
+
+        item.onUnequip(ctx, emptyNew, oldStack);
+        verify(wearer).setHealth(20.0F);
+
+        clearInvocations(wearer);
+        ItemStack sameNew = mock(ItemStack.class);
+        when(sameNew.is(item)).thenReturn(true);
+        item.onUnequip(ctx, sameNew, oldStack);
+        verify(wearer, never()).setHealth(anyFloat());
+
+        SlotContext cosmetic = new SlotContext("ring", wearer, 0, true, true);
+        item.onUnequip(cosmetic, emptyNew, oldStack);
+        verify(wearer, never()).setHealth(anyFloat());
+
+        Level clientLevel = mock(Level.class);
+        when(clientLevel.isClientSide()).thenReturn(true);
+        when(wearer.level()).thenReturn(clientLevel);
+        item.onUnequip(ctx, emptyNew, oldStack);
+        verify(wearer, never()).setHealth(anyFloat());
+
+        when(wearer.level()).thenReturn(serverLevel);
+        when(wearer.getHealth()).thenReturn(15.0F);
+        item.onUnequip(ctx, emptyNew, oldStack);
+        verify(wearer, never()).setHealth(anyFloat());
+    }
+
+    @Test
+    void onEquipClampsExcessHealthOnFreshEquipAndAttributeRefresh() {
+        LovinsWrathItem item = mock(LovinsWrathItem.class, CALLS_REAL_METHODS);
+        LivingEntity wearer = mock(LivingEntity.class);
+        Level serverLevel = mock(Level.class);
+        when(serverLevel.isClientSide()).thenReturn(false);
+        when(wearer.level()).thenReturn(serverLevel);
+        when(wearer.getMaxHealth()).thenReturn(20.0F);
+        when(wearer.getHealth()).thenReturn(30.0F);
+
+        ItemStack stack = mock(ItemStack.class);
+        ItemStack emptyPrev = mock(ItemStack.class);
+        when(emptyPrev.is(item)).thenReturn(false);
+        ItemStack samePrev = mock(ItemStack.class);
+        when(samePrev.is(item)).thenReturn(true);
+        SlotContext ctx = new SlotContext("ring", wearer, 0, false, true);
+
+        try (var rules = mockStatic(LovinsWrathRules.class)) {
+            rules.when(() -> LovinsWrathRules.dropOtherCurios(wearer, "ring", 0)).thenReturn(false);
+            rules.when(() -> LovinsWrathRules.dropInvalidArmor(wearer)).thenReturn(false);
+
+            item.onEquip(ctx, emptyPrev, stack);
+            verify(wearer, times(1)).setHealth(20.0F);
+            rules.verify(() -> LovinsWrathRules.dropOtherCurios(wearer, "ring", 0), times(1));
+
+            // 相同戒指属性刷新触发重装备时，不重复掉落饰品/护甲，但仍须钳制超额生命值
+            item.onEquip(ctx, samePrev, stack);
+            verify(wearer, times(2)).setHealth(20.0F);
+            rules.verify(() -> LovinsWrathRules.dropOtherCurios(wearer, "ring", 0), times(1));
         }
     }
 }

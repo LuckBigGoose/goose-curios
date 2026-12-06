@@ -5,6 +5,7 @@ import com.luckgoose.goosecurios.compat.irons.IronsCompat;
 import io.redspace.ironsspellbooks.api.spells.AbstractSpell;
 import io.redspace.ironsspellbooks.capabilities.magic.PlayerCooldowns;
 import io.redspace.ironsspellbooks.item.CastingItem;
+import io.redspace.ironsspellbooks.player.ClientMagicData;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.level.Level;
@@ -32,7 +33,8 @@ public abstract class IronsCastingItemMixin {
     private boolean goose_curios$allowClientStaffCooldownCast(PlayerCooldowns cooldowns, AbstractSpell spell,
                                                               Level level, Player player, InteractionHand hand) {
         if (BookburnerHooks.isCooldownBorrowActive(player)) {
-            return IronsCompat.shouldRejectClientCooldownBorrow(cooldowns, spell, player);
+            return IronsCompat.shouldRejectClientCooldownBorrow(
+                    cooldowns, ClientMagicData.getRecasts(), null, spell, player);
         }
         return cooldowns.isOnCooldown(spell);
     }

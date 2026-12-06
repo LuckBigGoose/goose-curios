@@ -1,5 +1,6 @@
 package com.luckgoose.goosecurios.client;
 
+import com.luckgoose.goosecurios.config.NineCalamitiesConfig;
 import com.luckgoose.goosecurios.event.NineCalamitiesEventHandler;
 import net.minecraft.client.Minecraft;
 import net.minecraft.world.entity.ai.attributes.Attributes;
@@ -26,12 +27,17 @@ public final class ClientOnlyHooks {
 
     public static int getNineCalamitiesWandTypeCount() {
         Player player = Minecraft.getInstance().player;
-        return player == null ? 0 : NineCalamitiesEventHandler.getWandTypeCount(player);
+        return player == null ? 0 : NineCalamitiesEventHandler.getWandTypeCount(player, NineCalamitiesConfig.getClientParams());
     }
 
     public static double getNineCalamitiesBaseBonusPercent() {
         Player player = Minecraft.getInstance().player;
-        return player == null ? 0.0D : NineCalamitiesEventHandler.getBaseBonus(player) * 100.0D;
+        if (player == null) {
+            return 0.0D;
+        }
+        NineCalamitiesConfig.Params params = NineCalamitiesConfig.getClientParams();
+        int count = NineCalamitiesEventHandler.getWandTypeCount(player, params);
+        return NineCalamitiesEventHandler.getBaseBonusForCount(count, params) * 100.0D;
     }
 
     public static double getCyberPsychosisLuck() {

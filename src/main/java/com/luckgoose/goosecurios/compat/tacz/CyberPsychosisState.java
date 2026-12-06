@@ -2,6 +2,7 @@ package com.luckgoose.goosecurios.compat.tacz;
 
 import com.luckgoose.goosecurios.config.CyberPsychosisConfig;
 
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.ConcurrentHashMap;
@@ -29,6 +30,17 @@ public class CyberPsychosisState {
 
     /** 装备计数：玩家UUID → 装备数量 */
     private static final ConcurrentMap<UUID, Integer> EQUIPPED_COUNTS = new ConcurrentHashMap<>();
+
+    /** 延后装备刷新队列：统一在玩家 Tick 结束时重算真实佩戴数，避免死亡掉落/栏位缩减残留。 */
+    private static final Set<UUID> EQUIPMENT_REFRESHES = ConcurrentHashMap.newKeySet();
+
+    public static void requestEquipmentRefresh(UUID uuid) {
+        EQUIPMENT_REFRESHES.add(uuid);
+    }
+
+    public static boolean consumeEquipmentRefresh(UUID uuid) {
+        return EQUIPMENT_REFRESHES.remove(uuid);
+    }
     
     /** 内部累计分数：允许低于0，但不会高于配置的最大概率。 */
     private static final ConcurrentMap<UUID, Double> CHANCES = new ConcurrentHashMap<>();
@@ -48,13 +60,20 @@ public class CyberPsychosisState {
     static final class ShotContext {
         private final boolean headshot;
         private final double initialScore;
+        /** 判定时累计分数是否已处于最大概率上限（成就用）。 */
+        private final boolean atCap;
         private final AtomicBoolean committed = new AtomicBoolean();
         private volatile int lastAccessTick;
 
-        private ShotContext(boolean headshot, double initialScore, int currentTick) {
+        private ShotContext(boolean headshot, double initialScore, boolean atCap, int currentTick) {
             this.headshot = headshot;
             this.initialScore = initialScore;
+            this.atCap = atCap;
             this.lastAccessTick = currentTick;
+        }
+
+        boolean atCap() {
+            return atCap;
         }
 
         boolean headshot() {
@@ -96,7 +115,7 @@ public class CyberPsychosisState {
             EQUIPPED_COUNTS.put(uuid, count);
             initChance(uuid, initialChance);
         } else {
-            clear(uuid);
+            clearEquippedState(uuid);
         }
     }
 
@@ -212,6 +231,11 @@ public class CyberPsychosisState {
 
     /** 清除玩家的所有状态数据 */
     public static void clear(UUID uuid) {
+        clearEquippedState(uuid);
+        EQUIPMENT_REFRESHES.remove(uuid);
+    }
+
+    private static void clearEquippedState(UUID uuid) {
         EQUIPPED_COUNTS.remove(uuid);
         CHANCES.remove(uuid);
         LAST_DAMAGE_TICKS.remove(uuid);
@@ -242,9 +266,15 @@ public class CyberPsychosisState {
     /** 创建指定射击的共享判定；并发重复创建时返回已存在的上下文。 */
     public static ShotContext putShotContext(UUID uuid, String shotKey, boolean headshot,
                                              double initialScore, int currentTick) {
+        return putShotContext(uuid, shotKey, headshot, initialScore, false, currentTick);
+    }
+
+    /** 创建共享判定，并记录判定时是否处于概率上限。 */
+    public static ShotContext putShotContext(UUID uuid, String shotKey, boolean headshot,
+                                             double initialScore, boolean atCap, int currentTick) {
         ConcurrentMap<String, ShotContext> contexts = SHOT_CONTEXTS.computeIfAbsent(
                 uuid, ignored -> new ConcurrentHashMap<>());
-        ShotContext proposed = new ShotContext(headshot, initialScore, currentTick);
+        ShotContext proposed = new ShotContext(headshot, initialScore, atCap, currentTick);
         ShotContext existing = contexts.putIfAbsent(shotKey, proposed);
         return existing == null ? proposed : existing;
     }

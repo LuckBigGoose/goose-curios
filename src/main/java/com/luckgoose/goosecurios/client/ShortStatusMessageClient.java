@@ -56,9 +56,15 @@ public final class ShortStatusMessageClient {
         return maxTicks;
     }
 
+    public static void clear() {
+        message = Component.empty();
+        ticks = 0;
+        maxTicks = 0;
+    }
+
     public static void render(GuiGraphics graphics) {
         Minecraft minecraft = Minecraft.getInstance();
-        if (minecraft.player == null || ticks <= 0 || message.getString().isEmpty()) return;
+        if (minecraft.player == null || minecraft.options.hideGui || ticks <= 0 || message.getString().isEmpty()) return;
         int width = minecraft.getWindow().getGuiScaledWidth();
         int height = minecraft.getWindow().getGuiScaledHeight();
         int alpha = ticks < 10 ? Mth.clamp(ticks * 25, 0, 255) : 255;
@@ -69,6 +75,14 @@ public final class ShortStatusMessageClient {
     }
 
     public static void tick() {
+        Minecraft minecraft = Minecraft.getInstance();
+        if (minecraft.level == null) {
+            clear();
+            return;
+        }
+        if (minecraft.isPaused()) {
+            return;
+        }
         if (ticks > 0) ticks--;
         if (ticks == 0 && maxTicks > 0) {
             message = Component.empty();

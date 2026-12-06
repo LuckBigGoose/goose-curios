@@ -1,6 +1,9 @@
 package com.luckgoose.goosecurios.client;
 
+import com.luckgoose.goosecurios.compat.slashblade.IaijutsuIroncladState;
 import com.luckgoose.goosecurios.compat.slashblade.IaijutsuSettings;
+import com.luckgoose.goosecurios.network.IaijutsuSyncPacket;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -8,6 +11,12 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 
 class IaijutsuClientInputBufferTest {
+
+    @AfterEach
+    void cleanupClientState() {
+        IaijutsuClientDisplay.resetStateForTest();
+        IaijutsuIroncladState.clearClientParams();
+    }
 
     @Test
     void freshPressStartsGuardImmediatelyAndBuffersAcrossCooldownAndStaggerExpiry() {
@@ -175,5 +184,68 @@ class IaijutsuClientInputBufferTest {
         assertTrue(IaijutsuSettingsScreen.SettingOption.TARGET_ECHO_VFX.defaultValue);
         assertTrue(IaijutsuSettingsScreen.SettingOption.TARGET_ECHO_VFX.controlledByVfxMaster);
         assertEquals(IaijutsuSettings.ORDERED_KEYS.size(), IaijutsuSettingsScreen.optionsForTab(0).size());
+    }
+
+    @Test
+    void staleCounterReadySyncDoesNotRevertChainGuardAndClientParamsAndDesyncHealWork() {
+        // 1. 续防发起 GUARD_DOWN(6) 后，迟到的旧包 COUNTER_READY(5) 绝不可把客户端打回 COUNTER_READY 或清空 predictedGuarding
+        IaijutsuClientDisplay.setClientPredictionForTest(6L, IaijutsuIroncladState.Phase.GUARDING, true);
+        IaijutsuSyncPacket staleCounterReady = new IaijutsuSyncPacket(
+                true, true, (byte) IaijutsuIroncladState.Phase.COUNTER_READY.ordinal(),
+                8.0F, 10, 0, 7, 12, 0, 2,
+                55, 60, 0, 40, 0, 10,
+                (byte) IaijutsuIroncladState.GuardGrade.PERFECT_GUARD.ordinal(),
+                1, 5L, IaijutsuSettings.DEFAULT_MASK, 60);
+        IaijutsuClientDisplay.acceptSync(staleCounterReady);
+        assertEquals(IaijutsuIroncladState.Phase.GUARDING, IaijutsuClientDisplay.getServerPhaseForTest());
+        assertTrue(IaijutsuClientDisplay.isPredictedGuardingForTest());
+
+        // 匹配最新 inputId = 6 的 COUNTER_READY(6) 则正常接受
+        IaijutsuSyncPacket freshCounterReady = new IaijutsuSyncPacket(
+                true, true, (byte) IaijutsuIroncladState.Phase.COUNTER_READY.ordinal(),
+                10.0F, 10, 0, 7, 12, 0, 2,
+                60, 60, 0, 40, 0, 10,
+                (byte) IaijutsuIroncladState.GuardGrade.PERFECT_GUARD.ordinal(),
+                2, 6L, IaijutsuSettings.DEFAULT_MASK, 60);
+        IaijutsuClientDisplay.acceptSync(freshCounterReady);
+        assertEquals(IaijutsuIroncladState.Phase.COUNTER_READY, IaijutsuClientDisplay.getServerPhaseForTest());
+        assertFalse(IaijutsuClientDisplay.isPredictedGuardingForTest());
+
+        // 2. 摘下饰品（!equipped）时复位 activeInputId = 0
+        IaijutsuClientDisplay.acceptSync(IaijutsuSyncPacket.inactive());
+        assertEquals(0L, IaijutsuClientDisplay.getActiveInputIdForTest());
+
+        // 3. 卡在 GUARDING 时的自愈判定与节流
+        assertTrue(IaijutsuClientDisplay.shouldSendDesyncGuardUp(
+                true, IaijutsuIroncladState.Phase.GUARDING, false, false, false, 0));
+        assertFalse(IaijutsuClientDisplay.shouldSendDesyncGuardUp(
+                true, IaijutsuIroncladState.Phase.GUARDING, false, false, false, 5));
+        assertFalse(IaijutsuClientDisplay.shouldSendDesyncGuardUp(
+                true, IaijutsuIroncladState.Phase.GUARDING, true, false, false, 0));
+        assertFalse(IaijutsuClientDisplay.shouldSendDesyncGuardUp(
+                true, IaijutsuIroncladState.Phase.GUARDING, false, true, false, 0));
+        assertFalse(IaijutsuClientDisplay.shouldSendDesyncGuardUp(
+                true, IaijutsuIroncladState.Phase.GUARDING, false, false, true, 0));
+
+        // 4. 客户端保鲜时长读取服务端同步的 getClientParams() 而非本地配置
+        IaijutsuIroncladState.Params d = IaijutsuIroncladState.Params.defaults();
+        IaijutsuIroncladState.Params custom = new IaijutsuIroncladState.Params(
+                d.pressurePerSecond(), d.guardPressureGain(), d.maxPressureStacks(),
+                d.sheathedSpeedPerStack(), d.rankPointsPerSecond(),
+                123, 89,
+                d.aggroRadius(), d.aggroIntervalTicks(),
+                0.72D, d.guardFacingAngleDegrees(),
+                d.perfectWindowTicks(), d.preciseWindowTicks(), d.followUpSafetyTicks(),
+                d.emptyReleaseCooldownTicks(), d.perfectParryStunTicks(), d.preciseParryStunTicks(),
+                d.sameSourceParryMinIntervalTicks(), d.continuousStreamSuppressTicks(),
+                d.preciseDamageReduction(), d.normalDamageReduction(), d.normalGuardMaxHits(),
+                d.counterLeftClickWindowTicks(), d.perfectDamageBonusPerStack(), d.preciseDamageBonusPerStack(),
+                d.perfectCounterSaSpeedBonus(), d.preciseCounterSaSpeedBonus(),
+                d.chainDamageBonusPerSuccess(), d.maxChainBonusCount(), d.counterSaBuffTicks(),
+                d.staggerDurationTicks(), d.staggerExtraDamage(), d.unguardedExtraDamage());
+        IaijutsuIroncladState.setClientParams(custom);
+        assertEquals(123, IaijutsuClientDisplay.resolveConfiguredRankHoldTicks(true));
+        assertEquals(89, IaijutsuClientDisplay.resolveConfiguredRankHoldTicks(false));
+        assertEquals(0.72D, IaijutsuIroncladState.getClientParams().guardMoveSpeedMultiplier(), 1.0E-6D);
     }
 }

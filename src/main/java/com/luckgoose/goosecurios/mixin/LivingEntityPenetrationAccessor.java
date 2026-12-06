@@ -20,4 +20,7 @@ public interface LivingEntityPenetrationAccessor {
 
     @Invoker("actuallyHurt")
     void goose_curios$invokeActuallyHurt(DamageSource source, float amount);
+
+    @Invoker("checkTotemDeathProtection")
+    boolean goose_curios$invokeCheckTotemDeathProtection(DamageSource source);
 }

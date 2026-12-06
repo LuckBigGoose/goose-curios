@@ -4,6 +4,8 @@ import com.luckgoose.goosecurios.compat.slashblade.IaijutsuIroncladState.GuardGr
 import com.luckgoose.goosecurios.compat.slashblade.IaijutsuPenetrationHandler.PenetrationPolicy;
 import com.luckgoose.goosecurios.compat.slashblade.IaijutsuPenetrationHandler.ResistanceBypassMode;
 import com.luckgoose.goosecurios.config.IaijutsuIroncladConfig;
+import com.luckgoose.goosecurios.mixin.IaijutsuServerPlayerAccessor;
+import com.luckgoose.goosecurios.mixin.LivingEntityPenetrationAccessor;
 import net.minecraft.SharedConstants;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.nbt.CompoundTag;
@@ -21,7 +23,10 @@ import net.minecraft.world.effect.MobEffects;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.Mob;
+import net.minecraft.world.entity.OwnableEntity;
 import net.minecraft.world.entity.monster.Monster;
+import net.minecraft.world.entity.player.Abilities;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -30,6 +35,7 @@ import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
@@ -163,6 +169,17 @@ class IaijutsuPenetrationTest {
 
     @Test
     void planATierDifferentiationSeparatesPerfectAndPrecisePenetrationAndNeverInjectsResistanceTags() {
+        ServerLevel level = mock(ServerLevel.class);
+        when(level.isClientSide()).thenReturn(false);
+
+        Monster target = mock(Monster.class);
+        when(target.level()).thenReturn(level);
+        when(target.isAlive()).thenReturn(true);
+        when(target.getHealth()).thenReturn(200.0F);
+        when(target.getAbsorptionAmount()).thenReturn(0.0F);
+        when(target.getActiveEffectsMap()).thenReturn(new HashMap<>());
+        doReturn(EntityType.ZOMBIE).when(target).getType();
+
         DamageSource perfectSrc = mock(DamageSource.class);
         DamageSource preciseSrc = mock(DamageSource.class);
         DamageSource normalSrc = mock(DamageSource.class);
@@ -174,7 +191,14 @@ class IaijutsuPenetrationTest {
             return GuardGrade.NONE;
         });
 
-        // 1. 完美格挡反击 SA：注入无敌/护盾/冷却/EEEAB 标签，但绝不注入 BYPASSES_RESISTANCE / BYPASSES_EFFECTS！
+        // 0. 无 HurtFrame 目标上下文时绝不盲注任何穿透标签（防止绕过黑名单与诡厄使徒冷却防护）
+        assertFalse(IaijutsuPenetrationHandler.shouldInjectDamageTag(perfectSrc, DamageTypeTags.BYPASSES_INVULNERABILITY),
+                "Must never inject BYPASSES_INVULNERABILITY blindly without target HurtFrame context");
+        assertFalse(IaijutsuPenetrationHandler.shouldInjectDamageTag(perfectSrc, DamageTypeTags.BYPASSES_COOLDOWN),
+                "Must never inject BYPASSES_COOLDOWN blindly without target HurtFrame context");
+
+        // 1. 完美格挡反击 SA（在合法目标 HurtFrame 内）：注入无敌/护盾/冷却/EEEAB 标签，但绝不注入 BYPASSES_RESISTANCE / BYPASSES_EFFECTS！
+        IaijutsuPenetrationHandler.onLivingHurtHead(target, perfectSrc, 100.0F);
         assertTrue(IaijutsuPenetrationHandler.shouldInjectDamageTag(perfectSrc, DamageTypeTags.BYPASSES_INVULNERABILITY));
         assertTrue(IaijutsuPenetrationHandler.shouldInjectDamageTag(perfectSrc, DamageTypeTags.BYPASSES_SHIELD));
         assertTrue(IaijutsuPenetrationHandler.shouldInjectDamageTag(perfectSrc, DamageTypeTags.BYPASSES_COOLDOWN));
@@ -185,15 +209,26 @@ class IaijutsuPenetrationTest {
         assertFalse(IaijutsuPenetrationHandler.shouldInjectDamageTag(perfectSrc, DamageTypeTags.BYPASSES_EFFECTS),
                 "Must NEVER inject BYPASSES_EFFECTS so permanent Star-Power & Sundering remain intact");
         assertFalse(IaijutsuPenetrationHandler.shouldInjectDamageTag(perfectSrc, DamageTypeTags.BYPASSES_ARMOR));
+        // 图腾判定期间绝不注入 BYPASSES_INVULNERABILITY，确保不死图腾始终有效
+        IaijutsuPenetrationHandler.onTotemCheckHead();
+        assertFalse(IaijutsuPenetrationHandler.shouldInjectDamageTag(perfectSrc, DamageTypeTags.BYPASSES_INVULNERABILITY),
+                "Totem check must never see injected BYPASSES_INVULNERABILITY");
+        IaijutsuPenetrationHandler.onTotemCheckReturn();
+        assertTrue(IaijutsuPenetrationHandler.shouldInjectDamageTag(perfectSrc, DamageTypeTags.BYPASSES_INVULNERABILITY));
+        IaijutsuPenetrationHandler.onLivingHurtReturn(target, perfectSrc);
 
         // 2. 精准格挡反击 SA（默认关闭 preciseCounterPenetrationEnabled = false）：不触发任何穿透
+        IaijutsuPenetrationHandler.onLivingHurtHead(target, preciseSrc, 100.0F);
         assertFalse(IaijutsuPenetrationHandler.shouldInjectDamageTag(preciseSrc, DamageTypeTags.BYPASSES_INVULNERABILITY));
         assertFalse(IaijutsuPenetrationHandler.shouldInjectDamageTag(preciseSrc, DamageTypeTags.BYPASSES_SHIELD));
         assertFalse(IaijutsuPenetrationHandler.shouldInjectDamageTag(preciseSrc, DamageTypeTags.BYPASSES_COOLDOWN));
         assertFalse(IaijutsuPenetrationHandler.shouldInjectDamageTag(preciseSrc, eeeabGeneralUnresistant));
+        IaijutsuPenetrationHandler.onLivingHurtReturn(target, preciseSrc);
 
         // 3. 普通非反击伤害：一律不注入
+        IaijutsuPenetrationHandler.onLivingHurtHead(target, normalSrc, 100.0F);
         assertFalse(IaijutsuPenetrationHandler.shouldInjectDamageTag(normalSrc, DamageTypeTags.BYPASSES_INVULNERABILITY));
+        IaijutsuPenetrationHandler.onLivingHurtReturn(target, normalSrc);
 
         // 4. 默认关闭精准格挡穿透时：仅完美格挡穿透强敌词条，精准格挡与普通伤害一律不触发
         assertTrue(IaijutsuPenetrationHandler.shouldBypassChampionAdaptable(perfectSrc));
@@ -218,7 +253,9 @@ class IaijutsuPenetrationTest {
                 true, false, true, ResistanceBypassMode.TEMPORARY_ONLY, 600, 20,
                 true, true, true, true, true, false, false, true,
                 IaijutsuIroncladConfig.DEFAULT_PENETRATION_BLACKLIST, List.of(), List.of()));
+        IaijutsuPenetrationHandler.onLivingHurtHead(target, preciseSrc, 100.0F);
         assertFalse(IaijutsuPenetrationHandler.shouldInjectDamageTag(preciseSrc, DamageTypeTags.BYPASSES_INVULNERABILITY));
+        IaijutsuPenetrationHandler.onLivingHurtReturn(target, preciseSrc);
         assertFalse(IaijutsuPenetrationHandler.shouldBypassChampionAdaptable(preciseSrc));
         assertFalse(IaijutsuPenetrationHandler.shouldBypassChampionShielding(preciseSrc));
 
@@ -227,7 +264,9 @@ class IaijutsuPenetrationTest {
                 true, true, false, ResistanceBypassMode.TEMPORARY_ONLY, 600, 20,
                 true, true, true, true, true, false, false, true,
                 IaijutsuIroncladConfig.DEFAULT_PENETRATION_BLACKLIST, List.of(), List.of()));
+        IaijutsuPenetrationHandler.onLivingHurtHead(target, preciseSrc, 100.0F);
         assertFalse(IaijutsuPenetrationHandler.shouldInjectDamageTag(preciseSrc, DamageTypeTags.BYPASSES_INVULNERABILITY));
+        IaijutsuPenetrationHandler.onLivingHurtReturn(target, preciseSrc);
         assertTrue(IaijutsuPenetrationHandler.shouldBypassChampionAdaptable(preciseSrc));
         assertTrue(IaijutsuPenetrationHandler.shouldBypassChampionDampening(preciseSrc));
         assertTrue(IaijutsuPenetrationHandler.shouldBlockCounterReflection(preciseSrc));
@@ -239,7 +278,9 @@ class IaijutsuPenetrationTest {
                 true, true, true, ResistanceBypassMode.TEMPORARY_ONLY, 600, 20,
                 true, true, true, true, true, false, false, true,
                 IaijutsuIroncladConfig.DEFAULT_PENETRATION_BLACKLIST, List.of(), List.of()));
+        IaijutsuPenetrationHandler.onLivingHurtHead(target, preciseSrc, 100.0F);
         assertTrue(IaijutsuPenetrationHandler.shouldInjectDamageTag(preciseSrc, DamageTypeTags.BYPASSES_INVULNERABILITY));
+        IaijutsuPenetrationHandler.onLivingHurtReturn(target, preciseSrc);
         assertTrue(IaijutsuPenetrationHandler.shouldBypassChampionShielding(preciseSrc));
     }
 
@@ -514,20 +555,137 @@ class IaijutsuPenetrationTest {
         when(boss.getActiveEffectsMap()).thenReturn(effects);
         doReturn(EntityType.ZOMBIE).when(boss).getType();
 
-        // Simulate exception interrupting getDamageAfterMagicAbsorb (onMagicAbsorbReturn never called)
+        // Simulate exception interrupting LivingEntity.hurt + getDamageAfterMagicAbsorb + Player.hurt + totem check
+        IaijutsuPenetrationHandler.onLivingHurtHead(boss, perfectSrc, 100.0F);
         IaijutsuPenetrationHandler.onMagicAbsorbHead(boss, perfectSrc);
         assertNull(effects.get(MobEffects.DAMAGE_RESISTANCE));
 
-        // Simulate exception interrupting Player.hurt (onPlayerHurtReturn never called)
         ServerPlayer creativePlayer = mock(ServerPlayer.class);
         when(creativePlayer.level()).thenReturn(level);
         when(creativePlayer.isCreative()).thenReturn(true);
         IaijutsuPenetrationHandler.onPlayerHurtHead(creativePlayer);
+        IaijutsuPenetrationHandler.onTotemCheckHead();
         assertFalse(IaijutsuPenetrationHandler.shouldInjectDamageTag(perfectSrc, DamageTypeTags.BYPASSES_INVULNERABILITY));
 
-        // End-of-tick cleanup restores leaked resistance and clears protected stack
+        // End-of-tick cleanup restores leaked resistance and clears protected stack / totem depth / leaked frame
         IaijutsuPenetrationHandler.cleanupLeakedThreadLocals();
         assertSame(tempResistance, effects.get(MobEffects.DAMAGE_RESISTANCE));
+        IaijutsuPenetrationHandler.onLivingHurtHead(boss, perfectSrc, 100.0F);
         assertTrue(IaijutsuPenetrationHandler.shouldInjectDamageTag(perfectSrc, DamageTypeTags.BYPASSES_INVULNERABILITY));
+        IaijutsuPenetrationHandler.onLivingHurtReturn(boss, perfectSrc);
+    }
+
+    @Test
+    void isTargetProtectedCoversInvulnerablePlayersSpawnProtectionPvpAlliesAndOwnedPets() {
+        PenetrationPolicy policy = PenetrationPolicy.defaults();
+        UUID attackerUuid = UUID.randomUUID();
+        ServerPlayer attacker = mock(ServerPlayer.class);
+        when(attacker.getUUID()).thenReturn(attackerUuid);
+        DamageSource playerSrc = mock(DamageSource.class);
+        when(playerSrc.getEntity()).thenReturn(attacker);
+
+        // 1. Abilities.invulnerable 玩家受保护
+        ServerPlayer invulPlayer = mock(ServerPlayer.class);
+        Abilities invulAbilities = new Abilities();
+        invulAbilities.invulnerable = true;
+        when(invulPlayer.getAbilities()).thenReturn(invulAbilities);
+        assertTrue(IaijutsuPenetrationHandler.isTargetProtected(invulPlayer, playerSrc, policy));
+
+        // 2. 重生无敌帧（spawnInvulnerableTime > 0）受保护
+        ServerPlayer spawnProtected = mock(ServerPlayer.class,
+                withSettings().extraInterfaces(IaijutsuServerPlayerAccessor.class));
+        when(spawnProtected.getAbilities()).thenReturn(new Abilities());
+        when(((IaijutsuServerPlayerAccessor) spawnProtected).goose_curios$getSpawnInvulnerableTime()).thenReturn(40);
+        assertTrue(IaijutsuPenetrationHandler.isTargetProtected(spawnProtected, playerSrc, policy));
+
+        // 3. PvP 关闭或同队不可伤害玩家（!canHarmPlayer）受保护；允许 PvP 且无无敌则不保护
+        ServerPlayer pvpPlayer = mock(ServerPlayer.class,
+                withSettings().extraInterfaces(IaijutsuServerPlayerAccessor.class));
+        when(pvpPlayer.getAbilities()).thenReturn(new Abilities());
+        when(((IaijutsuServerPlayerAccessor) pvpPlayer).goose_curios$getSpawnInvulnerableTime()).thenReturn(0);
+        when(pvpPlayer.canHarmPlayer(attacker)).thenReturn(false);
+        assertTrue(IaijutsuPenetrationHandler.isTargetProtected(pvpPlayer, playerSrc, policy));
+        when(pvpPlayer.canHarmPlayer(attacker)).thenReturn(true);
+        assertFalse(IaijutsuPenetrationHandler.isTargetProtected(pvpPlayer, playerSrc, policy));
+
+        // 4. 友方实体（isAlliedTo）与归属宠物/召唤物（OwnableEntity）受保护
+        Monster alliedMob = mock(Monster.class);
+        doReturn(EntityType.ZOMBIE).when(alliedMob).getType();
+        when(alliedMob.isAlliedTo(attacker)).thenReturn(true);
+        assertTrue(IaijutsuPenetrationHandler.isTargetProtected(alliedMob, playerSrc, policy));
+
+        Mob ownedPet = mock(Mob.class, withSettings().extraInterfaces(OwnableEntity.class));
+        doReturn(EntityType.WOLF).when(ownedPet).getType();
+        when(((OwnableEntity) ownedPet).getOwnerUUID()).thenReturn(attackerUuid);
+        assertTrue(IaijutsuPenetrationHandler.isTargetProtected(ownedPet, playerSrc, policy));
+
+        when(((OwnableEntity) ownedPet).getOwnerUUID()).thenReturn(UUID.randomUUID());
+        assertFalse(IaijutsuPenetrationHandler.isTargetProtected(ownedPet, playerSrc, policy));
+    }
+
+    @Test
+    void residualRunsBeforeDeathClampsOverkillAndRespectsTotemOfUndying() {
+        ServerLevel level = mock(ServerLevel.class);
+        when(level.isClientSide()).thenReturn(false);
+
+        ServerPlayer attacker = mock(ServerPlayer.class);
+        DamageSource perfectSrc = mock(DamageSource.class);
+        when(perfectSrc.getEntity()).thenReturn(attacker);
+        IaijutsuPenetrationHandler.setTestPolicyOverride(PenetrationPolicy.defaults());
+        IaijutsuPenetrationHandler.setTestGradeResolver(src -> src == perfectSrc ? GuardGrade.PERFECT_GUARD : GuardGrade.NONE);
+
+        // 1. applyResidualHealthDelta 致命扣血前必须尊重不死图腾（checkTotemDeathProtection 返回 true 时绝不调用 die）
+        float[] totemHp = {10.0F};
+        LivingEntity totemHolder = mock(LivingEntity.class,
+                withSettings().extraInterfaces(LivingEntityPenetrationAccessor.class));
+        when(totemHolder.isAlive()).thenAnswer(inv -> totemHp[0] > 0.0F);
+        when(totemHolder.isRemoved()).thenReturn(false);
+        when(totemHolder.getHealth()).thenAnswer(inv -> totemHp[0]);
+        doAnswer(inv -> {
+            totemHp[0] = inv.getArgument(0);
+            return null;
+        }).when(totemHolder).setHealth(anyFloat());
+        when(((LivingEntityPenetrationAccessor) totemHolder).goose_curios$invokeCheckTotemDeathProtection(perfectSrc))
+                .thenAnswer(inv -> {
+                    totemHp[0] = 1.0F;
+                    return true;
+                });
+
+        assertTrue(IaijutsuPenetrationHandler.applyResidualHealthDelta(totemHolder, perfectSrc, 50.0F, true));
+        assertEquals(1.0F, totemHp[0], 1.0E-4F);
+        verify(totemHolder, never()).die(any());
+
+        // 2. 多阶段 Boss 一阶段剩 20 血承受 500 溢出伤：在 actuallyHurt 后、die() 二阶段满血复活至 500 时，hurt() 返回后绝不二次补伤秒杀二阶段
+        float[] phaseBossHp = {20.0F};
+        Monster phaseBoss = mock(Monster.class);
+        when(phaseBoss.level()).thenReturn(level);
+        when(phaseBoss.isAlive()).thenAnswer(inv -> phaseBossHp[0] > 0.0F);
+        when(phaseBoss.getHealth()).thenAnswer(inv -> phaseBossHp[0]);
+        when(phaseBoss.getAbsorptionAmount()).thenReturn(0.0F);
+        when(phaseBoss.getActiveEffectsMap()).thenReturn(new HashMap<>());
+        doReturn(EntityType.ZOMBIE).when(phaseBoss).getType();
+        doAnswer(inv -> {
+            phaseBossHp[0] = inv.getArgument(0);
+            return null;
+        }).when(phaseBoss).setHealth(anyFloat());
+        when(phaseBoss.hurt(eq(perfectSrc), anyFloat())).thenAnswer(inv -> {
+            IaijutsuPenetrationHandler.onLivingHurtHead(phaseBoss, perfectSrc, 500.0F);
+            IaijutsuPenetrationHandler.onActuallyHurtHead(phaseBoss, perfectSrc);
+            IaijutsuPenetrationHandler.onForgeLivingDamageHead(phaseBoss, perfectSrc);
+            IaijutsuPenetrationHandler.onForgeLivingDamageReturn(phaseBoss, perfectSrc, 500.0F);
+            // 模拟限伤截断为仅扣 5（剩 15），onActuallyHurtReturn 应按 min(20, 500) = 20 补齐至 0（且不抢先调 die）
+            phaseBoss.setHealth(15.0F);
+            IaijutsuPenetrationHandler.onActuallyHurtReturn(phaseBoss, perfectSrc);
+            assertEquals(0.0F, phaseBossHp[0], 1.0E-4F);
+            verify(phaseBoss, never()).die(any());
+            // 模拟随后原版 LivingEntity.hurt() 触发二阶段复活回满 500 HP
+            phaseBossHp[0] = 500.0F;
+            IaijutsuPenetrationHandler.onLivingHurtReturn(phaseBoss, perfectSrc);
+            return true;
+        });
+
+        assertTrue(IaijutsuPenetrationHandler.dispatchHurt(phaseBoss, perfectSrc, 500.0F));
+        assertEquals(500.0F, phaseBossHp[0], 1.0E-4F,
+                "Phase-2 boss revived during hurt() must never be nuked by post-hurt residual");
     }
 }

@@ -62,6 +62,10 @@ public class ModItems {
     public static final RegistryObject<Item> THOUSAND_MASKS_PLAYBOOK = ITEMS.register("thousand_masks_playbook",
             () -> new ThousandMasksPlaybookItem(new Item.Properties().stacksTo(1).rarity(Rarity.EPIC)));
 
+    /** 成就图标承载物品（不进创造标签页，按 CustomModelData 切换贴图） */
+    public static final RegistryObject<Item> ADVANCEMENT_ICON = ITEMS.register("advancement_icon",
+            () -> new Item(new Item.Properties().stacksTo(1)));
+
     public static void register(IEventBus eventBus) {
         ITEMS.register(eventBus);
     }

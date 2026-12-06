@@ -1,0 +1,27 @@
+{
+  "parent": "goose_curios:nine/root",
+  "display": {
+    "icon": {
+      "item": "goose_curios:advancement_icon",
+      "nbt": "{CustomModelData:20}"
+    },
+    "title": {
+      "translate": "advancements.goose_curios.nine.oathbreaker.title"
+    },
+    "description": {
+      "translate": "advancements.goose_curios.nine.oathbreaker.description"
+    },
+    "frame": "task",
+    "show_toast": true,
+    "announce_to_chat": false,
+    "hidden": true
+  },
+  "criteria": {
+    "event": {
+      "trigger": "goose_curios:curio_event",
+      "conditions": {
+        "event": "nine.oathbreaker"
+      }
+    }
+  }
+}

@@ -1,12 +1,12 @@
 package com.luckgoose.goosecurios.client;
 
 import com.luckgoose.goosecurios.compat.slashblade.IaijutsuEventHandler;
+import com.luckgoose.goosecurios.compat.slashblade.IaijutsuIroncladState;
 import com.luckgoose.goosecurios.compat.slashblade.IaijutsuIroncladState.GuardGrade;
 import com.luckgoose.goosecurios.compat.slashblade.IaijutsuIroncladState.Phase;
 import com.luckgoose.goosecurios.compat.slashblade.IaijutsuSettings;
 import com.luckgoose.goosecurios.compat.slashblade.SlashBladeCompat;
 import com.luckgoose.goosecurios.config.GooseClientConfig;
-import com.luckgoose.goosecurios.config.IaijutsuIroncladConfig;
 import com.luckgoose.goosecurios.network.IaijutsuGuardInputPacket;
 import com.luckgoose.goosecurios.network.IaijutsuSyncPacket;
 import com.luckgoose.goosecurios.network.ModNetwork;
@@ -51,6 +51,7 @@ public final class IaijutsuClientDisplay {
     private static final IaijutsuClientInputBuffer INPUT_BUFFER = new IaijutsuClientInputBuffer();
     private static boolean predictedGuarding;
     private static int predictedGuardTicks;
+    private static int desyncGuardUpCooldownTicks;
     private static boolean clientRankFrozen;
     private static int rankHoldTicksRemaining;
 
@@ -218,41 +219,56 @@ public final class IaijutsuClientDisplay {
         equipped = packet.equipped();
         holdingBlade = packet.holdingBlade();
         settingsMask = packet.settingsMask() & IaijutsuSettings.VALID_MASK;
+        if (!equipped) {
+            activeInputId = 0L;
+            desyncGuardUpCooldownTicks = 0;
+        }
 
         Phase[] phases = Phase.values();
         Phase incomingPhase = phases[Mth.clamp(packet.phaseOrdinal(), 0, phases.length - 1)];
         boolean matchesLatestInput = packet.inputId() == activeInputId;
+        boolean counterReadyNotStale = incomingPhase == Phase.COUNTER_READY
+                && (matchesLatestInput || packet.inputId() >= activeInputId);
+        boolean acceptPhase = matchesLatestInput
+                || incomingPhase == Phase.VULNERABLE
+                || counterReadyNotStale
+                || !equipped
+                || !holdingBlade;
 
-        float prevPressure = pressure;
-        pressure = Math.max(0.0F, packet.pressure());
         maxStacks = Math.max(1, packet.maxStacks());
-        int curStackInt = Math.min(maxStacks, (int) Math.floor(pressure + 1.0E-4F));
-        if (equipped && holdingBlade && curStackInt > lastKnownStackInt && pressure >= prevPressure) {
-            stackPopIndex = curStackInt - 1;
-            stackPopTimer = 1.0F;
-            hudScale = Math.max(hudScale, curStackInt >= maxStacks ? 1.09F : 1.05F);
-        }
-        lastKnownStackInt = curStackInt;
-
-        guardElapsedTicks = Math.max(0, packet.guardElapsedTicks());
         perfectWindowTicks = Math.max(1, packet.perfectWindowTicks());
         preciseWindowTicks = Math.max(perfectWindowTicks + 1, packet.preciseWindowTicks());
-        normalBlockHits = Math.max(0, packet.normalBlockHits());
         normalGuardMaxHits = Math.max(1, packet.normalGuardMaxHits());
-        counterWindowTicksRemaining = Math.max(0, packet.counterWindowTicksRemaining());
         counterWindowMaxTicks = Math.max(1, packet.counterWindowMaxTicks());
-        vulnerableTicksRemaining = Math.max(0, packet.vulnerableTicksRemaining());
         vulnerableMaxTicks = Math.max(1, packet.vulnerableMaxTicks());
         guardCooldownMaxTicks = Math.max(1, packet.guardCooldownMaxTicks());
-        GuardGrade[] grades = GuardGrade.values();
-        primedGrade = grades[Mth.clamp(packet.primedGradeOrdinal(), 0, grades.length - 1)];
-        chainBonusCount = Math.max(0, packet.chainBonusCount());
-        rankHoldTicksRemaining = Math.max(0, packet.rankHoldTicksRemaining());
 
-        if (matchesLatestInput || incomingPhase == Phase.VULNERABLE || incomingPhase == Phase.COUNTER_READY || !equipped || !holdingBlade) {
+        if (acceptPhase) {
+            rankHoldTicksRemaining = Math.max(0, packet.rankHoldTicksRemaining());
+            float prevPressure = pressure;
+            pressure = Math.max(0.0F, packet.pressure());
+            int curStackInt = Math.min(maxStacks, (int) Math.floor(pressure + 1.0E-4F));
+            if (equipped && holdingBlade && curStackInt > lastKnownStackInt && pressure >= prevPressure) {
+                stackPopIndex = curStackInt - 1;
+                stackPopTimer = 1.0F;
+                hudScale = Math.max(hudScale, curStackInt >= maxStacks ? 1.09F : 1.05F);
+            }
+            lastKnownStackInt = curStackInt;
+
+            guardElapsedTicks = Math.max(0, packet.guardElapsedTicks());
+            normalBlockHits = Math.max(0, packet.normalBlockHits());
+            counterWindowTicksRemaining = Math.max(0, packet.counterWindowTicksRemaining());
+            vulnerableTicksRemaining = Math.max(0, packet.vulnerableTicksRemaining());
+            GuardGrade[] grades = GuardGrade.values();
+            primedGrade = grades[Mth.clamp(packet.primedGradeOrdinal(), 0, grades.length - 1)];
+            chainBonusCount = Math.max(0, packet.chainBonusCount());
+
             int prevCd = guardCooldownTicks;
             serverPhase = incomingPhase;
             guardCooldownTicks = Math.max(0, packet.guardCooldownTicks());
+            if (serverPhase != Phase.GUARDING) {
+                desyncGuardUpCooldownTicks = 0;
+            }
             if (prevCd > 0 && guardCooldownTicks == 0 && serverPhase == Phase.IDLE) {
                 triggerCooldownReadyFlash();
             }
@@ -279,9 +295,13 @@ public final class IaijutsuClientDisplay {
 
     public static void clear() {
         Minecraft mc = Minecraft.getInstance();
-        if (mc.player != null) {
+        if (mc != null && mc.player != null) {
             IaijutsuEventHandler.setClientPredictedGuardSlow(mc.player, false, 1.0D);
         }
+        resetStateForTest();
+    }
+
+    static void resetStateForTest() {
         equipped = false;
         holdingBlade = false;
         serverPhase = Phase.IDLE;
@@ -295,9 +315,12 @@ public final class IaijutsuClientDisplay {
         primedGrade = GuardGrade.NONE;
         chainBonusCount = 0;
         settingsMask = IaijutsuSettings.DEFAULT_MASK;
+        nextInputId = 0L;
+        activeInputId = 0L;
         INPUT_BUFFER.reset();
         predictedGuarding = false;
         predictedGuardTicks = 0;
+        desyncGuardUpCooldownTicks = 0;
         clientRankFrozen = false;
         rankHoldTicksRemaining = 0;
         lastFrameNanos = 0L;
@@ -310,6 +333,36 @@ public final class IaijutsuClientDisplay {
         stackPopIndex = -1;
         stackPopTimer = 0.0F;
         cooldownReadyFlash = 0.0F;
+    }
+
+    static void setClientPredictionForTest(long inputId, Phase phase, boolean predicted) {
+        activeInputId = inputId;
+        nextInputId = Math.max(nextInputId, inputId);
+        serverPhase = phase;
+        predictedGuarding = predicted;
+    }
+
+    static Phase getServerPhaseForTest() {
+        return serverPhase;
+    }
+
+    static boolean isPredictedGuardingForTest() {
+        return predictedGuarding;
+    }
+
+    static long getActiveInputIdForTest() {
+        return activeInputId;
+    }
+
+    static boolean shouldSendDesyncGuardUp(boolean isEquipped, Phase currentServerPhase,
+                                           boolean isPredictedGuarding, boolean isUseDown,
+                                           boolean isTapLatched, int cooldownTicks) {
+        return isEquipped
+                && currentServerPhase == Phase.GUARDING
+                && !isPredictedGuarding
+                && !isUseDown
+                && !isTapLatched
+                && cooldownTicks <= 0;
     }
 
     public static void tick() {
@@ -349,6 +402,9 @@ public final class IaijutsuClientDisplay {
             if (guardCooldownTicks == 0) {
                 triggerCooldownReadyFlash();
             }
+        }
+        if (desyncGuardUpCooldownTicks > 0) {
+            desyncGuardUpCooldownTicks--;
         }
 
         boolean nowHoldingBlade = SlashBladeCompat.isSlashBlade(player.getMainHandItem());
@@ -419,6 +475,19 @@ public final class IaijutsuClientDisplay {
             applyClientPredictedSlow(player, false);
         }
 
+        // 自愈兜底：若服务端停留在 GUARDING 而客户端已未按右键且不在轻点锁存期内，节流补发一次 GUARD_UP 防止卡死
+        if (shouldSendDesyncGuardUp(equipped, serverPhase, predictedGuarding, useDown,
+                INPUT_BUFFER.isTapParryLatched(), desyncGuardUpCooldownTicks)) {
+            activeInputId = ++nextInputId;
+            desyncGuardUpCooldownTicks = 10;
+            serverPhase = Phase.IDLE;
+            IaijutsuPoseController.setEntityGuarding(player.getId(), false);
+            applyClientPredictedSlow(player, false);
+            ModNetwork.CHANNEL.sendToServer(IaijutsuGuardInputPacket.guardUp(activeInputId));
+        } else if (serverPhase != Phase.GUARDING) {
+            desyncGuardUpCooldownTicks = 0;
+        }
+
         if (rankHoldTicksRemaining > 0) {
             rankHoldTicksRemaining--;
         }
@@ -431,14 +500,11 @@ public final class IaijutsuClientDisplay {
         SlashBladeCompat.tickClientCounterSaSpeeds(mc.level);
     }
 
-    private static int resolveConfiguredRankHoldTicks(boolean perfect) {
-        try {
-            return Math.max(0, perfect
-                    ? IaijutsuIroncladConfig.PERFECT_GUARD_RANK_HOLD_TICKS.get()
-                    : IaijutsuIroncladConfig.PRECISE_GUARD_RANK_HOLD_TICKS.get());
-        } catch (IllegalStateException ignored) {
-            return 60;
-        }
+    static int resolveConfiguredRankHoldTicks(boolean perfect) {
+        IaijutsuIroncladState.Params params = IaijutsuIroncladState.getClientParams();
+        return Math.max(0, perfect
+                ? params.perfectGuardRankHoldTicks()
+                : params.preciseGuardRankHoldTicks());
     }
 
     private static void triggerCooldownReadyFlash() {
@@ -448,11 +514,7 @@ public final class IaijutsuClientDisplay {
     }
 
     private static void applyClientPredictedSlow(LocalPlayer player, boolean guarding) {
-        double mult = 0.55D;
-        try {
-            mult = IaijutsuIroncladConfig.GUARD_MOVE_SPEED_MULTIPLIER.get();
-        } catch (IllegalStateException ignored) {
-        }
+        double mult = IaijutsuIroncladState.getClientParams().guardMoveSpeedMultiplier();
         IaijutsuEventHandler.setClientPredictedGuardSlow(player, guarding, mult);
     }
 

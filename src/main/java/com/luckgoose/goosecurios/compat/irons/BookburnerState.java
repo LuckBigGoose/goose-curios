@@ -30,8 +30,12 @@ public final class BookburnerState {
             int maxStackedCooldownTicks
     ) {
         public static Params fromConfig() {
+            Params cached = cachedServerParams;
+            if (cached != null) {
+                return cached;
+            }
             try {
-                return new Params(
+                Params loaded = new Params(
                         BookburnerConfig.CAST_TIME_BONUS_STEP_SECONDS.get(),
                         BookburnerConfig.CAST_TIME_BONUS_PER_SECOND.get(),
                         BookburnerConfig.MAX_CAST_TIME_BONUS.get(),
@@ -46,6 +50,8 @@ public final class BookburnerState {
                         BookburnerConfig.NON_CHANTED_DAMAGE_PENALTY.get(),
                         BookburnerConfig.MAX_STACKED_COOLDOWN_TICKS.get()
                 );
+                cachedServerParams = loaded;
+                return loaded;
             } catch (IllegalStateException ignored) {
                 return defaults();
             }
@@ -88,6 +94,8 @@ public final class BookburnerState {
         long lastPointBlankFxTick = Long.MIN_VALUE;
         long lastFizzleFxTick = Long.MIN_VALUE;
         long lastRejectSoundTick = Long.MIN_VALUE;
+        /** 最近一次以生命值支付【魔力逆流】的游戏刻（成就：引火自焚） */
+        long lastHpBorrowTick = Long.MIN_VALUE;
         final Map<String, Integer> lastSpellCastLevels = new ConcurrentHashMap<>();
         final Map<String, CarriedCooldown> pendingCarriedCooldowns = new ConcurrentHashMap<>();
 
@@ -162,8 +170,19 @@ public final class BookburnerState {
             return true;
         }
 
+        public void recordHpBorrow(long gameTime) {
+            lastHpBorrowTick = gameTime;
+        }
+
+        public boolean hasRecentHpBorrow(long gameTime, long windowTicks) {
+            return lastHpBorrowTick != Long.MIN_VALUE
+                    && gameTime >= lastHpBorrowTick
+                    && gameTime - lastHpBorrowTick <= windowTicks;
+        }
+
         public void resetTransientOnDeath() {
             pendingCarriedCooldowns.clear();
+            lastHpBorrowTick = Long.MIN_VALUE;
             lastPointBlankFxTick = Long.MIN_VALUE;
             lastFizzleFxTick = Long.MIN_VALUE;
             lastRejectSoundTick = Long.MIN_VALUE;
@@ -174,9 +193,14 @@ public final class BookburnerState {
     private static final Set<UUID> EQUIPMENT_REFRESHES = ConcurrentHashMap.newKeySet();
     private static final Map<UUID, PlayerData> STATES = new ConcurrentHashMap<>();
     private static volatile boolean clientLocalEquipped;
+    private static volatile Params cachedServerParams;
     private static volatile Params clientSyncedParams;
 
     private BookburnerState() {
+    }
+
+    public static void invalidateConfigCache() {
+        cachedServerParams = null;
     }
 
     public static void requestEquipmentRefresh(UUID uuid) {
@@ -264,6 +288,7 @@ public final class BookburnerState {
         EQUIPMENT_REFRESHES.clear();
         STATES.clear();
         clientLocalEquipped = false;
+        cachedServerParams = null;
         clientSyncedParams = null;
     }
 

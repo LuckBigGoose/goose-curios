@@ -50,9 +50,10 @@ public class NineCalamitiesClientDisplay {
             tooltip.add(Component.translatable("tooltip.goose_curios.nine_calamities.current.unavailable").withStyle(ChatFormatting.DARK_GRAY));
             return;
         }
-        int wandCount = NineCalamitiesEventHandler.getWandTypeCount(player);
-        double baseBonus = NineCalamitiesEventHandler.getBaseBonusForCount(wandCount);
-        tooltip.add(Component.translatable("tooltip.goose_curios.nine_calamities.current.wands", wandCount, NineCalamitiesConfig.MAX_WANDS.get(), percent(baseBonus)).withStyle(ChatFormatting.GREEN));
+        NineCalamitiesConfig.Params params = NineCalamitiesConfig.getClientParams();
+        int wandCount = NineCalamitiesEventHandler.getWandTypeCount(player, params);
+        double baseBonus = NineCalamitiesEventHandler.getBaseBonusForCount(wandCount, params);
+        tooltip.add(Component.translatable("tooltip.goose_curios.nine_calamities.current.wands", wandCount, params.maxWands(), percent(baseBonus)).withStyle(ChatFormatting.GREEN));
     }
 
     /**
@@ -64,21 +65,23 @@ public class NineCalamitiesClientDisplay {
         if (player == null || minecraft.options.hideGui) {
             return;
         }
-        if (!NineCalamitiesEventHandler.hasNineCalamitiesRing(player) || !NineCalamitiesEventHandler.isGoetyWand(player.getMainHandItem())) {
+        if (!NineCalamitiesEventHandler.isGoetyWand(player.getMainHandItem())
+                || !NineCalamitiesEventHandler.hasNineCalamitiesRing(player)) {
             return;
         }
-        int wandCount = NineCalamitiesEventHandler.getWandTypeCount(player);
-        double baseBonus = NineCalamitiesEventHandler.getBaseBonusForCount(wandCount);
-        double castBonus = NineCalamitiesEventHandler.getSingleCastLayerBonus(player);
-        int castLayers = NineCalamitiesEventHandler.getCastBonusLayerCount(player);
-        double actualCastBonus = NineCalamitiesEventHandler.getCastBonus(player);
+        NineCalamitiesConfig.Params params = NineCalamitiesConfig.getClientParams();
+        int wandCount = NineCalamitiesEventHandler.getWandTypeCount(player, params);
+        double baseBonus = NineCalamitiesEventHandler.getBaseBonusForCount(wandCount, params);
         long remainingTicks = NineCalamitiesEventHandler.getCastBonusRemainingTicks(player);
+        int castLayers = remainingTicks > 0L ? NineCalamitiesEventHandler.getActiveCastBonusLayerCount(player) : 0;
+        double castBonus = NineCalamitiesEventHandler.getSingleCastLayerBonusForCount(wandCount, params);
+        double actualCastBonus = castBonus * castLayers;
         GuiGraphics graphics = event.getGuiGraphics();
         int x = GooseClientConfig.NINE_CALAMITIES_HUD_X.get();
         int y = GooseClientConfig.NINE_CALAMITIES_HUD_Y.get();
         draw(graphics, Component.translatable("hud.goose_curios.nine_calamities.title").withStyle(ChatFormatting.DARK_PURPLE), x, y);
         y += 10;
-        draw(graphics, Component.translatable("hud.goose_curios.nine_calamities.effect1", wandCount, NineCalamitiesConfig.MAX_WANDS.get(), percent(baseBonus)).withStyle(ChatFormatting.GREEN), x, y);
+        draw(graphics, Component.translatable("hud.goose_curios.nine_calamities.effect1", wandCount, params.maxWands(), percent(baseBonus)).withStyle(ChatFormatting.GREEN), x, y);
         y += 10;
         if (remainingTicks > 0L) {
             draw(graphics, Component.translatable("hud.goose_curios.nine_calamities.effect2", percent(castBonus), castLayers, seconds(remainingTicks)).withStyle(ChatFormatting.YELLOW), x, y);

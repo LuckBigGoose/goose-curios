@@ -25,10 +25,11 @@ public record UndertakerSweepPacket(float clientChargeScale) {
     public static void handle(UndertakerSweepPacket msg, Supplier<NetworkEvent.Context> ctxSupplier) {
         NetworkEvent.Context ctx = ctxSupplier.get();
         ctx.enqueueWork(() -> {
-            ServerPlayer sender = ctx.getSender();
-            if (sender != null) {
-                UndertakerEventHandler.handleAirSweepRequest(sender, msg.clientChargeScale());
-            }
+            // 葬仪师的提灯暂未完成，功能代码先注释停用
+            // ServerPlayer sender = ctx.getSender();
+            // if (sender != null) {
+            //     UndertakerEventHandler.handleAirSweepRequest(sender, msg.clientChargeScale());
+            // }
         });
         ctx.setPacketHandled(true);
     }

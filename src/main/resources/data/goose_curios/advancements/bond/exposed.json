@@ -1,0 +1,27 @@
+{
+  "parent": "goose_curios:bond/root",
+  "display": {
+    "icon": {
+      "item": "goose_curios:advancement_icon",
+      "nbt": "{CustomModelData:12}"
+    },
+    "title": {
+      "translate": "advancements.goose_curios.bond.exposed.title"
+    },
+    "description": {
+      "translate": "advancements.goose_curios.bond.exposed.description"
+    },
+    "frame": "task",
+    "show_toast": true,
+    "announce_to_chat": false,
+    "hidden": true
+  },
+  "criteria": {
+    "event": {
+      "trigger": "goose_curios:curio_event",
+      "conditions": {
+        "event": "bond.exposed"
+      }
+    }
+  }
+}

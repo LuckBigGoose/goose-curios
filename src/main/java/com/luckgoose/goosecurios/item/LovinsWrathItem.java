@@ -2,6 +2,7 @@ package com.luckgoose.goosecurios.item;
 
 import com.google.common.collect.HashMultimap;
 import com.google.common.collect.Multimap;
+import com.luckgoose.goosecurios.advancement.GooseAdvancements;
 import com.luckgoose.goosecurios.config.LovinsWrathConfig;
 import com.luckgoose.goosecurios.init.ModItems;
 import com.luckgoose.goosecurios.util.ClientUtils;
@@ -46,9 +47,35 @@ public class LovinsWrathItem extends Item implements ICurioItem {
     @Override
     public void onEquip(SlotContext slotContext, ItemStack prevStack, ItemStack stack) {
         LivingEntity entity = slotContext.entity();
-        if (entity != null && !slotContext.cosmetic() && !entity.level().isClientSide() && !prevStack.is(this)) {
-            LovinsWrathRules.dropOtherCurios(entity, slotContext.identifier(), slotContext.index());
-            LovinsWrathRules.dropInvalidArmor(entity);
+        if (entity != null && !slotContext.cosmetic() && !entity.level().isClientSide()) {
+            if (!prevStack.is(this)) {
+                boolean droppedCurio = LovinsWrathRules.dropOtherCurios(entity, slotContext.identifier(), slotContext.index());
+                boolean droppedArmor = LovinsWrathRules.dropInvalidArmor(entity);
+                if (droppedCurio || droppedArmor) {
+                    // 成就：脱去旧物
+                    GooseAdvancements.trigger(entity, GooseAdvancements.LOVIN_SHED);
+                }
+            }
+            clampHealth(entity);
+        }
+    }
+
+    @Override
+    public void onUnequip(SlotContext slotContext, ItemStack newStack, ItemStack stack) {
+        LivingEntity entity = slotContext.entity();
+        if (entity != null && !slotContext.cosmetic() && !entity.level().isClientSide() && !newStack.is(this)) {
+            clampHealth(entity);
+        }
+    }
+
+    /** 最大生命值降低后立刻钳制当前血量，避免残留隐藏超额生命值。 */
+    public static void clampHealth(LivingEntity entity) {
+        if (entity == null || entity.level() == null || entity.level().isClientSide()) {
+            return;
+        }
+        float maxHealth = entity.getMaxHealth();
+        if (entity.getHealth() > maxHealth) {
+            entity.setHealth(maxHealth);
         }
     }
 

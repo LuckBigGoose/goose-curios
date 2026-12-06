@@ -80,7 +80,8 @@ public class BondWillClientDisplay {
         if (!equipped) {
             BondWillImpactEffects.clear();
             BondWillGrayPostEffect.clear();
-            BondWillPostEffectCoordinator.clear(Minecraft.getInstance());
+            BondWillPostEffectCoordinator.clear(Minecraft.getInstance(),
+                    BondWillPostEffectCoordinator.Effect.TIME_STOP_GRAY, BondWillPostEffectCoordinator.Effect.PUNCH);
         }
     }
     
@@ -98,7 +99,8 @@ public class BondWillClientDisplay {
         timeStopCountdownProgress = 0.0F;
         BondWillImpactEffects.clear();
         BondWillGrayPostEffect.clear();
-        BondWillPostEffectCoordinator.clear(Minecraft.getInstance());
+        BondWillPostEffectCoordinator.clear(Minecraft.getInstance(),
+                    BondWillPostEffectCoordinator.Effect.TIME_STOP_GRAY, BondWillPostEffectCoordinator.Effect.PUNCH);
     }
 
     public static ItemStack settingsStack() {
@@ -134,7 +136,8 @@ public class BondWillClientDisplay {
     }
 
     public static boolean canPlayImpact() {
-        return equipped && active && progress >= 0.999F && isShotEffectEnabled();
+        return equipped && active && progress >= 0.999F
+                && (isShotEffectEnabled() || isShotSoundEnabled());
     }
 
     public static boolean isTimeStopActive() {

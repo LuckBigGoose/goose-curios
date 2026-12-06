@@ -564,4 +564,35 @@ class IaijutsuAggroTest {
                 "Guard cancel must preserve activeSaBuffTicksRemaining for already-spawned SA entities");
         assertEquals(expectedMult, data.executingSaMultiplier(), 1.0E-6D);
     }
+
+    @Test
+    void wearerModifierCleanupPreservesTargetStaggerSlowAndDeathListenerUsesLowestNonCanceledPriority() throws Exception {
+        LivingEntity entity = mock(LivingEntity.class);
+        UUID uuid = UUID.randomUUID();
+        when(entity.getUUID()).thenReturn(uuid);
+        AttributeInstance speedAttr = new AttributeInstance(Attributes.MOVEMENT_SPEED, a -> {});
+        when(entity.getAttribute(Attributes.MOVEMENT_SPEED)).thenReturn(speedAttr);
+
+        speedAttr.addTransientModifier(new AttributeModifier(
+                IaijutsuEventHandler.SHEATHED_SPEED_UUID, "sheathed", 0.25D, AttributeModifier.Operation.MULTIPLY_TOTAL));
+        speedAttr.addTransientModifier(new AttributeModifier(
+                IaijutsuEventHandler.GUARD_SLOW_UUID, "guard_slow", -0.45D, AttributeModifier.Operation.MULTIPLY_TOTAL));
+        IaijutsuEventHandler.applyTargetStaggerSlow(entity);
+
+        IaijutsuEventHandler.removeWearerMovementModifiers(entity);
+        assertNull(speedAttr.getModifier(IaijutsuEventHandler.SHEATHED_SPEED_UUID));
+        assertNull(speedAttr.getModifier(IaijutsuEventHandler.GUARD_SLOW_UUID));
+        assertNotNull(speedAttr.getModifier(IaijutsuEventHandler.TARGET_STAGGER_SPEED_UUID),
+                "removeWearerMovementModifiers must never strip TARGET_STAGGER_SPEED_UUID");
+
+        IaijutsuEventHandler.removeTargetStaggerSlow(entity);
+        assertNull(speedAttr.getModifier(IaijutsuEventHandler.TARGET_STAGGER_SPEED_UUID));
+
+        var onDeathMethod = IaijutsuEventHandler.class.getMethod(
+                "onLivingDeath", net.minecraftforge.event.entity.living.LivingDeathEvent.class);
+        var sub = onDeathMethod.getAnnotation(net.minecraftforge.eventbus.api.SubscribeEvent.class);
+        assertNotNull(sub);
+        assertEquals(net.minecraftforge.eventbus.api.EventPriority.LOWEST, sub.priority());
+        assertFalse(sub.receiveCanceled());
+    }
 }

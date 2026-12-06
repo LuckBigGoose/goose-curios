@@ -60,4 +60,14 @@ public abstract class IaijutsuLivingEntityPenetrationMixin {
     private void goose_curios$restoreTemporaryResistanceReturn(DamageSource source, float amount, CallbackInfoReturnable<Float> cir) {
         IaijutsuPenetrationHandler.onMagicAbsorbReturn((LivingEntity) (Object) this);
     }
+
+    @Inject(method = "checkTotemDeathProtection(Lnet/minecraft/world/damagesource/DamageSource;)Z", at = @At("HEAD"))
+    private void goose_curios$onCheckTotemHead(DamageSource source, CallbackInfoReturnable<Boolean> cir) {
+        IaijutsuPenetrationHandler.onTotemCheckHead();
+    }
+
+    @Inject(method = "checkTotemDeathProtection(Lnet/minecraft/world/damagesource/DamageSource;)Z", at = @At("RETURN"))
+    private void goose_curios$onCheckTotemReturn(DamageSource source, CallbackInfoReturnable<Boolean> cir) {
+        IaijutsuPenetrationHandler.onTotemCheckReturn();
+    }
 }

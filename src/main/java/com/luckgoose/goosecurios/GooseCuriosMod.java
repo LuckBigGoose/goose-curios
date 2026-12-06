@@ -1,5 +1,6 @@
 package com.luckgoose.goosecurios;
 
+import com.luckgoose.goosecurios.advancement.GooseAdvancements;
 import com.luckgoose.goosecurios.compat.irons.BookburnerEventHandler;
 import com.luckgoose.goosecurios.compat.irons.IronsCompat;
 import com.luckgoose.goosecurios.compat.malum.MalumCompat;
@@ -39,6 +40,7 @@ import net.minecraftforge.fml.ModLoadingContext;
 import net.minecraftforge.fml.common.Mod;
 import net.minecraftforge.fml.config.ModConfig;
 import net.minecraftforge.fml.event.config.ModConfigEvent;
+import net.minecraftforge.fml.event.lifecycle.FMLCommonSetupEvent;
 import net.minecraftforge.fml.javafmlmod.FMLJavaModLoadingContext;
 import net.minecraftforge.server.ServerLifecycleHooks;
 import org.slf4j.Logger;
@@ -66,10 +68,12 @@ public class GooseCuriosMod {
             ModEffects.register(modBus);
             ModSounds.register(modBus);
             ModCreativeTabs.register(modBus);
+            modBus.addListener(this::onCommonSetup);
 
             ModNetwork.register();
 
             registerConfigs();
+            modBus.addListener(this::onConfigLoad);
             modBus.addListener(this::onConfigReload);
 
             registerEventHandlers();
@@ -115,17 +119,29 @@ public class GooseCuriosMod {
         SlashBladeCompat.registerIfLoaded();
         MinecraftForge.EVENT_BUS.register(new BookburnerEventHandler());
         IronsCompat.registerIfLoaded();
-        MinecraftForge.EVENT_BUS.register(new UndertakerEventHandler());
-        MalumCompat.registerIfLoaded();
-        MinecraftForge.EVENT_BUS.register(new GunWitchsReceiverEventHandler());
-        TaczReceiverBridge.registerIfLoaded();
+        // 葬仪师的提灯与枪巫的机匣暂未完成，功能代码先注释停用（仅保留物品注册、创造标签页展示与饰品佩戴）
+        // MinecraftForge.EVENT_BUS.register(new UndertakerEventHandler());
+        // MalumCompat.registerIfLoaded();
+        // MinecraftForge.EVENT_BUS.register(new GunWitchsReceiverEventHandler());
+        // TaczReceiverBridge.registerIfLoaded();
         MinecraftForge.EVENT_BUS.register(new PlaybookEventHandler());
         PlaybookStyleResolver.registerModBridges();
     }
 
+    private void onCommonSetup(FMLCommonSetupEvent event) {
+        event.enqueueWork(GooseAdvancements::register);
+    }
+
+    private void onConfigLoad(ModConfigEvent.Loading event) {
+        invalidateCachedConfigs(event.getConfig().getSpec());
+    }
+
     private void onConfigReload(ModConfigEvent.Reloading event) {
         var spec = event.getConfig().getSpec();
-        boolean syncCurioParams = (spec == IaijutsuIroncladConfig.SPEC || spec == ThousandMasksConfig.SPEC);
+        invalidateCachedConfigs(spec);
+        boolean syncCurioParams = (spec == IaijutsuIroncladConfig.SPEC
+                || spec == ThousandMasksConfig.SPEC
+                || spec == NineCalamitiesConfig.SPEC);
         boolean syncBookburner = (spec == BookburnerConfig.SPEC);
         if (!syncCurioParams && !syncBookburner) {
             return;
@@ -144,5 +160,19 @@ public class GooseCuriosMod {
                 }
             }
         });
+    }
+
+    private static void invalidateCachedConfigs(net.minecraftforge.fml.config.IConfigSpec<?> spec) {
+        if (spec == NineCalamitiesConfig.SPEC) {
+            NineCalamitiesConfig.invalidateCache();
+        } else if (spec == IaijutsuIroncladConfig.SPEC) {
+            IaijutsuIroncladConfig.invalidateConfigCache();
+            com.luckgoose.goosecurios.compat.slashblade.IaijutsuIroncladState.invalidateConfigCache();
+            com.luckgoose.goosecurios.compat.slashblade.IaijutsuPenetrationHandler.invalidateConfigCache();
+        } else if (spec == ThousandMasksConfig.SPEC) {
+            com.luckgoose.goosecurios.compat.playbook.PlaybookState.invalidateConfigCache();
+        } else if (spec == BookburnerConfig.SPEC) {
+            com.luckgoose.goosecurios.compat.irons.BookburnerState.invalidateConfigCache();
+        }
     }
 }

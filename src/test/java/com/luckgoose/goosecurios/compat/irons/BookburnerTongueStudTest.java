@@ -6,12 +6,22 @@ import com.luckgoose.goosecurios.network.BookburnerFxPacket;
 import com.luckgoose.goosecurios.network.BookburnerSyncPacket;
 import io.netty.buffer.Unpooled;
 import io.redspace.ironsspellbooks.api.spells.AbstractSpell;
+import io.redspace.ironsspellbooks.api.spells.CastSource;
 import io.redspace.ironsspellbooks.api.spells.CastType;
+import io.redspace.ironsspellbooks.capabilities.magic.PlayerCooldowns;
+import net.minecraft.SharedConstants;
 import net.minecraft.network.FriendlyByteBuf;
+import net.minecraft.server.Bootstrap;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.util.GsonHelper;
+import net.minecraft.world.entity.AreaEffectCloud;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.player.Abilities;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.entity.projectile.Projectile;
 import net.minecraft.world.level.Level;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import javax.imageio.ImageIO;
@@ -23,15 +33,24 @@ import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class BookburnerTongueStudTest {
 
     private final Params params = Params.defaults();
 
+    @BeforeAll
+    static void bootstrap() {
+        SharedConstants.tryDetectVersion();
+        Bootstrap.bootStrap();
+    }
+
     @AfterEach
     void cleanup() {
         BookburnerState.clearAll();
+        IronsBookburnerBridge.clearAllRuntimeState();
     }
 
     @Test
@@ -296,5 +315,77 @@ class BookburnerTongueStudTest {
         assertTrue(commonMixins.contains("irons.IronsMagicManagerMixin"));
         assertTrue(clientMixins.contains("irons.IronsTooltipsUtilsMixin"));
         assertTrue(clientMixins.contains("irons.IronsCastingItemMixin"));
+    }
+
+    @Test
+    void onCastScopeCastSourceFilterAndEntityCasterResolutionWorkCleanly() {
+        AbstractSpell spell = mock(AbstractSpell.class);
+        when(spell.getSpellId()).thenReturn("irons_spellbooks:fireball");
+
+        // Issue 6: enterOnCastScope only pushes for equipped Bookburner ServerPlayer
+        UUID equippedId = UUID.randomUUID();
+        UUID unequippedId = UUID.randomUUID();
+        ServerPlayer equippedPlayer = mock(ServerPlayer.class);
+        when(equippedPlayer.getUUID()).thenReturn(equippedId);
+        ServerPlayer unequippedPlayer = mock(ServerPlayer.class);
+        when(unequippedPlayer.getUUID()).thenReturn(unequippedId);
+        Player genericPlayer = mock(Player.class);
+
+        BookburnerState.setServerEquippedCount(equippedId, 1);
+        assertFalse(IronsBookburnerBridge.enterOnCastScope(spell, 1, unequippedPlayer));
+        assertFalse(IronsBookburnerBridge.enterOnCastScope(spell, 1, genericPlayer));
+        assertTrue(IronsBookburnerBridge.enterOnCastScope(spell, 3, equippedPlayer));
+        assertFalse(IronsBookburnerBridge.enterOnCastScope(spell, 1, unequippedPlayer));
+        IronsBookburnerBridge.exitOnCastScope();
+
+        // Issue 7: client cooldown borrow respects CastSource filter (SCROLL / COMMAND bypass, SPELLBOOK / SWORD check)
+        PlayerCooldowns cooldowns = new PlayerCooldowns();
+        cooldowns.addCooldown("irons_spellbooks:fireball", 60);
+        Level serverLikeLevel = mock(Level.class);
+        when(serverLikeLevel.isClientSide()).thenReturn(false);
+        Player lowHpPlayer = mock(Player.class);
+        when(lowHpPlayer.level()).thenReturn(serverLikeLevel);
+        when(lowHpPlayer.getAbilities()).thenReturn(new Abilities());
+        when(lowHpPlayer.getHealth()).thenReturn(4.0F);
+        when(lowHpPlayer.getMaxHealth()).thenReturn(20.0F);
+
+        assertFalse(IronsBookburnerBridge.shouldRejectClientCooldownBorrow(
+                cooldowns, null, CastSource.SCROLL, spell, lowHpPlayer));
+        assertFalse(IronsBookburnerBridge.shouldRejectClientCooldownBorrow(
+                cooldowns, null, CastSource.COMMAND, spell, lowHpPlayer));
+        assertTrue(IronsBookburnerBridge.shouldRejectClientCooldownBorrow(
+                cooldowns, null, CastSource.SPELLBOOK, spell, lowHpPlayer));
+        assertTrue(IronsBookburnerBridge.shouldRejectClientCooldownBorrow(
+                cooldowns, null, CastSource.SWORD, spell, lowHpPlayer));
+        assertTrue(IronsBookburnerBridge.shouldRejectClientCooldownBorrow(
+                cooldowns, null, null, spell, lowHpPlayer));
+
+        // Issue 9: resolveIronsEntityCaster stops when standard owner getter returns a non-player Entity
+        LivingEntity mobOwner = mock(LivingEntity.class);
+        Projectile playerProj = mock(Projectile.class);
+        when(playerProj.getOwner()).thenReturn(equippedPlayer);
+        assertSame(equippedPlayer, IronsBookburnerBridge.resolveIronsEntityCaster(playerProj, null, false));
+
+        Projectile mobProj = mock(Projectile.class);
+        when(mobProj.getOwner()).thenReturn(mobOwner);
+        assertNull(IronsBookburnerBridge.resolveIronsEntityCaster(mobProj, null, false));
+        verify(mobProj, times(1)).getOwner();
+
+        AreaEffectCloud playerCloud = mock(AreaEffectCloud.class);
+        when(playerCloud.getOwner()).thenReturn(equippedPlayer);
+        assertSame(equippedPlayer, IronsBookburnerBridge.resolveIronsEntityCaster(playerCloud, null, false));
+
+        AreaEffectCloud mobCloud = mock(AreaEffectCloud.class);
+        when(mobCloud.getOwner()).thenReturn(mobOwner);
+        assertNull(IronsBookburnerBridge.resolveIronsEntityCaster(mobCloud, null, false));
+        verify(mobCloud, times(1)).getOwner();
+
+        Projectile orphanProj = mock(Projectile.class);
+        when(orphanProj.getOwner()).thenReturn(null);
+        assertNull(IronsBookburnerBridge.resolveIronsEntityCaster(orphanProj, null, false));
+
+        // Issue 11: config cache invalidation works cleanly when ForgeConfigSpec is unloaded
+        BookburnerState.invalidateConfigCache();
+        assertEquals(Params.defaults(), Params.fromConfig());
     }
 }

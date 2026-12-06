@@ -242,7 +242,10 @@ class ThousandMasksPlaybookTest {
         PlaybookSyncPacket sync = new PlaybookSyncPacket(true, Tier.SS.ordinal(),
                 CombatStyle.GOETY_FOCUS.ordinal(), 3, packed, 4, 1, 2, 36, 48, 0, 120, 1.70F);
         PlaybookFxPacket fx = new PlaybookFxPacket(PlaybookFxPacket.Kind.FINALE_MASK_FLIP,
-                12.5D, 65.0D, -8.25D, 0x4DC8FF, CombatStyle.SLASHBLADE.ordinal(), 42, 3);
+                12.5D, 65.0D, -8.25D, 0x4DC8FF, CombatStyle.SLASHBLADE.ordinal(), 42, 3, 77);
+        PlaybookFxPacket legacyFx = new PlaybookFxPacket(PlaybookFxPacket.Kind.SPOTLIGHT_ECHO,
+                1.0D, 2.0D, 3.0D, 0xFFE680, Tier.S.ordinal(), 42, 0);
+        assertEquals(-1, legacyFx.actorEntityId());
         CurioConfigSyncPacket cfgSync = new CurioConfigSyncPacket(
                 IaijutsuIroncladState.Params.defaults(), Params.defaults());
 
@@ -252,7 +255,12 @@ class ThousandMasksPlaybookTest {
             assertEquals(sync, PlaybookSyncPacket.decode(buf));
 
             PlaybookFxPacket.encode(fx, buf);
-            assertEquals(fx, PlaybookFxPacket.decode(buf));
+            PlaybookFxPacket decodedFx = PlaybookFxPacket.decode(buf);
+            assertEquals(fx, decodedFx);
+            assertEquals(77, decodedFx.actorEntityId());
+
+            PlaybookFxPacket.encode(legacyFx, buf);
+            assertEquals(legacyFx, PlaybookFxPacket.decode(buf));
 
             CurioConfigSyncPacket.encode(cfgSync, buf);
             assertEquals(cfgSync, CurioConfigSyncPacket.decode(buf));
@@ -315,5 +323,58 @@ class ThousandMasksPlaybookTest {
         assertEquals(center + 16, bookburnerY);
         assertTrue(playbookY >= bookburnerY + 16 + 3);
         assertTrue(undertakerY >= playbookY + 16 + 3);
+    }
+
+    @Test
+    void advancingActOrExitingEncoreNeverLocksOutWeaponSwitchingAndRoughBladeCapsSafely() {
+        PlayerData data = new PlayerData();
+        long start = 1000L;
+
+        // Enter TACZ at tick 1000: within minSwitchTicks (6t), switching is debounced
+        PlaybookState.onActiveHit(data, CombatStyle.TACZ, 100.0F, 5000.0F, 1, start, params);
+        assertFalse(PlaybookState.willTriggerVariation(data, CombatStyle.SLASHBLADE, start + 3L, params));
+        var debounced = PlaybookState.onActiveHit(data, CombatStyle.SLASHBLADE, 100.0F, 5000.0F, 1, start + 3L, params);
+        assertFalse(debounced.variationTriggered());
+        assertEquals(CombatStyle.TACZ, data.currentStyle());
+
+        // Cross into Act 2 at +24t, then switch 1 tick later (+25t): must NOT be locked out!
+        PlaybookState.onActiveHit(data, CombatStyle.TACZ, 100.0F, 5000.0F, 1, start + 24L, params);
+        assertEquals(2, data.sameStyleActs());
+        assertTrue(PlaybookState.willTriggerVariation(data, CombatStyle.SLASHBLADE, start + 25L, params));
+        assertFalse(PlaybookState.wouldHitBeFatigued(data, CombatStyle.SLASHBLADE, start + 25L, params));
+
+        // Cross into Act 3 (Fatigue) at +48t, then switch 1 tick later (+49t): immediately clears fatigue!
+        var fatiguedHit = PlaybookState.onActiveHit(data, CombatStyle.TACZ, 100.0F, 5000.0F, 1, start + 48L, params);
+        assertTrue(fatiguedHit.fatigued());
+        assertTrue(PlaybookState.willTriggerVariation(data, CombatStyle.SLASHBLADE, start + 49L, params));
+        assertFalse(PlaybookState.wouldHitBeFatigued(data, CombatStyle.SLASHBLADE, start + 49L, params));
+        var immediateRecovery = PlaybookState.onActiveHit(data, CombatStyle.SLASHBLADE, 100.0F, 5000.0F, 1, start + 49L, params);
+        assertTrue(immediateRecovery.variationTriggered());
+        assertFalse(immediateRecovery.fatigued());
+        assertEquals(CombatStyle.SLASHBLADE, data.currentStyle());
+
+        // Trigger Grand Finale (TACZ + SLASHBLADE already lit; IRONS_SPELLS = 3rd, GOETY_FOCUS = 4th) ->
+        // let Encore expire -> switching 1 tick after Encore exit must NOT be locked out!
+        long t = start + 60L;
+        PlaybookState.onActiveHit(data, CombatStyle.IRONS_SPELLS, 200.0F, 5000.0F, 1, t, params);
+        t += 10L;
+        var finale = PlaybookState.onActiveHit(data, CombatStyle.GOETY_FOCUS, 200.0F, 5000.0F, 1, t, params);
+        assertTrue(finale.finaleTriggered());
+        long encoreEnd = t + params.encoreDurationTicks();
+        assertTrue(PlaybookState.tick(data, encoreEnd, params));
+        assertEquals(Tier.S, data.tier());
+        assertTrue(PlaybookState.willTriggerVariation(data, CombatStyle.TACZ, encoreEnd + 1L, params));
+        var postEncoreSwap = PlaybookState.onActiveHit(data, CombatStyle.TACZ, 200.0F, 5000.0F, 1, encoreEnd + 1L, params);
+        assertTrue(postEncoreSwap.variationTriggered());
+        assertEquals(CombatStyle.TACZ, data.currentStyle());
+
+        // Issue 4: RoughBlade restoration never lowers overcharged Sword Intent
+        assertEquals(130, PlaybookRoughBladeBridge.computeRestoredSwordIntent(80, 200.0D, 0.25D));
+        assertEquals(200, PlaybookRoughBladeBridge.computeRestoredSwordIntent(180, 200.0D, 0.25D));
+        assertEquals(350, PlaybookRoughBladeBridge.computeRestoredSwordIntent(350, 200.0D, 0.50D));
+
+        // Issue 11: Playbook config cache invalidation works cleanly when unloaded
+        PlaybookState.invalidateConfigCache();
+        assertEquals(Params.defaults(), Params.fromConfig(4));
     }
 }

@@ -3,24 +3,30 @@ package com.luckgoose.goosecurios.util;
 import net.minecraftforge.fml.loading.FMLEnvironment;
 
 import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * 客户端工具类
- * 
- * 提供客户端专用的辅助方法
- * 
+ *
+ * 提供客户端专用的辅助方法（缓存反射句柄，避免 Tooltip 每帧重复 Class.forName / getMethod）
+ *
  * @author luckgoose
  */
 public final class ClientUtils {
-    
+
+    private static volatile Class<?> clientHooksClass;
+    private static final Map<String, Method> HOOK_METHOD_CACHE = new ConcurrentHashMap<>();
+
     private ClientUtils() {
     }
-    
+
     /**
      * 检测Shift键是否按下
-     * 
+     *
      * 同时检测左右Shift键，任一按下返回true
-     * 
+     *
      * @return Shift键是否按下
      */
     public static boolean isShiftKeyDown() {
@@ -62,9 +68,20 @@ public final class ClientUtils {
             return null;
         }
         try {
-            Class<?> type = Class.forName("com.luckgoose.goosecurios.client.ClientOnlyHooks");
-            return type.getMethod(methodName).invoke(null);
-        } catch (ClassNotFoundException | NoSuchMethodException | IllegalAccessException | InvocationTargetException e) {
+            Method method = HOOK_METHOD_CACHE.computeIfAbsent(methodName, name -> {
+                try {
+                    Class<?> type = clientHooksClass;
+                    if (type == null) {
+                        type = Class.forName("com.luckgoose.goosecurios.client.ClientOnlyHooks");
+                        clientHooksClass = type;
+                    }
+                    return type.getMethod(name);
+                } catch (ClassNotFoundException | NoSuchMethodException e) {
+                    throw new RuntimeException("Failed to resolve client hook " + name, e);
+                }
+            });
+            return method.invoke(null);
+        } catch (IllegalAccessException | InvocationTargetException e) {
             throw new RuntimeException("Failed to invoke client hook " + methodName, e);
         }
     }

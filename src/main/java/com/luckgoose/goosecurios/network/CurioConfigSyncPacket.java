@@ -4,6 +4,7 @@ import com.luckgoose.goosecurios.client.ClientPacketHandlers;
 import com.luckgoose.goosecurios.combat.CombatStyleAvailability;
 import com.luckgoose.goosecurios.compat.playbook.PlaybookState;
 import com.luckgoose.goosecurios.compat.slashblade.IaijutsuIroncladState;
+import com.luckgoose.goosecurios.config.NineCalamitiesConfig;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraftforge.api.distmarker.Dist;
@@ -18,13 +19,19 @@ import java.util.function.Supplier;
  */
 public record CurioConfigSyncPacket(
         IaijutsuIroncladState.Params iaijutsuParams,
-        PlaybookState.Params playbookParams
+        PlaybookState.Params playbookParams,
+        NineCalamitiesConfig.Params nineCalamitiesParams
 ) {
+
+    public CurioConfigSyncPacket(IaijutsuIroncladState.Params iaijutsuParams, PlaybookState.Params playbookParams) {
+        this(iaijutsuParams, playbookParams, NineCalamitiesConfig.Params.defaults());
+    }
 
     public static CurioConfigSyncPacket fromServerConfig() {
         return new CurioConfigSyncPacket(
                 IaijutsuIroncladState.Params.fromConfig(),
-                PlaybookState.Params.fromConfig(CombatStyleAvailability.activeCount())
+                PlaybookState.Params.fromConfig(CombatStyleAvailability.activeCount()),
+                NineCalamitiesConfig.Params.fromConfig()
         );
     }
 
@@ -105,6 +112,15 @@ public record CurioConfigSyncPacket(
         buf.writeVarInt(pp.finaleSoulRestoreAmount());
         buf.writeDouble(pp.minMeleeAttackStrength());
         buf.writeDouble(pp.minArrowSpeed());
+
+        NineCalamitiesConfig.Params np = packet.nineCalamitiesParams != null
+                ? packet.nineCalamitiesParams : NineCalamitiesConfig.Params.defaults();
+        buf.writeVarInt(np.maxWands());
+        buf.writeDouble(np.firstWandBonusPercent());
+        buf.writeDouble(np.bonusDecayPerWandPercent());
+        buf.writeDouble(np.minWandBonusPercent());
+        buf.writeDouble(np.castBonusPerWandPercent());
+        buf.writeVarInt(np.castBonusDurationTicks());
     }
 
     public static CurioConfigSyncPacket decode(FriendlyByteBuf buf) {
@@ -176,7 +192,15 @@ public record CurioConfigSyncPacket(
                 buf.readDouble(),
                 buf.readDouble()
         );
-        return new CurioConfigSyncPacket(ip, pp);
+        NineCalamitiesConfig.Params np = new NineCalamitiesConfig.Params(
+                buf.readVarInt(),
+                buf.readDouble(),
+                buf.readDouble(),
+                buf.readDouble(),
+                buf.readDouble(),
+                buf.readVarInt()
+        );
+        return new CurioConfigSyncPacket(ip, pp, np);
     }
 
     public static void handle(CurioConfigSyncPacket packet, Supplier<NetworkEvent.Context> ctxSupplier) {

@@ -79,7 +79,12 @@ public abstract class IronsAbstractSpellMixin {
                                                          int spellLevel, CastSource castSource,
                                                          MagicData playerMagicData, Player player) {
         if (BookburnerHooks.isCooldownBorrowActive(player)) {
-            if (player.level().isClientSide() && IronsCompat.shouldRejectClientCooldownBorrow(cooldowns, spell, player)) {
+            if (player.level().isClientSide() && IronsCompat.shouldRejectClientCooldownBorrow(
+                    cooldowns,
+                    playerMagicData != null ? playerMagicData.getPlayerRecasts() : null,
+                    castSource,
+                    spell,
+                    player)) {
                 return true;
             }
             return false;
@@ -92,6 +97,7 @@ public abstract class IronsAbstractSpellMixin {
                                                            CastSource castSource, boolean triggerCooldown,
                                                            CallbackInfo ci) {
         if (IronsCompat.shouldRejectCastForInsufficientHp(this, serverPlayer, castSource)) {
+            IronsCompat.cancelCastWithoutCooldown(serverPlayer);
             ci.cancel();
         }
     }
@@ -110,11 +116,13 @@ public abstract class IronsAbstractSpellMixin {
         if (IronsCompat.shouldCancelOutOfRangeTargetCast(spell, level, entity, playerMagicData)) {
             return;
         }
-        IronsCompat.enterOnCastScope(spell, spellLevel, entity);
+        boolean entered = IronsCompat.enterOnCastScope(spell, spellLevel, entity);
         try {
             spell.onCast(level, spellLevel, entity, castSource, playerMagicData);
         } finally {
-            IronsCompat.exitOnCastScope();
+            if (entered) {
+                IronsCompat.exitOnCastScope();
+            }
         }
     }
 }

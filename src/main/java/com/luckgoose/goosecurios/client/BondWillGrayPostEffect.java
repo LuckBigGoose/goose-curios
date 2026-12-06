@@ -51,7 +51,9 @@ public final class BondWillGrayPostEffect {
      */
     public static void tick(boolean shouldBeActive) {
         Minecraft minecraft = Minecraft.getInstance();
-        active = shouldBeActive && BondWillClientDisplay.isTimeStopDesaturationEnabled();
+        active = shouldBeActive
+                && (BondWillClientDisplay.isTimeStopDesaturationEnabled()
+                    || BondWillClientDisplay.isTimeStopDistortionEnabled());
         if (active) {
             activeTicks++;
             BondWillPostEffectCoordinator.request(minecraft, BondWillPostEffectCoordinator.Effect.TIME_STOP_GRAY);
@@ -78,7 +80,7 @@ public final class BondWillGrayPostEffect {
         float eased = outCubic(Math.min(elapsedSeconds * 2.5F, 1.0F));
         float blur = BondWillClientDisplay.isTimeStopDistortionEnabled() ? Mth.lerp(eased, 0.0F, 0.4F) : 0.0F;
         float fallOff = BondWillClientDisplay.isTimeStopDistortionEnabled() ? Mth.lerp(eased, 12.0F, 3.0F) : 12.0F;
-        float saturation = Mth.lerp(eased, 1.0F, 0.1F);
+        float saturation = BondWillClientDisplay.isTimeStopDesaturationEnabled() ? Mth.lerp(eased, 1.0F, 0.1F) : 1.0F;
         try {
             for (PostPass pass : getPasses(current)) {
                 setUniform(pass, "Blur", blur);

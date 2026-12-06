@@ -1,0 +1,27 @@
+{
+  "parent": "goose_curios:iaijutsu/root",
+  "display": {
+    "icon": {
+      "item": "goose_curios:advancement_icon",
+      "nbt": "{CustomModelData:8}"
+    },
+    "title": {
+      "translate": "advancements.goose_curios.iaijutsu.guard_broken.title"
+    },
+    "description": {
+      "translate": "advancements.goose_curios.iaijutsu.guard_broken.description"
+    },
+    "frame": "task",
+    "show_toast": true,
+    "announce_to_chat": false,
+    "hidden": true
+  },
+  "criteria": {
+    "event": {
+      "trigger": "goose_curios:curio_event",
+      "conditions": {
+        "event": "iaijutsu.guard_broken"
+      }
+    }
+  }
+}

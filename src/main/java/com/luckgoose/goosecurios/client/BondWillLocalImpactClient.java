@@ -21,6 +21,12 @@ final class BondWillLocalImpactClient {
         if (event.phase != TickEvent.Phase.END) {
             return;
         }
+        if (!BondWillClientDisplay.isEquipped()) {
+            if (lastGunKey != null || lastAmmo != -1 || cooldownTicks != 0) {
+                reset();
+            }
+            return;
+        }
         if (cooldownTicks > 0) {
             cooldownTicks--;
         }
@@ -47,7 +53,7 @@ final class BondWillLocalImpactClient {
         }
 
         if (lastAmmo >= 0 && ammo < lastAmmo && cooldownTicks <= 0 && BondWillClientDisplay.canPlayImpact()) {
-            BondWillImpactEffects.play(player.getId(), 1.0F);
+            BondWillImpactEffects.play(player.getId(), player.getId(), 1.0F);
             cooldownTicks = 2;
         }
         lastAmmo = ammo;

@@ -1,5 +1,6 @@
 package com.luckgoose.goosecurios.compat.irons;
 
+import com.luckgoose.goosecurios.advancement.GooseAdvancements;
 import com.luckgoose.goosecurios.init.ModItems;
 import com.luckgoose.goosecurios.network.BookburnerFxPacket;
 import com.luckgoose.goosecurios.network.BookburnerSyncPacket;
@@ -23,7 +24,9 @@ import net.minecraftforge.network.PacketDistributor;
 import top.theillusivec4.curios.api.CuriosApi;
 import top.theillusivec4.curios.api.event.CurioChangeEvent;
 
+import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * 焚书者的舌钉服务端事件处理器
@@ -34,6 +37,14 @@ public class BookburnerEventHandler {
     private static final int REJECT_SOUND_THROTTLE_TICKS = 6;
     private static final int UNEQUIPPED_PRUNE_INTERVAL_TICKS = 200;
     private static int serverTickPruneCounter;
+    /** 赊法扣血后多久内死亡仍视为「死于魔力逆流」（成就用） */
+    private static final long SELF_IMMOLATION_WINDOW_TICKS = 100L;
+
+    /** 零距殉爆峰值命中强敌的标记：目标实体 ID -> (施法者, 命中游戏刻)，仅用于成就判定 */
+    private record PointBlankMark(UUID casterId, long gameTime) {
+    }
+
+    private static final Map<Integer, PointBlankMark> POINT_BLANK_MARKS = new ConcurrentHashMap<>();
 
     @SubscribeEvent
     public void onPlayerLogin(PlayerEvent.PlayerLoggedInEvent event) {
@@ -53,7 +64,21 @@ public class BookburnerEventHandler {
     @SubscribeEvent
     public void onPlayerDeath(LivingDeathEvent event) {
         if (event.getEntity() instanceof ServerPlayer player) {
+            // 成就：引火自焚 —— 赊法扣血后短时间内死亡
+            BookburnerState.PlayerData data = BookburnerState.getIfPresent(player.getUUID());
+            if (data != null && data.hasRecentHpBorrow(player.level().getGameTime(), SELF_IMMOLATION_WINDOW_TICKS)) {
+                GooseAdvancements.trigger(player, GooseAdvancements.BOOKBURNER_SELF_IMMOLATION);
+            }
             BookburnerState.onPlayerDeath(player.getUUID());
+        }
+        LivingEntity dead = event.getEntity();
+        if (!POINT_BLANK_MARKS.isEmpty() && !dead.level().isClientSide()) {
+            PointBlankMark mark = POINT_BLANK_MARKS.remove(dead.getId());
+            if (mark != null && Math.abs(dead.level().getGameTime() - mark.gameTime()) <= 1L
+                    && dead.level().getServer() != null) {
+                ServerPlayer caster = dead.level().getServer().getPlayerList().getPlayer(mark.casterId());
+                GooseAdvancements.trigger(caster, GooseAdvancements.BOOKBURNER_POINT_BLANK);
+            }
         }
     }
 
@@ -75,6 +100,7 @@ public class BookburnerEventHandler {
     public void onServerStopped(ServerStoppedEvent event) {
         BookburnerState.clearAll();
         IronsCompat.clearAllRuntimeState();
+        POINT_BLANK_MARKS.clear();
         serverTickPruneCounter = 0;
     }
 
@@ -89,6 +115,7 @@ public class BookburnerEventHandler {
             if (server != null && server.overworld() != null) {
                 BookburnerState.pruneExpiredUnequipped(server.overworld().getGameTime());
             }
+            POINT_BLANK_MARKS.clear();
         }
     }
 
@@ -143,6 +170,11 @@ public class BookburnerEventHandler {
             if (outcome.borrowedCooldown() && !outcome.insufficientHealth()
                     && outcome.hpCost() > 0.001F && Float.isFinite(outcome.targetRemainingHealth())) {
                 player.setHealth(Math.max(0.01F, outcome.targetRemainingHealth()));
+                BookburnerState.getOrCreate(player.getUUID()).recordHpBorrow(level.getGameTime());
+            }
+            // 成就：以命赊法 —— 强行施放仍在冷却中的法术
+            if (outcome.borrowedCooldown() && !outcome.insufficientHealth()) {
+                GooseAdvancements.trigger(player, GooseAdvancements.BOOKBURNER_BORROWED);
             }
         }
 
@@ -182,6 +214,10 @@ public class BookburnerEventHandler {
 
         if (eval.pointBlankPeak()) {
             ServerLevel level = caster.serverLevel();
+            // 成就：零距殉爆峰值区间命中强敌，标记后于 LivingDeathEvent 中判定击杀
+            if (GooseAdvancements.isStrongEnemy(target)) {
+                POINT_BLANK_MARKS.put(target.getId(), new PointBlankMark(caster.getUUID(), level.getGameTime()));
+            }
             if (data.tryConsumePointBlankFx(level.getGameTime(), FX_THROTTLE_TICKS)) {
                 Vec3 hitPos = target.getBoundingBox().getCenter();
                 level.playSound(null, hitPos.x, hitPos.y, hitPos.z,

@@ -7,6 +7,8 @@ import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.inventory.AbstractContainerMenu;
+import net.minecraft.world.inventory.MerchantResultSlot;
+import net.minecraft.world.inventory.ResultSlot;
 import net.minecraft.world.inventory.Slot;
 import net.minecraft.world.item.ItemStack;
 import net.minecraftforge.network.NetworkEvent;
@@ -64,6 +66,9 @@ public record BondWillSettingsUpdatePacket(int containerId, int slotIndex, int s
             return false;
         }
         Slot slot = menu.getSlot(slotIndex);
+        if (slot instanceof ResultSlot || slot instanceof MerchantResultSlot) {
+            return false;
+        }
         ItemStack stack = slot.getItem();
         if (stack.isEmpty() || !(stack.getItem() instanceof BondWillItem) || !slot.mayPickup(player)) {
             return false;

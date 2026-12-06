@@ -1,0 +1,32 @@
+{
+  "parent": "goose_curios:root",
+  "display": {
+    "icon": {
+      "item": "goose_curios:cyber_psychosis"
+    },
+    "title": {
+      "translate": "advancements.goose_curios.cyber.root.title"
+    },
+    "description": {
+      "translate": "advancements.goose_curios.cyber.root.description"
+    },
+    "frame": "task",
+    "show_toast": true,
+    "announce_to_chat": true,
+    "hidden": false
+  },
+  "criteria": {
+    "has_item": {
+      "trigger": "minecraft:inventory_changed",
+      "conditions": {
+        "items": [
+          {
+            "items": [
+              "goose_curios:cyber_psychosis"
+            ]
+          }
+        ]
+      }
+    }
+  }
+}

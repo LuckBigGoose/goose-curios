@@ -57,7 +57,7 @@ public abstract class BladeRenderStateGuardMixin {
                                                   boolean enableEffect, CallbackInfo ci) {
         Deque<Boolean> stackFlags = GOOSE_CURIOS$PUSHED_STACK.get();
         if (!stackFlags.isEmpty() && Boolean.TRUE.equals(stackFlags.pop())) {
-            matrixStack.popPose();
+            IaijutsuPoseController.popGuardBladeTransform(matrixStack);
         }
     }
 }

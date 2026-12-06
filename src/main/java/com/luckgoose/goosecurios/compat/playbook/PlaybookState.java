@@ -93,10 +93,14 @@ public final class PlaybookState {
         }
 
         public static Params fromConfig(int availableStyles) {
+            CachedConfigParams cached = cachedServerParams;
+            if (cached != null && cached.availableStyles() == availableStyles) {
+                return cached.params();
+            }
             try {
                 int effectiveFinale = CombatStyleAvailability.resolveEffectiveFinaleTarget(
                         ThousandMasksConfig.FINALE_REQUIRED_STYLES.get(), availableStyles);
-                return new Params(
+                Params loaded = new Params(
                         ThousandMasksConfig.ACT_WINDOW_TICKS.get(),
                         ThousandMasksConfig.MIN_SWITCH_TICKS.get(),
                         ThousandMasksConfig.GRACE_SAME_STYLE_ACTS.get(),
@@ -129,6 +133,8 @@ public final class PlaybookState {
                         ThousandMasksConfig.MIN_MELEE_ATTACK_STRENGTH.get(),
                         ThousandMasksConfig.MIN_ARROW_SPEED.get()
                 );
+                cachedServerParams = new CachedConfigParams(availableStyles, loaded);
+                return loaded;
             } catch (IllegalStateException ignored) {
                 return defaults();
             }
@@ -183,6 +189,7 @@ public final class PlaybookState {
         private CombatStyle twoActsAgoStyle;
 
         private long currentActStartTick = -10000L;
+        private long styleEnteredTick = -10000L;
         private long lastActionTick = -10000L;
         private long lastDecayStepTick = -10000L;
         private int sameStyleActs;
@@ -221,6 +228,7 @@ public final class PlaybookState {
             previousStyle = null;
             twoActsAgoStyle = null;
             currentActStartTick = -10000L;
+            styleEnteredTick = -10000L;
             lastActionTick = -10000L;
             lastDecayStepTick = -10000L;
             sameStyleActs = 0;
@@ -384,11 +392,20 @@ public final class PlaybookState {
         }
     }
 
+    private record CachedConfigParams(int availableStyles, Params params) {
+    }
+
     private static final Map<UUID, PlayerData> PLAYER_DATA = new ConcurrentHashMap<>();
     private static final Set<UUID> SERVER_EQUIPPED = ConcurrentHashMap.newKeySet();
     private static final Set<UUID> PENDING_REFRESH = ConcurrentHashMap.newKeySet();
     @Nullable
+    private static volatile CachedConfigParams cachedServerParams;
+    @Nullable
     private static volatile Params clientParams;
+
+    public static void invalidateConfigCache() {
+        cachedServerParams = null;
+    }
 
     public static void setClientParams(@Nullable Params params) {
         clientParams = params;
@@ -435,6 +452,7 @@ public final class PlaybookState {
         PLAYER_DATA.clear();
         SERVER_EQUIPPED.clear();
         PENDING_REFRESH.clear();
+        cachedServerParams = null;
     }
 
     public static void setServerEquipped(UUID playerUuid, boolean equipped) {
@@ -529,7 +547,7 @@ public final class PlaybookState {
             return false;
         }
         if (incomingStyle != data.currentStyle) {
-            if ((nowTick - data.currentActStartTick) >= params.minSwitchTicks()) {
+            if ((nowTick - data.styleEnteredTick) >= params.minSwitchTicks()) {
                 return false;
             }
             return data.sameStyleActs > params.graceSameStyleActs();
@@ -549,7 +567,7 @@ public final class PlaybookState {
         if (incomingStyle == data.currentStyle) {
             return false;
         }
-        return (nowTick - data.currentActStartTick) >= params.minSwitchTicks();
+        return (nowTick - data.styleEnteredTick) >= params.minSwitchTicks();
     }
 
     /**
@@ -577,12 +595,13 @@ public final class PlaybookState {
         if (data.isEncoreActive(nowTick)) {
             boolean switchedInEncore = data.currentStyle != null
                     && style != data.currentStyle
-                    && (nowTick - data.currentActStartTick) >= params.minSwitchTicks();
+                    && (nowTick - data.styleEnteredTick) >= params.minSwitchTicks();
             if (data.currentStyle == null || switchedInEncore) {
                 data.twoActsAgoStyle = data.previousStyle;
                 data.previousStyle = data.currentStyle;
                 data.currentStyle = style;
                 data.currentActStartTick = nowTick;
+                data.styleEnteredTick = nowTick;
             }
             recordPeakSample(data, rawPrePlaybookDamage, targetMaxHealth, nowTick, params);
             float mult = (float) (1.0D + params.tierSssBonus());
@@ -593,6 +612,7 @@ public final class PlaybookState {
         if (data.currentStyle == null) {
             data.currentStyle = style;
             data.currentActStartTick = nowTick;
+            data.styleEnteredTick = nowTick;
             data.sameStyleActs = 1;
             data.lightMask(style);
             recordPeakSample(data, rawPrePlaybookDamage, targetMaxHealth, nowTick, params);
@@ -632,7 +652,7 @@ public final class PlaybookState {
         }
 
         // 4. 不同流派命中：若处于极短防抖间隔内（同帧双伤），仅继承当前乘区而不切幕
-        if ((nowTick - data.currentActStartTick) < params.minSwitchTicks()) {
+        if ((nowTick - data.styleEnteredTick) < params.minSwitchTicks()) {
             float mult = currentPassiveMultiplier(data, nowTick, params);
             boolean fatigued = data.sameStyleActs > params.graceSameStyleActs();
             return new HitEvaluation(mult, fatigued, false, false, data.tier, 0.0F, 0.0F, targetEntityId);
@@ -645,6 +665,7 @@ public final class PlaybookState {
         data.previousStyle = oldCurrent;
         data.currentStyle = style;
         data.currentActStartTick = nowTick;
+        data.styleEnteredTick = nowTick;
         data.sameStyleActs = 1;
 
         // 先读取切招前的主力峰值（用于计算本次副流派的追光补正保底），再把本次原始伤害也纳入峰值采样

@@ -44,7 +44,10 @@ public class GooseClientConfig {
         IAIJUTSU_HUD_ENABLED = builder.define("hud_enabled", true);
         IAIJUTSU_VFX_ENABLED = builder.define("vfx_enabled", true);
         IAIJUTSU_TARGET_ECHO_ENABLED = builder.define("target_echo_enabled", true);
-        IAIJUTSU_HITLAG_ENABLED = builder.define("hitlag_enabled", true);
+        IAIJUTSU_HITLAG_ENABLED = builder
+                .comment("Hitlag freeze frame on precise/perfect guard (screen briefly freezes 45-140ms). Default: false",
+                        "精准/完美格挡成功时的顿帧（画面短暂定格 45~140ms）。默认关闭。")
+                .define("hitlag_enabled", false);
         IAIJUTSU_IMPACT_SHADER_ENABLED = builder.define("impact_shader_enabled", true);
         IAIJUTSU_CAMERA_MOTION_STRENGTH = builder.defineInRange("camera_motion_strength", 1.0D, 0.0D, 2.0D);
         builder.pop();

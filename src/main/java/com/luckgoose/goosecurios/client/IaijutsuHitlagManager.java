@@ -65,7 +65,7 @@ public final class IaijutsuHitlagManager {
     public static void clear() {
         freezeUntilNanos = 0L;
         frameCaptured = false;
-        flushDeferredCallbacks();
+        AFTER_FREEZE_QUEUE.clear();
         chromaticStartNanos = 0L;
         chromaticDurationNanos = 0L;
         chromaticStrength = 0.0F;
@@ -209,6 +209,13 @@ public final class IaijutsuHitlagManager {
         }
 
         updateFreezeExpiry();
+
+        // 佩戴期间预编译冲击着色器链：把首次编译开销移出格挡瞬间（已缓存时为 O(1) 判断）
+        if (IaijutsuClientDisplay.isEquipped()
+                && GooseClientConfig.IAIJUTSU_VFX_ENABLED.get()
+                && GooseClientConfig.IAIJUTSU_IMPACT_SHADER_ENABLED.get()) {
+            BondWillPostEffectCoordinator.prewarm(mc, BondWillPostEffectCoordinator.Effect.IAIJUTSU_IMPACT);
+        }
 
         long now = System.nanoTime();
         boolean hasChromatic = isChromaticActive(now);

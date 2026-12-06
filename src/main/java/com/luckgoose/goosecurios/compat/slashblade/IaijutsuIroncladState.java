@@ -75,10 +75,14 @@ public final class IaijutsuIroncladState {
             double unguardedExtraDamage
     ) {
         public static Params fromConfig() {
+            Params cached = cachedServerParams;
+            if (cached != null) {
+                return cached;
+            }
             try {
                 int perfTicks = IaijutsuIroncladConfig.PERFECT_WINDOW_TICKS.get();
                 int precTicks = Math.max(perfTicks + 1, IaijutsuIroncladConfig.PRECISE_WINDOW_TICKS.get());
-                return new Params(
+                Params loaded = new Params(
                         IaijutsuIroncladConfig.PRESSURE_PER_SECOND.get(),
                         IaijutsuIroncladConfig.GUARD_PRESSURE_GAIN.get(),
                         IaijutsuIroncladConfig.MAX_PRESSURE_STACKS.get(),
@@ -113,6 +117,8 @@ public final class IaijutsuIroncladState {
                         IaijutsuIroncladConfig.STAGGER_EXTRA_DAMAGE.get(),
                         IaijutsuIroncladConfig.UNGUARDED_EXTRA_DAMAGE.get()
                 );
+                cachedServerParams = loaded;
+                return loaded;
             } catch (IllegalStateException ignored) {
                 return defaults();
             }
@@ -200,6 +206,11 @@ public final class IaijutsuIroncladState {
         long lastParrySuccessTick = Long.MIN_VALUE;
         final Map<String, SourceHitHistory> sourceHitHistories = new HashMap<>();
 
+        // 成就追踪：本次架刀是否由反击有效期内续防发起、当前连续续防成功次数（含首次）、无伤连续完美格挡次数
+        boolean advChainFromCounterWindow;
+        int advChainGuardCount;
+        int advPerfectNoDamageStreak;
+
         public Phase phase() { return phase; }
         public double pressure() { return pressure; }
         public int stacks(int maxStacks) { return Math.min(maxStacks, (int) Math.floor(pressure + 1.0E-6D)); }
@@ -228,6 +239,10 @@ public final class IaijutsuIroncladState {
         public boolean isExecutingSaAuthorized() { return activeSaBuffTicksRemaining > 0; }
         public float lastIframeDamage() { return lastIframeDamage; }
         public void setLastIframeDamage(float dmg) { this.lastIframeDamage = Math.max(0.0F, dmg); }
+        public int advChainGuardCount() { return advChainGuardCount; }
+        public int advPerfectNoDamageStreak() { return advPerfectNoDamageStreak; }
+        public int incrementAdvPerfectNoDamageStreak() { return ++advPerfectNoDamageStreak; }
+        public void resetAdvPerfectNoDamageStreak() { this.advPerfectNoDamageStreak = 0; }
 
         public boolean shouldEmitFollowUpFx(long gameTime) {
             if (lastFollowUpFxTick != Long.MIN_VALUE && gameTime >= lastFollowUpFxTick && (gameTime - lastFollowUpFxTick) < 4L) {
@@ -318,9 +333,15 @@ public final class IaijutsuIroncladState {
     private static final Map<UUID, PlayerData> STATES = new ConcurrentHashMap<>();
     private static final Map<UUID, StaggeredTarget> STAGGERED_TARGETS = new ConcurrentHashMap<>();
     @Nullable
+    private static volatile Params cachedServerParams;
+    @Nullable
     private static volatile Params clientParams;
 
     private IaijutsuIroncladState() {
+    }
+
+    public static void invalidateConfigCache() {
+        cachedServerParams = null;
     }
 
     public static void setClientParams(@Nullable Params params) {
@@ -392,6 +413,10 @@ public final class IaijutsuIroncladState {
             ResourceKey<Level> resolvedDim = dimension != null ? dimension : existing.dimension();
             return new StaggeredTarget(resolvedDim, existing.startTick(), Math.max(existing.endTick(), newEnd));
         });
+    }
+
+    public static boolean hasStaggeredTargets() {
+        return !STAGGERED_TARGETS.isEmpty();
     }
 
     public static boolean isTargetStaggered(UUID targetUuid, long currentTick) {
@@ -497,21 +522,23 @@ public final class IaijutsuIroncladState {
      */
     public static boolean tryStartGuard(PlayerData data, long inputId, Params params) {
         data.activeInputId = inputId;
-        if (data.phase == Phase.VULNERABLE || data.guardCooldownTicks > 0) {
-            data.guardInputHeld = false;
-            return false;
-        }
         if (data.phase == Phase.GUARDING) {
             data.guardInputHeld = true;
             return true;
+        }
+        if (data.phase == Phase.VULNERABLE || data.guardCooldownTicks > 0) {
+            data.guardInputHeld = false;
+            return false;
         }
         if (data.phase == Phase.COUNTER_READY && data.counterWindowTicksRemaining > 0) {
             data.pendingChainBonusCount = Math.min(params.maxChainBonusCount(), data.activeChainBonusCount + 1);
             data.activeChainBonusCount = 0;
             data.counterWindowTicksRemaining = 0;
             data.primedCounterGrade = GuardGrade.NONE;
+            data.advChainFromCounterWindow = true;
         } else {
             data.pendingChainBonusCount = 0;
+            data.advChainFromCounterWindow = false;
         }
 
         data.phase = Phase.GUARDING;
@@ -629,6 +656,10 @@ public final class IaijutsuIroncladState {
         data.rankFrozen = false;
         data.lastIframeDamage = 0.0F;
         data.lastBlockedAttackerId = -1;
+        data.lastParrySourceKey = "";
+        data.lastParrySuccessTick = Long.MIN_VALUE;
+        data.sourceHitHistories.clear();
+        data.advPerfectNoDamageStreak = 0;
         clearPrimedCounterAndChain(data);
         clearExecutingSaModifiers(data);
     }
@@ -899,6 +930,9 @@ public final class IaijutsuIroncladState {
                 int chain = Math.max(0, Math.min(params.maxChainBonusCount(), data.pendingChainBonusCount));
                 data.pendingChainBonusCount = 0;
                 data.activeChainBonusCount = chain;
+                // 成就追踪：续防成功则连段 +1，否则从本次（第 1 次）重新计数
+                data.advChainGuardCount = data.advChainFromCounterWindow ? data.advChainGuardCount + 1 : 1;
+                data.advChainFromCounterWindow = false;
 
                 data.guardInputHeld = false;
                 data.guardElapsedTicks = 0;
@@ -1088,6 +1122,8 @@ public final class IaijutsuIroncladState {
         data.primedCounterGrade = GuardGrade.NONE;
         data.activeChainBonusCount = 0;
         data.pendingChainBonusCount = 0;
+        data.advChainFromCounterWindow = false;
+        data.advChainGuardCount = 0;
     }
 
     private static void clearExecutingSaModifiers(PlayerData data) {

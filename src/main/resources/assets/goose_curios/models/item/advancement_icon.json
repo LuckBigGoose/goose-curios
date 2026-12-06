@@ -1,0 +1,212 @@
+{
+  "parent": "minecraft:item/generated",
+  "textures": {
+    "layer0": "goose_curios:item/advancement/goose_root"
+  },
+  "overrides": [
+    {
+      "predicate": {
+        "custom_model_data": 1
+      },
+      "model": "goose_curios:item/advancement/goose_root"
+    },
+    {
+      "predicate": {
+        "custom_model_data": 2
+      },
+      "model": "goose_curios:item/advancement/iai_perfect_parry"
+    },
+    {
+      "predicate": {
+        "custom_model_data": 3
+      },
+      "model": "goose_curios:item/advancement/iai_full_momentum"
+    },
+    {
+      "predicate": {
+        "custom_model_data": 4
+      },
+      "model": "goose_curios:item/advancement/iai_reflect_kill"
+    },
+    {
+      "predicate": {
+        "custom_model_data": 5
+      },
+      "model": "goose_curios:item/advancement/iai_parry_chain"
+    },
+    {
+      "predicate": {
+        "custom_model_data": 6
+      },
+      "model": "goose_curios:item/advancement/iai_one_thought"
+    },
+    {
+      "predicate": {
+        "custom_model_data": 7
+      },
+      "model": "goose_curios:item/advancement/iai_unmoving"
+    },
+    {
+      "predicate": {
+        "custom_model_data": 8
+      },
+      "model": "goose_curios:item/advancement/iai_guard_broken"
+    },
+    {
+      "predicate": {
+        "custom_model_data": 9
+      },
+      "model": "goose_curios:item/advancement/bond_time_stop"
+    },
+    {
+      "predicate": {
+        "custom_model_data": 10
+      },
+      "model": "goose_curios:item/advancement/bond_unseen_kill"
+    },
+    {
+      "predicate": {
+        "custom_model_data": 11
+      },
+      "model": "goose_curios:item/advancement/bond_curtain_call"
+    },
+    {
+      "predicate": {
+        "custom_model_data": 12
+      },
+      "model": "goose_curios:item/advancement/bond_exposed"
+    },
+    {
+      "predicate": {
+        "custom_model_data": 13
+      },
+      "model": "goose_curios:item/advancement/cyber_first_headshot"
+    },
+    {
+      "predicate": {
+        "custom_model_data": 14
+      },
+      "model": "goose_curios:item/advancement/cyber_foot_headshot"
+    },
+    {
+      "predicate": {
+        "custom_model_data": 15
+      },
+      "model": "goose_curios:item/advancement/cyber_peak_paranoia"
+    },
+    {
+      "predicate": {
+        "custom_model_data": 16
+      },
+      "model": "goose_curios:item/advancement/cyber_forsaken"
+    },
+    {
+      "predicate": {
+        "custom_model_data": 17
+      },
+      "model": "goose_curios:item/advancement/nine_blood_oath"
+    },
+    {
+      "predicate": {
+        "custom_model_data": 18
+      },
+      "model": "goose_curios:item/advancement/nine_resonance"
+    },
+    {
+      "predicate": {
+        "custom_model_data": 19
+      },
+      "model": "goose_curios:item/advancement/nine_nine_wands"
+    },
+    {
+      "predicate": {
+        "custom_model_data": 20
+      },
+      "model": "goose_curios:item/advancement/nine_oathbreaker"
+    },
+    {
+      "predicate": {
+        "custom_model_data": 21
+      },
+      "model": "goose_curios:item/advancement/lovin_shed"
+    },
+    {
+      "predicate": {
+        "custom_model_data": 22
+      },
+      "model": "goose_curios:item/advancement/lovin_first_milestone"
+    },
+    {
+      "predicate": {
+        "custom_model_data": 23
+      },
+      "model": "goose_curios:item/advancement/lovin_all_milestones"
+    },
+    {
+      "predicate": {
+        "custom_model_data": 24
+      },
+      "model": "goose_curios:item/advancement/lovin_backlash"
+    },
+    {
+      "predicate": {
+        "custom_model_data": 25
+      },
+      "model": "goose_curios:item/advancement/book_instant"
+    },
+    {
+      "predicate": {
+        "custom_model_data": 26
+      },
+      "model": "goose_curios:item/advancement/book_borrowed"
+    },
+    {
+      "predicate": {
+        "custom_model_data": 27
+      },
+      "model": "goose_curios:item/advancement/book_point_blank"
+    },
+    {
+      "predicate": {
+        "custom_model_data": 28
+      },
+      "model": "goose_curios:item/advancement/book_self_immolation"
+    },
+    {
+      "predicate": {
+        "custom_model_data": 29
+      },
+      "model": "goose_curios:item/advancement/play_curtain_up"
+    },
+    {
+      "predicate": {
+        "custom_model_data": 30
+      },
+      "model": "goose_curios:item/advancement/play_ovation"
+    },
+    {
+      "predicate": {
+        "custom_model_data": 31
+      },
+      "model": "goose_curios:item/advancement/play_all_masks"
+    },
+    {
+      "predicate": {
+        "custom_model_data": 32
+      },
+      "model": "goose_curios:item/advancement/play_bored"
+    },
+    {
+      "predicate": {
+        "custom_model_data": 33
+      },
+      "model": "goose_curios:item/advancement/cross_encore_iai"
+    },
+    {
+      "predicate": {
+        "custom_model_data": 34
+      },
+      "model": "goose_curios:item/advancement/cross_collector"
+    }
+  ]
+}

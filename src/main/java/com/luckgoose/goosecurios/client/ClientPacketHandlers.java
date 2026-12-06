@@ -54,6 +54,10 @@ public final class ClientPacketHandlers {
         ClientBondWillFreezeState.sync(entityId, entityUuid, frozen, x, y, z, xRot, yRot);
     }
 
+    public static void handleBondWillCloak(int entityId, boolean cloaked) {
+        BondWillCloakRenderState.setSyncedCloak(entityId, cloaked);
+    }
+
     public static void handleIaijutsuSync(com.luckgoose.goosecurios.network.IaijutsuSyncPacket packet) {
         IaijutsuClientDisplay.acceptSync(packet);
     }
@@ -71,19 +75,23 @@ public final class ClientPacketHandlers {
     }
 
     public static void handleUndertakerSync(com.luckgoose.goosecurios.network.UndertakerSyncPacket packet) {
-        UndertakerClientDisplay.acceptSync(packet);
+        // 葬仪师的提灯暂未完成，功能代码先注释停用
+        // UndertakerClientDisplay.acceptSync(packet);
     }
 
     public static void handleUndertakerFx(com.luckgoose.goosecurios.network.UndertakerFxPacket packet) {
-        UndertakerClientDisplay.acceptFx(packet);
+        // 葬仪师的提灯暂未完成，功能代码先注释停用
+        // UndertakerClientDisplay.acceptFx(packet);
     }
 
     public static void handleReceiverSync(com.luckgoose.goosecurios.network.ReceiverSyncPacket packet) {
-        GunWitchsReceiverClientDisplay.acceptSync(packet);
+        // 枪巫的机匣暂未完成，功能代码先注释停用
+        // GunWitchsReceiverClientDisplay.acceptSync(packet);
     }
 
     public static void handleReceiverFx(com.luckgoose.goosecurios.network.ReceiverFxPacket packet) {
-        GunWitchsReceiverClientDisplay.acceptFx(packet);
+        // 枪巫的机匣暂未完成，功能代码先注释停用
+        // GunWitchsReceiverClientDisplay.acceptFx(packet);
     }
 
     public static void handlePlaybookSync(com.luckgoose.goosecurios.network.PlaybookSyncPacket packet) {
@@ -97,5 +105,6 @@ public final class ClientPacketHandlers {
     public static void handleCurioConfigSync(com.luckgoose.goosecurios.network.CurioConfigSyncPacket packet) {
         com.luckgoose.goosecurios.compat.slashblade.IaijutsuIroncladState.setClientParams(packet.iaijutsuParams());
         com.luckgoose.goosecurios.compat.playbook.PlaybookState.setClientParams(packet.playbookParams());
+        com.luckgoose.goosecurios.config.NineCalamitiesConfig.setClientSyncedParams(packet.nineCalamitiesParams());
     }
 }

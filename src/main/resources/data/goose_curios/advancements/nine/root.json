@@ -1,0 +1,32 @@
+{
+  "parent": "goose_curios:root",
+  "display": {
+    "icon": {
+      "item": "goose_curios:nine_demons_nine_calamities"
+    },
+    "title": {
+      "translate": "advancements.goose_curios.nine.root.title"
+    },
+    "description": {
+      "translate": "advancements.goose_curios.nine.root.description"
+    },
+    "frame": "task",
+    "show_toast": true,
+    "announce_to_chat": true,
+    "hidden": false
+  },
+  "criteria": {
+    "has_item": {
+      "trigger": "minecraft:inventory_changed",
+      "conditions": {
+        "items": [
+          {
+            "items": [
+              "goose_curios:nine_demons_nine_calamities"
+            ]
+          }
+        ]
+      }
+    }
+  }
+}

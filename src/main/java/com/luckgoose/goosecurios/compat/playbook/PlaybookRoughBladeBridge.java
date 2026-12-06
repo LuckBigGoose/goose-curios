@@ -125,9 +125,6 @@ final class PlaybookRoughBladeBridge {
                 }
             }
             if (targetVar == null) {
-                targetVar = list.get(0);
-            }
-            if (targetVar == null) {
                 return;
             }
 
@@ -144,11 +141,26 @@ final class PlaybookRoughBladeBridge {
 
             Object curObj = varGetValueMethod.invoke(targetVar);
             int curPower = curObj instanceof Number n ? n.intValue() : 0;
-            int gain = Math.max(1, (int) Math.round(maxPower * maxRatio));
-            int nextPower = Math.min((int) Math.round(maxPower), curPower + gain);
+            int cap = (int) Math.round(maxPower);
+            if (curPower >= cap) {
+                return;
+            }
+            int nextPower = computeRestoredSwordIntent(curPower, maxPower, maxRatio);
+            if (nextPower <= curPower) {
+                return;
+            }
             varSetValueMethod.invoke(targetVar, nextPower);
             syncPlayerVarsMethod.invoke(vars, player);
         } catch (Throwable ignored) {
         }
+    }
+
+    static int computeRestoredSwordIntent(int curPower, double maxPower, double maxRatio) {
+        int cap = (int) Math.round(maxPower);
+        if (curPower >= cap || maxRatio <= 0.0D) {
+            return curPower;
+        }
+        int gain = Math.max(1, (int) Math.round(maxPower * maxRatio));
+        return Math.min(cap, curPower + gain);
     }
 }

@@ -1,5 +1,7 @@
 package com.luckgoose.goosecurios.compat.tacz;
 
+import com.luckgoose.goosecurios.advancement.GooseAdvancements;
+import com.luckgoose.goosecurios.config.CyberPsychosisConfig;
 import com.luckgoose.goosecurios.init.ModItems;
 import com.tacz.guns.api.entity.IGunOperator;
 import com.tacz.guns.api.event.common.EntityHurtByGunEvent;
@@ -10,6 +12,8 @@ import net.minecraft.world.entity.Entity;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.entity.projectile.Projectile;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.Vec3;
 import net.minecraftforge.event.TickEvent;
 import net.minecraftforge.event.entity.EntityJoinLevelEvent;
 import net.minecraftforge.event.entity.living.LivingDamageEvent;
@@ -87,8 +91,12 @@ public class CyberPsychosisTaczEvents {
             return;
         }
 
-        double initialScore = CyberPsychosisState.getEffectiveInitialChance(
-            player.getAttributeValue(Attributes.LUCK));
+        double luck = player.getAttributeValue(Attributes.LUCK);
+        double initialScore = CyberPsychosisState.getEffectiveInitialChance(luck);
+        // 成就：幸运将初始概率压到最低（有效初始分数<=0且确实由幸运削减导致）
+        if (initialScore <= 0.0D && CyberPsychosisState.getLuckReduction(luck) > 0.0D) {
+            GooseAdvancements.trigger(player, GooseAdvancements.CYBER_FORSAKEN);
+        }
         int currentTick = player.server.getTickCount();
         String shotKey = getShotKey(event.getBullet());
         if (shotKey == null) {
@@ -102,11 +110,38 @@ public class CyberPsychosisTaczEvents {
             double score = CyberPsychosisState.getChance(uuid, initialScore);
             double rollChance = CyberPsychosisState.getRollChance(score);
             boolean headshot = player.getRandom().nextDouble() < rollChance;
+            boolean atCap = score >= CyberPsychosisConfig.MAX_CHANCE.get() - 1.0E-9D;
             context = CyberPsychosisState.putShotContext(
-                    uuid, shotKey, headshot, initialScore, currentTick);
+                    uuid, shotKey, headshot, initialScore, atCap, currentTick);
         }
 
+        // 原本不是爆头、被强制转为爆头：“此处即为头颅”
+        if (context.headshot() && !event.isHeadShot()) {
+            triggerConversionAdvancements(player, event, context);
+        }
         event.setHeadshot(context.headshot());
+    }
+
+    /** 强制爆头相关成就。 */
+    private static void triggerConversionAdvancements(ServerPlayer player, EntityHurtByGunEvent.Pre event,
+                                                      CyberPsychosisState.ShotContext context) {
+        GooseAdvancements.trigger(player, GooseAdvancements.CYBER_FIRST_HEADSHOT);
+        if (context.atCap()) {
+            GooseAdvancements.trigger(player, GooseAdvancements.CYBER_PEAK_PARANOIA);
+        }
+        Entity target = event.getHurtEntity();
+        Entity bullet = event.getBullet();
+        if (target == null || bullet == null) {
+            return;
+        }
+        // TACZ事件不提供命中点：用子弹本 tick 弹道与目标碰撞箱求交，失败则退化为子弹当前位置。
+        Vec3 start = bullet.position();
+        Vec3 end = start.add(bullet.getDeltaMovement());
+        AABB box = target.getBoundingBox().inflate(0.3D);
+        Vec3 hitPos = box.clip(start, end).orElse(box.contains(start) ? start : end);
+        if (hitPos.y < target.getY() + target.getBbHeight() * 0.5D) {
+            GooseAdvancements.trigger(player, GooseAdvancements.CYBER_FOOT_HEADSHOT);
+        }
     }
 
     /** 首次有效伤害结算本次射击；多段命中只提交一次。 */
@@ -160,37 +195,31 @@ public class CyberPsychosisTaczEvents {
             return;
         }
 
-        UUID uuid = player.getUUID();
-        double initialScore = CyberPsychosisState.getEffectiveInitialChance(
-            player.getAttributeValue(Attributes.LUCK));
-        CyberPsychosisState.setEquippedCount(uuid, countEquipped(player), initialScore);
-        if (CyberPsychosisState.isEquipped(uuid)) {
-            CyberPsychosisState.markSeen(uuid, player.server.getTickCount());
-        } else {
-            CyberPsychosisState.clearShotContexts(uuid);
-        }
+        refreshEquipped(player);
+        CyberPsychosisState.requestEquipmentRefresh(player.getUUID());
     }
 
     /** 处理玩家登录事件，初始化装备状态 */
     @SubscribeEvent
     public void onPlayerLoggedIn(PlayerEvent.PlayerLoggedInEvent event) {
         if (event.getEntity() instanceof ServerPlayer player) {
-            double initialScore = CyberPsychosisState.getEffectiveInitialChance(
-                player.getAttributeValue(Attributes.LUCK));
-            CyberPsychosisState.setEquippedCount(player.getUUID(), countEquipped(player), initialScore);
-            CyberPsychosisState.markSeen(player.getUUID(), player.server.getTickCount());
+            refreshEquipped(player);
         }
     }
 
-    /** 持续记录在线佩戴者。 */
+    /** 持续记录在线佩戴者，并消费延后的饰品装备刷新请求。 */
     @SubscribeEvent
     public void onPlayerTick(TickEvent.PlayerTickEvent event) {
         if (event.phase != TickEvent.Phase.END || !(event.player instanceof ServerPlayer player)) {
             return;
         }
 
+        UUID uuid = player.getUUID();
+        if (CyberPsychosisState.consumeEquipmentRefresh(uuid)) {
+            refreshEquipped(player);
+        }
         int currentTick = player.server.getTickCount();
-        CyberPsychosisState.markSeen(player.getUUID(), currentTick);
+        CyberPsychosisState.markSeen(uuid, currentTick);
     }
 
     /** Static-state cleanup cadence and inactivity threshold. */
@@ -226,6 +255,7 @@ public class CyberPsychosisTaczEvents {
     public void onPlayerChangedDimension(PlayerEvent.PlayerChangedDimensionEvent event) {
         if (event.getEntity() instanceof ServerPlayer player) {
             CyberPsychosisState.clearShotContexts(player.getUUID());
+            refreshEquipped(player);
         }
     }
 
@@ -234,6 +264,20 @@ public class CyberPsychosisTaczEvents {
     public void onPlayerRespawn(PlayerEvent.PlayerRespawnEvent event) {
         if (event.getEntity() instanceof ServerPlayer player) {
             CyberPsychosisState.clearShotContexts(player.getUUID());
+            refreshEquipped(player);
+        }
+    }
+
+    /** 重新统计玩家当前实际佩戴的赛博精神病数量并同步状态。 */
+    private static void refreshEquipped(ServerPlayer player) {
+        UUID uuid = player.getUUID();
+        double initialScore = CyberPsychosisState.getEffectiveInitialChance(
+                player.getAttributeValue(Attributes.LUCK));
+        CyberPsychosisState.setEquippedCount(uuid, countEquipped(player), initialScore);
+        if (CyberPsychosisState.isEquipped(uuid)) {
+            CyberPsychosisState.markSeen(uuid, player.server.getTickCount());
+        } else {
+            CyberPsychosisState.clearShotContexts(uuid);
         }
     }
 

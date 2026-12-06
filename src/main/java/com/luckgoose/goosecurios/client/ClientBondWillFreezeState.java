@@ -249,7 +249,24 @@ public final class ClientBondWillFreezeState {
 
     public record FrozenSnapshot(int entityId, UUID entityUuid, Vec3 position, float xRot, float yRot, float partialTick, LivingSnapshot livingSnapshot, DragonSnapshot dragonSnapshot, SlimeSnapshot slimeSnapshot, WardenSnapshot wardenSnapshot) {
         public void lockEntity(Entity entity) {
-            entity.setPos(position.x, position.y, position.z);
+            if (entity.position().distanceToSqr(position) >= 1.0E-8D) {
+                entity.setPos(position.x, position.y, position.z);
+            }
+            lockRenderState(entity);
+            if (entity.getDeltaMovement().lengthSqr() > 0.0D) {
+                entity.setDeltaMovement(Vec3.ZERO);
+            }
+        }
+
+        /** 渲染前轻量锁态：跳过冗余 setPos 与速度写入，避免每帧触发区块索引与 AABB 分配。 */
+        public void lockForRender(Entity entity) {
+            if (entity.position().distanceToSqr(position) >= 1.0E-8D) {
+                entity.setPos(position.x, position.y, position.z);
+            }
+            lockRenderState(entity);
+        }
+
+        private void lockRenderState(Entity entity) {
             entity.setXRot(xRot);
             entity.setYRot(yRot);
             entity.xo = position.x;
@@ -263,7 +280,6 @@ public final class ClientBondWillFreezeState {
             entity.walkDistO = entity.walkDist;
             entity.moveDist = 0.0F;
             entity.flyDist = 0.0F;
-            entity.setDeltaMovement(Vec3.ZERO);
             if (entity instanceof LivingEntity living && livingSnapshot != null) {
                 livingSnapshot.apply(living);
             }
@@ -324,12 +340,13 @@ public final class ClientBondWillFreezeState {
             EnderDragonAccessor accessor = (EnderDragonAccessor) dragon;
             accessor.goose_curios$setPosPointer(posPointer);
             double[][] target = accessor.goose_curios$getPositions();
-            if (target != null && target.length == positions.length) {
-                for (int i = 0; i < target.length; i++) {
-                    System.arraycopy(positions[i], 0, target[i], 0, Math.min(target[i].length, positions[i].length));
+            if (target != null) {
+                int rows = Math.min(target.length, positions.length);
+                for (int i = 0; i < rows; i++) {
+                    if (target[i] != null && positions[i] != null) {
+                        System.arraycopy(positions[i], 0, target[i], 0, Math.min(target[i].length, positions[i].length));
+                    }
                 }
-            } else {
-                accessor.goose_curios$setPositions(copy(positions));
             }
         }
 

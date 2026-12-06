@@ -1,22 +1,25 @@
 package com.luckgoose.goosecurios.event;
 
+import com.Polarice3.Goety.api.magic.IChargingSpell;
 import com.Polarice3.Goety.api.magic.ISpell;
 import com.Polarice3.Goety.api.magic.SpellType;
 import com.Polarice3.Goety.common.events.spell.CastMagicEvent;
 import com.Polarice3.Goety.common.events.spell.CastingMagicEvent;
 import com.Polarice3.Goety.common.items.magic.DarkWand;
+import com.luckgoose.goosecurios.advancement.GooseAdvancements;
 import com.luckgoose.goosecurios.config.NineCalamitiesConfig;
 import com.luckgoose.goosecurios.init.ModItems;
+import com.luckgoose.goosecurios.network.CurioConfigSyncPacket;
 import com.luckgoose.goosecurios.network.ModNetwork;
 import com.luckgoose.goosecurios.network.NineCalamitiesCastBonusSyncPacket;
 import com.luckgoose.goosecurios.network.ShortStatusMessagePacket;
 import net.minecraft.ChatFormatting;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.StringTag;
 import net.minecraft.nbt.Tag;
 import net.minecraft.network.chat.Component;
-import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.damagesource.DamageSource;
@@ -25,8 +28,14 @@ import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.entity.projectile.Projectile;
 import net.minecraft.world.item.ItemStack;
+import net.minecraftforge.event.entity.EntityJoinLevelEvent;
+import net.minecraftforge.event.entity.EntityLeaveLevelEvent;
 import net.minecraftforge.event.entity.living.LivingAttackEvent;
 import net.minecraftforge.event.entity.living.LivingDamageEvent;
+import net.minecraftforge.event.entity.player.AttackEntityEvent;
+import net.minecraftforge.event.entity.player.PlayerEvent;
+import net.minecraftforge.event.entity.player.PlayerInteractEvent;
+import net.minecraftforge.event.server.ServerStoppedEvent;
 import net.minecraftforge.eventbus.api.EventPriority;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 
@@ -34,7 +43,10 @@ import javax.annotation.Nullable;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * 九魔九厄戒指事件处理器
@@ -95,6 +107,125 @@ public class NineCalamitiesEventHandler {
      * 提示消息在屏幕上停留的时间
      */
     private static final int DAMAGE_LOCK_MESSAGE_DURATION_TICKS = 30; // 1.5秒
+
+    /** 仅追踪佩戴者生成的弹射物发射时是否为魔杖（内存态，离开世界/停服即清理）。 */
+    private final Map<UUID, Boolean> trackedProjectiles = new ConcurrentHashMap<>();
+
+    /** 记录佩戴者当 tick 右键使用的物品是否为魔杖，用于识别副手弩/瞬发法术等非蓄力弹射物。 */
+    private final Map<UUID, RightClickSnapshot> lastRightClick = new ConcurrentHashMap<>();
+
+    private record RightClickSnapshot(long gameTime, boolean wand) {
+    }
+
+    // ==================== 玩家同步与弹射物追踪 ====================
+
+    @SubscribeEvent
+    public void onPlayerLoggedIn(PlayerEvent.PlayerLoggedInEvent event) {
+        if (event.getEntity() instanceof ServerPlayer serverPlayer && serverPlayer.connection != null) {
+            CurioConfigSyncPacket.sendTo(serverPlayer);
+            syncActiveCastBonusIfPresent(serverPlayer);
+        }
+    }
+
+    @SubscribeEvent
+    public void onPlayerChangedDimension(PlayerEvent.PlayerChangedDimensionEvent event) {
+        if (event.getEntity() instanceof ServerPlayer serverPlayer && serverPlayer.connection != null) {
+            CurioConfigSyncPacket.sendTo(serverPlayer);
+            syncActiveCastBonusIfPresent(serverPlayer);
+        }
+    }
+
+    @SubscribeEvent
+    public void onPlayerRespawn(PlayerEvent.PlayerRespawnEvent event) {
+        if (event.getEntity() instanceof ServerPlayer serverPlayer && serverPlayer.connection != null) {
+            CurioConfigSyncPacket.sendTo(serverPlayer);
+            syncActiveCastBonusIfPresent(serverPlayer);
+        }
+    }
+
+    @SubscribeEvent
+    public void onPlayerLoggedOut(PlayerEvent.PlayerLoggedOutEvent event) {
+        lastRightClick.remove(event.getEntity().getUUID());
+    }
+
+    @SubscribeEvent
+    public void onServerStopped(ServerStoppedEvent event) {
+        trackedProjectiles.clear();
+        lastRightClick.clear();
+    }
+
+    @SubscribeEvent
+    public void onRightClickItem(PlayerInteractEvent.RightClickItem event) {
+        if (!event.getLevel().isClientSide()
+                && event.getEntity() instanceof ServerPlayer serverPlayer
+                && hasRing(serverPlayer)) {
+            lastRightClick.put(serverPlayer.getUUID(),
+                    new RightClickSnapshot(serverPlayer.level().getGameTime(), isWand(event.getItemStack())));
+        }
+    }
+
+    @SubscribeEvent
+    public void onAttackEntity(AttackEntityEvent event) {
+        if (!event.getEntity().level().isClientSide()) {
+            lastRightClick.remove(event.getEntity().getUUID());
+        }
+    }
+
+    @SubscribeEvent
+    public void onEntityJoinLevel(EntityJoinLevelEvent event) {
+        if (event.getLevel().isClientSide() || event.loadedFromDisk()) {
+            return;
+        }
+        if (event.getEntity() instanceof Projectile projectile
+                && projectile.getOwner() instanceof ServerPlayer player
+                && hasRing(player)) {
+            trackedProjectiles.put(projectile.getUUID(), isFiringWeaponWand(player));
+        }
+    }
+
+    @SubscribeEvent
+    public void onEntityLeaveLevel(EntityLeaveLevelEvent event) {
+        if (!event.getLevel().isClientSide() && event.getEntity() instanceof Projectile) {
+            trackedProjectiles.remove(event.getEntity().getUUID());
+        }
+    }
+
+    private boolean isFiringWeaponWand(Player player) {
+        if (player.isUsingItem()) {
+            return isWand(player.getUseItem());
+        }
+        RightClickSnapshot snapshot = lastRightClick.get(player.getUUID());
+        if (snapshot != null && snapshot.gameTime() == player.level().getGameTime()) {
+            return snapshot.wand();
+        }
+        return isWand(player.getMainHandItem());
+    }
+
+    boolean isAllowedAttackWeapon(Player player, DamageSource source) {
+        if (source.getDirectEntity() instanceof Projectile projectile) {
+            Boolean tracked = trackedProjectiles.get(projectile.getUUID());
+            if (tracked != null) {
+                return tracked;
+            }
+            ItemStack fallback = player.isUsingItem() ? player.getUseItem() : player.getMainHandItem();
+            return isWand(fallback);
+        }
+        return isWand(player.getMainHandItem());
+    }
+
+    static void syncActiveCastBonusIfPresent(ServerPlayer player) {
+        if (getCastBonusRemainingTicks(player) <= 0L) {
+            return;
+        }
+        List<String> types = readCastBonusTypesRaw(player);
+        if (types.isEmpty()) {
+            return;
+        }
+        CompoundTag tag = player.getPersistentData();
+        long until = tag.getLong(CAST_BONUS_UNTIL);
+        long version = tag.getLong(CAST_BONUS_VERSION);
+        syncCastBonusToClient(player, until, types, version);
+    }
     
     // ==================== 伤害拦截 ====================
     
@@ -112,7 +243,8 @@ public class NineCalamitiesEventHandler {
      */
     private static boolean isIronsSpellsDamage(DamageSource source) {
         // 检查伤害类型的注册名是否来自 irons_spellbooks
-        ResourceLocation damageTypeLocation = source.typeHolder().unwrapKey()
+        ResourceLocation damageTypeLocation = source.typeHolder() == null ? null
+                : source.typeHolder().unwrapKey()
                 .map(key -> key.location())
                 .orElse(null);
         
@@ -151,7 +283,7 @@ public class NineCalamitiesEventHandler {
     @SubscribeEvent(priority = EventPriority.HIGH)
     public void onLivingAttack(LivingAttackEvent event) {
         Player player = resolveDamagePlayer(event.getSource());
-        if (player == null || !hasRing(player)) {
+        if (player == null || event.getEntity() == player || !hasRing(player)) {
             return;
         }
 
@@ -159,35 +291,54 @@ public class NineCalamitiesEventHandler {
         if (isIronsSpellsDamage(event.getSource())) {
             showDamageLockMessage(player);
             event.setCanceled(true);
+            // 成就：背誓者
+            GooseAdvancements.trigger(player, GooseAdvancements.NINE_OATHBREAKER);
             return;
         }
 
-        // 如果主手持魔杖，允许造成伤害
-        if (isWand(player.getMainHandItem())) {
+        // 检查攻击武器（弹射物按生成时记录的发射武器，近战/非弹射物按主手）
+        if (isAllowedAttackWeapon(player, event.getSource())) {
             return;
         }
-        
-        // 非手持魔杖，拦截伤害并提示玩家
+
+        // 非魔杖攻击，拦截伤害并提示玩家
         showDamageLockMessage(player);
         event.setCanceled(true);
+        // 成就：背誓者
+        GooseAdvancements.trigger(player, GooseAdvancements.NINE_OATHBREAKER);
     }
 
     /**
      * 应用伤害加成：基础加成 + 施法加成
      * 
-     * <p>只有手持魔杖且装备戒指时才应用加成
+     * <p>只有魔杖（或魔杖发出的弹射物）且装备戒指时才应用加成
      * 
      * @param event 生物伤害事件
      */
     @SubscribeEvent
     public void onLivingDamage(LivingDamageEvent event) {
         Player player = resolveDamagePlayer(event.getSource());
-        if (player == null || !hasRing(player) || !isWand(player.getMainHandItem())) {
+        if (player == null || event.getEntity() == player) {
+            return;
+        }
+        if (!isAllowedAttackWeapon(player, event.getSource()) || !hasRing(player)) {
             return;
         }
 
-        // 计算总加成
-        double bonus = getBaseBonus(player) + getCastBonus(player);
+        NineCalamitiesConfig.Params params = paramsFor(player);
+        int wandCount = getWandTypeCount(player, params);
+
+        // 成就：九杖（魔杖共鸣达到配置上限）
+        checkNineWands(player, wandCount, params);
+
+        // 单次计算总加成：基础加成 + 施法加成
+        double baseBonus = getBaseBonusForCount(wandCount, params);
+        double castBonus = 0.0D;
+        if (getCastBonusRemainingTicks(player) > 0L) {
+            int castLayers = readCastBonusTypesRaw(player).size();
+            castBonus = getSingleCastLayerBonusForCount(wandCount, params) * castLayers;
+        }
+        double bonus = baseBonus + castBonus;
         if (bonus > 0.0D) {
             event.setAmount((float) (event.getAmount() * (1.0D + bonus)));
         }
@@ -201,18 +352,46 @@ public class NineCalamitiesEventHandler {
      * @param event 施法事件
      */
     public void handleCastMagic(CastMagicEvent event) {
-        processSpellCast(event.getEntity(), event.getSpell());
+        if (!(event.getEntity() instanceof Player player)) {
+            return;
+        }
+        processSpellCast(player, event.getSpell(), resolveCastWand(player), true);
     }
     
     /**
-     * 处理持续施法事件（施法过程中每tick触发）
+     * 处理持续施法事件（仅蓄力引导类法术在完成前摇后触发，避免 1-tick 点按空刷层数）
      * 
      * <p>使用节流机制避免频繁同步
      * 
      * @param event 持续施法事件
      */
     public void handleCastingMagic(CastingMagicEvent event) {
-        processSpellCast(event.getEntity(), event.getSpell());
+        ISpell spell = event.getSpell();
+        if (!(spell instanceof IChargingSpell charging)) {
+            return;
+        }
+        if (!(event.getEntity() instanceof Player player)) {
+            return;
+        }
+        ItemStack useItem = event.getUseItem();
+        if (!isWand(useItem)) {
+            return;
+        }
+        if (event.castingTime() < charging.castUp(player, useItem)) {
+            return;
+        }
+        processSpellCast(player, spell, useItem, false);
+    }
+
+    static ItemStack resolveCastWand(Player player) {
+        if (player.isUsingItem() && isWand(player.getUseItem())) {
+            return player.getUseItem();
+        }
+        ItemStack mainHand = player.getMainHandItem();
+        if (isWand(mainHand)) {
+            return mainHand;
+        }
+        return player.getOffhandItem();
     }
     
     /**
@@ -220,26 +399,23 @@ public class NineCalamitiesEventHandler {
      * 
      * <p>核心逻辑：
      * <ol>
-     *   <li>检查玩家是否装备戒指且手持魔杖</li>
+     *   <li>检查玩家是否装备戒指且使用魔杖施法</li>
      *   <li>获取匹配的流派（魔杖流派 = 法术流派）</li>
      *   <li>刷新施法加成持续时间</li>
      *   <li>添加新的流派层数（去重）</li>
-     *   <li>使用节流机制同步到客户端</li>
+     *   <li>按需同步到客户端（瞬发/完成施法强制同步，持续施法节流同步）</li>
      * </ol>
      * 
-     * @param entity 施法实体
+     * @param player 施法玩家
      * @param spell 法术
+     * @param stack 实际施法魔杖
+     * @param forceSync 是否强制同步（瞬发/完成施法为 true，持续引导为 false）
      */
-    private void processSpellCast(LivingEntity entity, ISpell spell) {
-        if (!(entity instanceof Player player) || !hasRing(player)) {
-            return;
-        }
-        if (player.level().isClientSide) {
+    private void processSpellCast(Player player, ISpell spell, ItemStack stack, boolean forceSync) {
+        if (player == null || player.level().isClientSide() || !hasRing(player)) {
             return;
         }
 
-        ItemStack stack = player.getMainHandItem();
-        
         if (!isWand(stack) || spell == null) {
             return;
         }
@@ -252,20 +428,51 @@ public class NineCalamitiesEventHandler {
         }
 
         long gameTime = player.level().getGameTime();
+        NineCalamitiesConfig.Params params = NineCalamitiesConfig.Params.fromConfig();
         
         for (SpellType spellType : matchedSpellTypes) {
             addCastBonusType(player, spellType);
         }
         
-        long until = gameTime + NineCalamitiesConfig.CAST_BONUS_DURATION_TICKS.get();
+        long until = gameTime + params.castBonusDurationTicks();
         player.getPersistentData().putLong(CAST_BONUS_UNTIL, until);
         List<String> currentTypes = getCastBonusTypes(player);
-        if (!shouldSyncCastBonus(gameTime, previousUntil, previousTypes, currentTypes)) {
+        // 成就：施法共振达到 3 层（流派变化时检查，避免持续施法每 tick 触发）
+        if (!previousTypes.equals(currentTypes)) {
+            if (currentTypes.size() >= 3) {
+                GooseAdvancements.trigger(player, GooseAdvancements.NINE_RESONANCE);
+            }
+            checkNineWands(player, getWandTypeCount(player, params), params);
+        }
+        if (!shouldSyncCastBonus(gameTime, previousUntil, previousTypes, currentTypes, forceSync)) {
             return;
         }
         
         long version = nextCastBonusVersion(player);
         syncCastBonusToClient(player, until, currentTypes, version);
+    }
+
+    // ==================== 成就 ====================
+
+    /** 快捷栏魔杖种类数达到配置上限时触发成就 */
+    private static void checkNineWands(Player player, int wandCount, NineCalamitiesConfig.Params params) {
+        if (player.level().isClientSide()) {
+            return;
+        }
+        int max = params.maxWands();
+        if (max > 0 && wandCount >= max) {
+            GooseAdvancements.trigger(player, GooseAdvancements.NINE_NINE_WANDS);
+        }
+    }
+
+    // ==================== 配置快照 ====================
+
+    /** 根据玩家所在端返回对应配置快照：客户端读取服务端同步快照，服务端读取本地缓存快照。 */
+    public static NineCalamitiesConfig.Params paramsFor(@Nullable Player player) {
+        if (player != null && player.level() != null && player.level().isClientSide()) {
+            return NineCalamitiesConfig.getClientParams();
+        }
+        return NineCalamitiesConfig.Params.fromConfig();
     }
 
     // ==================== 加成计算 ====================
@@ -277,9 +484,7 @@ public class NineCalamitiesEventHandler {
      * @return 是否装备戒指
      */
     private static boolean hasRing(Player player) {
-        return top.theillusivec4.curios.api.CuriosApi.getCuriosInventory(player)
-                .map(handler -> handler.findFirstCurio(ModItems.NINE_DEMONS_NINE_CALAMITIES.get()).isPresent())
-                .orElse(false);
+        return hasNineCalamitiesRing(player);
     }
 
     /**
@@ -289,7 +494,9 @@ public class NineCalamitiesEventHandler {
      * @return 是否装备戒指
      */
     public static boolean hasNineCalamitiesRing(Player player) {
-        return hasRing(player);
+        return top.theillusivec4.curios.api.CuriosApi.getCuriosInventory(player)
+                .map(handler -> handler.findFirstCurio(ModItems.NINE_DEMONS_NINE_CALAMITIES.get()).isPresent())
+                .orElse(false);
     }
 
     /**
@@ -309,7 +516,7 @@ public class NineCalamitiesEventHandler {
      * @return 是否为魔杖
      */
     private static boolean isWand(ItemStack stack) {
-        return !stack.isEmpty() && stack.getItem() instanceof DarkWand;
+        return stack != null && !stack.isEmpty() && stack.getItem() instanceof DarkWand;
     }
 
     /**
@@ -321,9 +528,13 @@ public class NineCalamitiesEventHandler {
      * @return 不同魔杖种类数量
      */
     public static int getWandTypeCount(Player player) {
+        return getWandTypeCount(player, paramsFor(player));
+    }
+
+    public static int getWandTypeCount(Player player, NineCalamitiesConfig.Params params) {
         Set<ResourceLocation> ids = new HashSet<>();
         int count = 0;
-        int max = NineCalamitiesConfig.MAX_WANDS.get();
+        int max = params.maxWands();
         
         for (int i = 0; i < 9 && count < max; i++) {
             ItemStack stack = player.getInventory().items.get(i);
@@ -347,8 +558,9 @@ public class NineCalamitiesEventHandler {
      * @return 基础加成百分比（例如0.2表示20%）
      */
     public static double getBaseBonus(Player player) {
-        int count = getWandTypeCount(player);
-        return getBaseBonusForCount(count);
+        NineCalamitiesConfig.Params params = paramsFor(player);
+        int count = getWandTypeCount(player, params);
+        return getBaseBonusForCount(count, params);
     }
 
     /**
@@ -360,9 +572,13 @@ public class NineCalamitiesEventHandler {
      * @return 基础加成百分比
      */
     public static double getBaseBonusForCount(int count) {
-        double first = NineCalamitiesConfig.FIRST_WAND_BONUS_PERCENT.get() / 100.0D;
-        double decay = NineCalamitiesConfig.BONUS_DECAY_PER_WAND_PERCENT.get() / 100.0D;
-        double min = NineCalamitiesConfig.MIN_WAND_BONUS_PERCENT.get() / 100.0D;
+        return getBaseBonusForCount(count, NineCalamitiesConfig.Params.fromConfig());
+    }
+
+    public static double getBaseBonusForCount(int count, NineCalamitiesConfig.Params params) {
+        double first = params.firstWandBonusPercent() / 100.0D;
+        double decay = params.bonusDecayPerWandPercent() / 100.0D;
+        double min = params.minWandBonusPercent() / 100.0D;
         double total = 0.0D;
         
         for (int i = 0; i < count; i++) {
@@ -382,10 +598,12 @@ public class NineCalamitiesEventHandler {
      * @return 施法加成百分比
      */
     public static double getCastBonus(Player player) {
-        if (getCastBonusRemainingTicks(player) <= 0) {
+        if (getCastBonusRemainingTicks(player) <= 0L) {
             return 0.0D;
         }
-        return getSingleCastLayerBonus(player) * getCastBonusLayerCount(player);
+        NineCalamitiesConfig.Params params = paramsFor(player);
+        int wandCount = getWandTypeCount(player, params);
+        return getSingleCastLayerBonusForCount(wandCount, params) * readCastBonusTypesRaw(player).size();
     }
 
     /**
@@ -397,7 +615,12 @@ public class NineCalamitiesEventHandler {
      * @return 单层施法加成百分比
      */
     public static double getSingleCastLayerBonus(Player player) {
-        return getWandTypeCount(player) * NineCalamitiesConfig.CAST_BONUS_PER_WAND_PERCENT.get() / 100.0D;
+        NineCalamitiesConfig.Params params = paramsFor(player);
+        return getSingleCastLayerBonusForCount(getWandTypeCount(player, params), params);
+    }
+
+    public static double getSingleCastLayerBonusForCount(int wandCount, NineCalamitiesConfig.Params params) {
+        return wandCount * params.castBonusPerWandPercent() / 100.0D;
     }
 
     /**
@@ -409,10 +632,15 @@ public class NineCalamitiesEventHandler {
      * @return 施法加成层数
      */
     public static int getCastBonusLayerCount(Player player) {
-        if (getCastBonusRemainingTicks(player) <= 0) {
+        if (getCastBonusRemainingTicks(player) <= 0L) {
             return 0;
         }
-        return getCastBonusTypes(player).size();
+        return readCastBonusTypesRaw(player).size();
+    }
+
+    /** 调用方已确认剩余时间 > 0 时直接读取激活层数，避免重复检查并修改 NBT。 */
+    public static int getActiveCastBonusLayerCount(Player player) {
+        return readCastBonusTypesRaw(player).size();
     }
 
     /**
@@ -439,7 +667,13 @@ public class NineCalamitiesEventHandler {
      * @return 总加成百分比
      */
     public static double getTotalBonus(Player player) {
-        return getBaseBonus(player) + getCastBonus(player);
+        NineCalamitiesConfig.Params params = paramsFor(player);
+        int wandCount = getWandTypeCount(player, params);
+        double base = getBaseBonusForCount(wandCount, params);
+        if (getCastBonusRemainingTicks(player) <= 0L) {
+            return base;
+        }
+        return base + getSingleCastLayerBonusForCount(wandCount, params) * readCastBonusTypesRaw(player).size();
     }
 
     // ==================== 匹配逻辑 ====================
@@ -495,7 +729,9 @@ public class NineCalamitiesEventHandler {
         player.getPersistentData().putLong(DAMAGE_LOCK_MESSAGE_COOLDOWN, 
                 gameTime + DAMAGE_LOCK_MESSAGE_COOLDOWN_TICKS);
         
-        if (player instanceof ServerPlayer serverPlayer) {
+        if (player instanceof ServerPlayer serverPlayer
+                && serverPlayer.connection != null
+                && serverPlayer.connection.connection != null) {
             Component message = Component.translatable("message.goose_curios.nine_calamities.need_wand")
                     .withStyle(ChatFormatting.RED);
             ModNetwork.CHANNEL.sendTo(
@@ -523,10 +759,13 @@ public class NineCalamitiesEventHandler {
     }
 
     private static List<String> getCastBonusTypes(Player player) {
-        if (getCastBonusRemainingTicks(player) <= 0) {
+        if (getCastBonusRemainingTicks(player) <= 0L) {
             return new ArrayList<>();
         }
-        
+        return readCastBonusTypesRaw(player);
+    }
+
+    private static List<String> readCastBonusTypesRaw(Player player) {
         List<String> result = new ArrayList<>();
         CompoundTag tag = player.getPersistentData();
         
@@ -557,8 +796,10 @@ public class NineCalamitiesEventHandler {
      */
     private static void clearCastBonus(Player player) {
         CompoundTag tag = player.getPersistentData();
-        tag.remove(CAST_BONUS_UNTIL);
-        tag.remove(CAST_BONUS_TYPES);
+        if (tag.contains(CAST_BONUS_UNTIL) || tag.contains(CAST_BONUS_TYPES)) {
+            tag.remove(CAST_BONUS_UNTIL);
+            tag.remove(CAST_BONUS_TYPES);
+        }
         // Keep the connection's ordering watermark after the effect expires.
     }
 
@@ -585,12 +826,14 @@ public class NineCalamitiesEventHandler {
         setCastBonusTypes(player, types);
     }
 
-    private static boolean shouldSyncCastBonus(long gameTime, long previousUntil, List<String> previousTypes, List<String> currentTypes) {
-        return !previousTypes.equals(currentTypes) || previousUntil <= gameTime || gameTime % 10L == 0L;
+    static boolean shouldSyncCastBonus(long gameTime, long previousUntil, List<String> previousTypes, List<String> currentTypes, boolean forceSync) {
+        return forceSync || !previousTypes.equals(currentTypes) || previousUntil <= gameTime || gameTime % 10L == 0L;
     }
 
     private static void syncCastBonusToClient(Player player, long until, List<String> types, long version) {
-        if (player instanceof ServerPlayer serverPlayer) {
+        if (player instanceof ServerPlayer serverPlayer
+                && serverPlayer.connection != null
+                && serverPlayer.connection.connection != null) {
             ModNetwork.CHANNEL.sendTo(
                     new NineCalamitiesCastBonusSyncPacket(until, types, version),
                     serverPlayer.connection.connection,

@@ -9,6 +9,8 @@ import net.minecraft.server.Bootstrap;
 import net.minecraft.world.SimpleContainer;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.inventory.AbstractContainerMenu;
+import net.minecraft.world.inventory.MerchantResultSlot;
+import net.minecraft.world.inventory.ResultSlot;
 import net.minecraft.world.inventory.Slot;
 import net.minecraft.world.item.ItemStack;
 import org.junit.jupiter.api.BeforeAll;
@@ -30,6 +32,7 @@ class BondWillSettingsUpdatePacketTest {
         BondWillItem item = mock(BondWillItem.class);
         var tag = new net.minecraft.nbt.CompoundTag();
         when(stack.getItem()).thenReturn(item);
+        when(stack.getTag()).thenReturn(tag);
         when(stack.getOrCreateTag()).thenReturn(tag);
         return stack;
     }
@@ -77,6 +80,41 @@ class BondWillSettingsUpdatePacketTest {
         assertTrue(settings.getBoolean(BondWillSettings.SHOT_SOUND));
         assertFalse(settings.getBoolean(BondWillSettings.SHOT_EFFECT));
         assertFalse(settings.getBoolean(BondWillSettings.HITBOX_DISPLAY));
+    }
+
+    @Test
+    void rejectsResultSlotsAndMerchantResultSlots() {
+        ItemStack resultRing = ring();
+        ResultSlot resultSlot = mock(ResultSlot.class);
+        when(resultSlot.getItem()).thenReturn(resultRing);
+        when(resultSlot.mayPickup(any())).thenReturn(true);
+
+        ItemStack merchantRing = ring();
+        MerchantResultSlot merchantSlot = mock(MerchantResultSlot.class);
+        when(merchantSlot.getItem()).thenReturn(merchantRing);
+        when(merchantSlot.mayPickup(any())).thenReturn(true);
+
+        AbstractContainerMenu menu = new AbstractContainerMenu(null, 12) {
+            {
+                addSlot(resultSlot);
+                addSlot(merchantSlot);
+            }
+
+            @Override
+            public ItemStack quickMoveStack(Player player, int slot) {
+                return ItemStack.EMPTY;
+            }
+
+            @Override
+            public boolean stillValid(Player player) {
+                return true;
+            }
+        };
+
+        assertFalse(new BondWillSettingsUpdatePacket(12, 0, 16).applyToMenu(menu, null));
+        assertFalse(new BondWillSettingsUpdatePacket(12, 1, 16).applyToMenu(menu, null));
+        assertFalse(resultRing.getOrCreateTag().contains(BondWillSettings.ROOT));
+        assertFalse(merchantRing.getOrCreateTag().contains(BondWillSettings.ROOT));
     }
 
     @Test

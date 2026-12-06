@@ -8,8 +8,10 @@ import com.mojang.brigadier.context.CommandContext;
 import com.mojang.brigadier.exceptions.CommandSyntaxException;
 import com.mojang.brigadier.exceptions.SimpleCommandExceptionType;
 import com.luckgoose.goosecurios.config.LovinsWrathConfig;
-import com.luckgoose.goosecurios.data.LovinsWrathSavedData;
 import com.luckgoose.goosecurios.data.LovinsWrathProgressSync;
+import com.luckgoose.goosecurios.data.LovinsWrathSavedData;
+import com.luckgoose.goosecurios.event.LovinsWrathEventHandler;
+import com.luckgoose.goosecurios.item.LovinsWrathItem;
 import com.luckgoose.goosecurios.network.LovinsWrathConfigPacket;
 import com.luckgoose.goosecurios.network.ModNetwork;
 import com.luckgoose.goosecurios.util.LovinsWrathRules;
@@ -99,7 +101,9 @@ public final class LovinsWrathCommands {
             LovinsWrathSavedData.get(player.server).updateSummary(result.stack(), player.getUUID());
             LovinsWrathRules.dropOtherCurios(player, result.slotContext().identifier(), result.slotContext().index());
             LovinsWrathRules.dropInvalidArmor(player);
+            LovinsWrathItem.clampHealth(player);
         });
         LovinsWrathProgressSync.sendSummary(player);
+        LovinsWrathEventHandler.checkMilestoneAdvancements(player);
     }
 }

@@ -32,13 +32,20 @@ public class GunWitchsReceiverItem extends Item implements ICurioItem {
     }
 
     @Override
+    public boolean canEquipFromUse(SlotContext slotContext, ItemStack stack) {
+        return true;
+    }
+
+    @Override
     public void onEquip(SlotContext context, ItemStack previous, ItemStack stack) {
-        requestRefresh(context);
+        // 枪巫的机匣暂未完成，功能代码先注释停用（仅保留显示与佩戴）
+        // requestRefresh(context);
     }
 
     @Override
     public void onUnequip(SlotContext context, ItemStack next, ItemStack stack) {
-        requestRefresh(context);
+        // 枪巫的机匣暂未完成，功能代码先注释停用（仅保留显示与佩戴）
+        // requestRefresh(context);
     }
 
     private static void requestRefresh(SlotContext context) {

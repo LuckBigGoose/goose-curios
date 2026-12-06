@@ -16,15 +16,21 @@ public record PlaybookFxPacket(
         int rgbColor,
         int tierOrdinal,
         int targetEntityId,
-        int extraData
+        int extraData,
+        int actorEntityId
 ) {
 
     public PlaybookFxPacket(Kind kind, double x, double y, double z, int rgbColor, int tierOrdinal) {
-        this(kind, x, y, z, rgbColor, tierOrdinal, -1, 0);
+        this(kind, x, y, z, rgbColor, tierOrdinal, -1, 0, -1);
     }
 
     public PlaybookFxPacket(Kind kind, double x, double y, double z, int rgbColor, int tierOrdinal, int targetEntityId) {
-        this(kind, x, y, z, rgbColor, tierOrdinal, targetEntityId, 0);
+        this(kind, x, y, z, rgbColor, tierOrdinal, targetEntityId, 0, -1);
+    }
+
+    public PlaybookFxPacket(Kind kind, double x, double y, double z, int rgbColor, int tierOrdinal,
+                            int targetEntityId, int extraData) {
+        this(kind, x, y, z, rgbColor, tierOrdinal, targetEntityId, extraData, -1);
     }
 
     public enum Kind {
@@ -45,6 +51,7 @@ public record PlaybookFxPacket(
         buf.writeVarInt(msg.tierOrdinal);
         buf.writeVarInt(msg.targetEntityId);
         buf.writeVarInt(msg.extraData);
+        buf.writeVarInt(msg.actorEntityId);
     }
 
     public static PlaybookFxPacket decode(FriendlyByteBuf buf) {
@@ -54,6 +61,7 @@ public record PlaybookFxPacket(
                 buf.readDouble(),
                 buf.readDouble(),
                 buf.readInt(),
+                buf.readVarInt(),
                 buf.readVarInt(),
                 buf.readVarInt(),
                 buf.readVarInt()

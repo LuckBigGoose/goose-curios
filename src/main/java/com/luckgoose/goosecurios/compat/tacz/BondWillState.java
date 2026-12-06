@@ -3,6 +3,7 @@ package com.luckgoose.goosecurios.compat.tacz;
 import com.luckgoose.goosecurios.config.BondWillConfig;
 import com.luckgoose.goosecurios.init.ModEffects;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.effect.MobEffect;
 import net.minecraft.world.effect.MobEffectInstance;
 
 import java.util.UUID;
@@ -64,11 +65,16 @@ public class BondWillState {
     static final class ShotContext {
         private final double bonus;
         private final long combatVersion;
+        /** 建立上下文时时停是否生效（成就用）。 */
+        private final boolean timeStop;
+        /** 本次射击在时停中造成的击杀数（仅服务端主线程访问）。 */
+        private int timeStopKills;
         private volatile int lastHitTick;
 
-        private ShotContext(double bonus, long combatVersion, int lastHitTick) {
+        private ShotContext(double bonus, long combatVersion, boolean timeStop, int lastHitTick) {
             this.bonus = bonus;
             this.combatVersion = combatVersion;
+            this.timeStop = timeStop;
             this.lastHitTick = lastHitTick;
         }
 
@@ -78,6 +84,15 @@ public class BondWillState {
 
         long combatVersion() {
             return combatVersion;
+        }
+
+        boolean timeStop() {
+            return timeStop;
+        }
+
+        /** 记录一次时停击杀并返回累计值。 */
+        int addTimeStopKill() {
+            return ++timeStopKills;
         }
 
         private void touch(int currentTick) {
@@ -242,21 +257,33 @@ public class BondWillState {
         return player.hasEffect(ModEffects.BOND_VANISHING.get());
     }
 
-    /** 隐身效果持续时长：每tick刷新，实际持续取决于隐身条件 */
-    private static final int STEALTH_DURATION_TICKS = 6;
+    /** 隐身效果持续时长与续期阈值：剩余 ≤ 10 tick 时续期到 20 tick，避免每 tick 重发药水同步包与成就触发。 */
+    private static final int STEALTH_DURATION_TICKS = 20;
+    private static final int STEALTH_REFRESH_THRESHOLD_TICKS = 10;
 
     /**
      * 激活隐身效果
      *
      * <p>
-     * 施加BondVanishing效果，持续 STEALTH_DURATION_TICKS（6tick = 0.3秒）。
+     * 施加BondVanishing效果，持续 STEALTH_DURATION_TICKS（20tick = 1秒），仅在剩余 ≤ 10tick 时续期。
      * 效果会在每tick刷新，因此实际持续时间取决于隐身条件是否满足。
      * </p>
      *
      * @param player 服务器玩家
      */
-    public static void activateStealth(ServerPlayer player) {
-        player.addEffect(new MobEffectInstance(ModEffects.BOND_VANISHING.get(), STEALTH_DURATION_TICKS, 0, false, false, true));
+    public static boolean activateStealth(ServerPlayer player) {
+        return activateStealth(player, ModEffects.BOND_VANISHING.get());
+    }
+
+    static boolean activateStealth(ServerPlayer player, MobEffect effect) {
+        MobEffectInstance current = player.getEffect(effect);
+        if (current == null) {
+            return player.addEffect(new MobEffectInstance(effect, STEALTH_DURATION_TICKS, 0, false, false, true));
+        }
+        if (current.getDuration() <= STEALTH_REFRESH_THRESHOLD_TICKS) {
+            player.addEffect(new MobEffectInstance(effect, STEALTH_DURATION_TICKS, 0, false, false, true));
+        }
+        return false;
     }
 
     /**
@@ -264,8 +291,12 @@ public class BondWillState {
      * 
      * @param player 服务器玩家
      */
-    public static void cancelStealth(ServerPlayer player) {
-        player.removeEffect(ModEffects.BOND_VANISHING.get());
+    public static boolean cancelStealth(ServerPlayer player) {
+        return cancelStealth(player, ModEffects.BOND_VANISHING.get());
+    }
+
+    static boolean cancelStealth(ServerPlayer player, MobEffect effect) {
+        return player.removeEffect(effect);
     }
 
     /**
@@ -299,8 +330,14 @@ public class BondWillState {
     /** 记录首次有效命中消耗的加成。 */
     public static void putShotContext(UUID uuid, long shotId, double bonus,
                                       long combatVersion, int currentTick) {
+        putShotContext(uuid, shotId, bonus, combatVersion, false, currentTick);
+    }
+
+    /** 记录首次有效命中消耗的加成，并标记是否在时停中开火。 */
+    public static void putShotContext(UUID uuid, long shotId, double bonus,
+                                      long combatVersion, boolean timeStop, int currentTick) {
         SHOT_CONTEXTS.computeIfAbsent(uuid, ignored -> new ConcurrentHashMap<>())
-                .put(shotId, new ShotContext(bonus, combatVersion, currentTick));
+                .put(shotId, new ShotContext(bonus, combatVersion, timeStop, currentTick));
     }
 
     /** 清除玩家尚未结算完的射击。 */

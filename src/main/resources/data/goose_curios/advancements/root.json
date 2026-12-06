@@ -1,0 +1,142 @@
+{
+  "display": {
+    "icon": {
+      "item": "goose_curios:advancement_icon",
+      "nbt": "{CustomModelData:1}"
+    },
+    "title": {
+      "translate": "advancements.goose_curios.root.title"
+    },
+    "description": {
+      "translate": "advancements.goose_curios.root.description"
+    },
+    "frame": "task",
+    "show_toast": true,
+    "announce_to_chat": true,
+    "hidden": false,
+    "background": "minecraft:textures/block/deepslate_tiles.png"
+  },
+  "criteria": {
+    "nine_demons_nine_calamities": {
+      "trigger": "minecraft:inventory_changed",
+      "conditions": {
+        "items": [
+          {
+            "items": [
+              "goose_curios:nine_demons_nine_calamities"
+            ]
+          }
+        ]
+      }
+    },
+    "cyber_psychosis": {
+      "trigger": "minecraft:inventory_changed",
+      "conditions": {
+        "items": [
+          {
+            "items": [
+              "goose_curios:cyber_psychosis"
+            ]
+          }
+        ]
+      }
+    },
+    "bond_will": {
+      "trigger": "minecraft:inventory_changed",
+      "conditions": {
+        "items": [
+          {
+            "items": [
+              "goose_curios:bond_will"
+            ]
+          }
+        ]
+      }
+    },
+    "lovins_wrath": {
+      "trigger": "minecraft:inventory_changed",
+      "conditions": {
+        "items": [
+          {
+            "items": [
+              "goose_curios:lovins_wrath"
+            ]
+          }
+        ]
+      }
+    },
+    "iaijutsu_ironclad": {
+      "trigger": "minecraft:inventory_changed",
+      "conditions": {
+        "items": [
+          {
+            "items": [
+              "goose_curios:iaijutsu_ironclad"
+            ]
+          }
+        ]
+      }
+    },
+    "bookburner_tongue_stud": {
+      "trigger": "minecraft:inventory_changed",
+      "conditions": {
+        "items": [
+          {
+            "items": [
+              "goose_curios:bookburner_tongue_stud"
+            ]
+          }
+        ]
+      }
+    },
+    "undertaker_lantern": {
+      "trigger": "minecraft:inventory_changed",
+      "conditions": {
+        "items": [
+          {
+            "items": [
+              "goose_curios:undertaker_lantern"
+            ]
+          }
+        ]
+      }
+    },
+    "gun_witchs_receiver": {
+      "trigger": "minecraft:inventory_changed",
+      "conditions": {
+        "items": [
+          {
+            "items": [
+              "goose_curios:gun_witchs_receiver"
+            ]
+          }
+        ]
+      }
+    },
+    "thousand_masks_playbook": {
+      "trigger": "minecraft:inventory_changed",
+      "conditions": {
+        "items": [
+          {
+            "items": [
+              "goose_curios:thousand_masks_playbook"
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "requirements": [
+    [
+      "nine_demons_nine_calamities",
+      "cyber_psychosis",
+      "bond_will",
+      "lovins_wrath",
+      "iaijutsu_ironclad",
+      "bookburner_tongue_stud",
+      "undertaker_lantern",
+      "gun_witchs_receiver",
+      "thousand_masks_playbook"
+    ]
+  ]
+}

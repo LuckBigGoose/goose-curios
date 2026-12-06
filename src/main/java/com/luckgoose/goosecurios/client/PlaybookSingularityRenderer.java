@@ -178,6 +178,7 @@ public final class PlaybookSingularityRenderer {
     }
 
     private static final class FinaleStage {
+        final int actorEntityId;
         final int targetEntityId;
         final MaskSlot[] slots = new MaskSlot[MASK_COUNT];
         Vec3 center;
@@ -187,8 +188,9 @@ public final class PlaybookSingularityRenderer {
         boolean retractAnticipationFired;
         boolean retractSnapFired;
 
-        FinaleStage(Vec3 initialCenter, int targetEntityId, int durationTicks, int seed) {
+        FinaleStage(Vec3 initialCenter, int actorEntityId, int targetEntityId, int durationTicks, int seed) {
             this.center = initialCenter;
+            this.actorEntityId = actorEntityId;
             this.targetEntityId = targetEntityId;
             this.totalTicks = Math.max(20, durationTicks);
             float baseRot = Math.floorMod(seed, 360) * Mth.DEG_TO_RAD;
@@ -256,14 +258,19 @@ public final class PlaybookSingularityRenderer {
     }
 
     public static void spawn(Vec3 center, int targetEntityId, int durationTicks) {
-        ACTIVE.removeIf(stage -> targetEntityId >= 0 && stage.targetEntityId == targetEntityId);
+        spawn(center, -1, targetEntityId, durationTicks);
+    }
+
+    public static void spawn(Vec3 center, int actorEntityId, int targetEntityId, int durationTicks) {
+        ACTIVE.removeIf(stage -> targetEntityId >= 0
+                && matchesStage(stage.actorEntityId, stage.targetEntityId, actorEntityId, targetEntityId, false));
         if (ACTIVE.size() >= MAX_INSTANCES) {
             ACTIVE.remove(0);
         }
-        int seed = (int) (System.nanoTime() ^ (targetEntityId * 2654435761L));
-        FinaleStage stage = new FinaleStage(center, targetEntityId, durationTicks, seed);
+        int seed = (int) (System.nanoTime() ^ (targetEntityId * 2654435761L) ^ (actorEntityId * 1597334677L));
+        FinaleStage stage = new FinaleStage(center, actorEntityId, targetEntityId, durationTicks, seed);
         Minecraft mc = Minecraft.getInstance();
-        if (mc.level != null) {
+        if (mc != null && mc.level != null) {
             stage.updateTargetCenter(mc.level, 1.0F);
         }
         ACTIVE.add(stage);
@@ -275,9 +282,13 @@ public final class PlaybookSingularityRenderer {
     }
 
     public static void flipMask(int targetEntityId, int slotIndex, int styleOrdinal, int rgbColor) {
+        flipMask(-1, targetEntityId, slotIndex, styleOrdinal, rgbColor);
+    }
+
+    public static void flipMask(int actorEntityId, int targetEntityId, int slotIndex, int styleOrdinal, int rgbColor) {
         for (int i = ACTIVE.size() - 1; i >= 0; i--) {
             FinaleStage stage = ACTIVE.get(i);
-            if (stage.targetEntityId == targetEntityId || targetEntityId < 0) {
+            if (matchesStage(stage.actorEntityId, stage.targetEntityId, actorEntityId, targetEntityId, true)) {
                 stage.triggerFlip(slotIndex, styleOrdinal, rgbColor);
                 PlaybookFinaleFeedback.triggerMaskFlip(stage.center);
                 return;
@@ -286,11 +297,28 @@ public final class PlaybookSingularityRenderer {
     }
 
     public static void retractEarly(int targetEntityId, int remainTicks) {
+        retractEarly(-1, targetEntityId, remainTicks);
+    }
+
+    public static void retractEarly(int actorEntityId, int targetEntityId, int remainTicks) {
         for (FinaleStage stage : ACTIVE) {
-            if (stage.targetEntityId == targetEntityId) {
+            if (matchesStage(stage.actorEntityId, stage.targetEntityId, actorEntityId, targetEntityId, false)) {
                 stage.triggerEarlyRetract(remainTicks);
             }
         }
+    }
+
+    static boolean matchesStage(int stageActorId, int stageTargetId,
+                                int actorEntityId, int targetEntityId,
+                                boolean allowWildcardTarget) {
+        boolean targetMatches = stageTargetId == targetEntityId || (allowWildcardTarget && targetEntityId < 0);
+        if (!targetMatches) {
+            return false;
+        }
+        if (actorEntityId < 0 || stageActorId < 0) {
+            return true;
+        }
+        return stageActorId == actorEntityId;
     }
 
     public static void clear() {
