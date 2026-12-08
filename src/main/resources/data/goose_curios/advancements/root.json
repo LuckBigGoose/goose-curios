@@ -89,30 +89,6 @@
         ]
       }
     },
-    "undertaker_lantern": {
-      "trigger": "minecraft:inventory_changed",
-      "conditions": {
-        "items": [
-          {
-            "items": [
-              "goose_curios:undertaker_lantern"
-            ]
-          }
-        ]
-      }
-    },
-    "gun_witchs_receiver": {
-      "trigger": "minecraft:inventory_changed",
-      "conditions": {
-        "items": [
-          {
-            "items": [
-              "goose_curios:gun_witchs_receiver"
-            ]
-          }
-        ]
-      }
-    },
     "thousand_masks_playbook": {
       "trigger": "minecraft:inventory_changed",
       "conditions": {
@@ -124,6 +100,48 @@
           }
         ]
       }
+    },
+    "nine_demons_nine_calamities_equipped": {
+      "trigger": "goose_curios:curio_event",
+      "conditions": {
+        "event": "obtain.nine_demons_nine_calamities"
+      }
+    },
+    "cyber_psychosis_equipped": {
+      "trigger": "goose_curios:curio_event",
+      "conditions": {
+        "event": "obtain.cyber_psychosis"
+      }
+    },
+    "bond_will_equipped": {
+      "trigger": "goose_curios:curio_event",
+      "conditions": {
+        "event": "obtain.bond_will"
+      }
+    },
+    "lovins_wrath_equipped": {
+      "trigger": "goose_curios:curio_event",
+      "conditions": {
+        "event": "obtain.lovins_wrath"
+      }
+    },
+    "iaijutsu_ironclad_equipped": {
+      "trigger": "goose_curios:curio_event",
+      "conditions": {
+        "event": "obtain.iaijutsu_ironclad"
+      }
+    },
+    "bookburner_tongue_stud_equipped": {
+      "trigger": "goose_curios:curio_event",
+      "conditions": {
+        "event": "obtain.bookburner_tongue_stud"
+      }
+    },
+    "thousand_masks_playbook_equipped": {
+      "trigger": "goose_curios:curio_event",
+      "conditions": {
+        "event": "obtain.thousand_masks_playbook"
+      }
     }
   },
   "requirements": [
@@ -134,9 +152,14 @@
       "lovins_wrath",
       "iaijutsu_ironclad",
       "bookburner_tongue_stud",
-      "undertaker_lantern",
-      "gun_witchs_receiver",
-      "thousand_masks_playbook"
+      "thousand_masks_playbook",
+      "nine_demons_nine_calamities_equipped",
+      "cyber_psychosis_equipped",
+      "bond_will_equipped",
+      "lovins_wrath_equipped",
+      "iaijutsu_ironclad_equipped",
+      "bookburner_tongue_stud_equipped",
+      "thousand_masks_playbook_equipped"
     ]
   ]
 }

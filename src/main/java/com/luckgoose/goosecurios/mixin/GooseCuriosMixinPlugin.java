@@ -66,6 +66,9 @@ public class GooseCuriosMixinPlugin implements IMixinConfigPlugin {
         if (mixinClassName.contains(".slashblade.")) {
             return hasModAndTargetClass("slashblade", targetClassName);
         }
+        if (mixinClassName.contains(".tacz.")) {
+            return hasModAndTargetClass("tacz", targetClassName);
+        }
         if (mixinClassName.contains(".belatedgift.")) {
             return hasModAndTargetClass("slashblade",
                     "mods.flammpfeil.slashblade.client.renderer.util.BladeRenderState")

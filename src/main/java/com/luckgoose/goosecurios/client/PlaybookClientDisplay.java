@@ -2,6 +2,8 @@ package com.luckgoose.goosecurios.client;
 
 import com.luckgoose.goosecurios.GooseCuriosMod;
 import com.luckgoose.goosecurios.combat.CombatStyle;
+import com.luckgoose.goosecurios.compat.playbook.PlaybookQuickSwapHooks;
+import com.luckgoose.goosecurios.compat.playbook.PlaybookSettings;
 import com.luckgoose.goosecurios.compat.playbook.PlaybookState;
 import com.luckgoose.goosecurios.config.GooseClientConfig;
 import com.luckgoose.goosecurios.init.ModItems;
@@ -56,6 +58,7 @@ public final class PlaybookClientDisplay {
     private static int encoreTicks;
     private static int maxEncoreTicks = 120;
     private static float currentMultiplier = 1.0F;
+    private static int settingsMask = PlaybookSettings.DEFAULT_MASK;
 
     private static PlaybookState.Tier displayTier = PlaybookState.Tier.NONE;
     private static int displayStyleOrdinal = -1;
@@ -97,6 +100,35 @@ public final class PlaybookClientDisplay {
     private PlaybookClientDisplay() {
     }
 
+    public static void acceptSettingsMask(int mask) {
+        settingsMask = mask & PlaybookSettings.VALID_MASK;
+        if (!PlaybookSettings.isFinaleStageVfxEnabled(settingsMask)) {
+            PlaybookSingularityRenderer.clear();
+        }
+        if (!PlaybookSettings.isFinaleScreenFeedbackEnabled(settingsMask)) {
+            PlaybookFinaleFeedback.clear();
+        }
+    }
+
+    public static int getSettingsMask() {
+        return settingsMask;
+    }
+
+    public static boolean isHudEnabled() {
+        return GooseClientConfig.PLAYBOOK_HUD_ENABLED.get()
+                && PlaybookSettings.isHudDisplayEnabled(settingsMask);
+    }
+
+    public static boolean isFinaleStageVfxEnabled() {
+        return GooseClientConfig.PLAYBOOK_VFX_ENABLED.get()
+                && PlaybookSettings.isFinaleStageVfxEnabled(settingsMask);
+    }
+
+    public static boolean isFinaleScreenFeedbackEnabled() {
+        return GooseClientConfig.PLAYBOOK_VFX_ENABLED.get()
+                && PlaybookSettings.isFinaleScreenFeedbackEnabled(settingsMask);
+    }
+
     public static void acceptSync(PlaybookSyncPacket packet) {
         boolean wasActive = isLiveCombatActive();
         PlaybookState.Tier prevTier = tier;
@@ -121,8 +153,18 @@ public final class PlaybookClientDisplay {
         encoreTicks = Math.max(0, packet.encoreTicks());
         maxEncoreTicks = Math.max(1, packet.maxEncoreTicks());
         currentMultiplier = packet.currentMultiplier();
+        acceptSettingsMask(equipped ? packet.settingsMask() : PlaybookSettings.DEFAULT_MASK);
+        boolean wasMeleeQuickSwapReady = PlaybookState.isClientLocalQuickSwapReadyFor(CombatStyle.VANILLA_MELEE);
+        PlaybookState.syncClientLocalQuickSwap(equipped, currentStyleOrdinal, packet.quickSwapReady(), packet.quickSwapTicks());
+        if (!wasMeleeQuickSwapReady && PlaybookState.isClientLocalQuickSwapReadyFor(CombatStyle.VANILLA_MELEE)) {
+            Minecraft mc = Minecraft.getInstance();
+            if (mc != null && mc.player != null) {
+                PlaybookQuickSwapHooks.primeFullMeleeIfHolding(mc.player);
+            }
+        }
 
         if (!equipped) {
+            PlaybookQuickSwapHooks.clearAllClient();
             resetMotionState();
             return;
         }
@@ -226,7 +268,7 @@ public final class PlaybookClientDisplay {
             maskFlashAlpha = Math.max(maskFlashAlpha, 0.65F);
         }
 
-        if (!GooseClientConfig.PLAYBOOK_VFX_ENABLED.get()) {
+        if (!isFinaleStageVfxEnabled()) {
             return;
         }
         switch (packet.kind()) {
@@ -305,6 +347,7 @@ public final class PlaybookClientDisplay {
         patienceTicks = 0;
         encoreTicks = 0;
         currentMultiplier = 1.0F;
+        settingsMask = PlaybookSettings.DEFAULT_MASK;
         displayTier = PlaybookState.Tier.NONE;
         displayStyleOrdinal = -1;
         displayLitCount = 0;
@@ -312,6 +355,8 @@ public final class PlaybookClientDisplay {
         displaySameStyleActs = 0;
         displayPatienceTicks = 0;
         displayEncoreTicks = 0;
+        PlaybookState.clearClientLocalQuickSwap();
+        PlaybookQuickSwapHooks.clearAllClient();
         resetMotionState();
         PlaybookSingularityRenderer.clear();
         PlaybookFinaleFeedback.clear();
@@ -319,6 +364,9 @@ public final class PlaybookClientDisplay {
 
     public static void tick() {
         Minecraft mc = Minecraft.getInstance();
+        if (mc != null && mc.player != null) {
+            PlaybookQuickSwapHooks.pruneInactiveRangedBoost(mc.player);
+        }
         if (mc == null || !mc.isPaused()) {
             if (patienceTicks > 0) {
                 patienceTicks--;
@@ -326,6 +374,7 @@ public final class PlaybookClientDisplay {
             if (encoreTicks > 0) {
                 encoreTicks--;
             }
+            PlaybookState.tickClientLocalQuickSwap();
             if (isLiveCombatActive()) {
                 displayPatienceTicks = patienceTicks;
                 displayEncoreTicks = encoreTicks;
@@ -453,7 +502,7 @@ public final class PlaybookClientDisplay {
 
     public static void renderHud(RenderGuiEvent.Post event) {
         Minecraft mc = Minecraft.getInstance();
-        if (mc.player == null || mc.options.hideGui || !equipped || !GooseClientConfig.PLAYBOOK_HUD_ENABLED.get()) {
+        if (mc.player == null || mc.options.hideGui || !equipped || !isHudEnabled()) {
             smoothedHudY = -1.0F;
             smoothedMasksOffset = -1.0F;
             hudAlpha = 0.0F;
@@ -1003,7 +1052,7 @@ public final class PlaybookClientDisplay {
         if (event.getStage() != RenderLevelStageEvent.Stage.AFTER_PARTICLES || PlaybookSingularityRenderer.isEmpty()) {
             return;
         }
-        if (!GooseClientConfig.PLAYBOOK_VFX_ENABLED.get()) {
+        if (!isFinaleStageVfxEnabled()) {
             return;
         }
         PlaybookSingularityRenderer.render(event.getPoseStack(), event.getCamera(), event.getPartialTick());

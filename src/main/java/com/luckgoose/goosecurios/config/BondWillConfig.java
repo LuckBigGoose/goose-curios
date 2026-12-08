@@ -65,4 +65,49 @@ public class BondWillConfig extends BaseGooseConfig {
         
         SPEC = build(builder);
     }
+
+    /** 服务端向客户端同步的邦德的意志关键配置参数（用于联机提示与瞄准准星判定一致）。 */
+    public record Params(
+            double bonusPerSecond,
+            double maxBonus,
+            int outOfCombatTicks,
+            double aimingProgressThreshold,
+            double cooldownDamageReduction,
+            double timeStopRadius,
+            int timeStopDuration
+    ) {
+        public static Params defaults() {
+            return new Params(0.10D, 0.50D, 100, 0.90D, 0.90D, 30.0D, 200);
+        }
+
+        public static Params fromConfig() {
+            if (!SPEC.isLoaded()) {
+                return defaults();
+            }
+            return new Params(
+                    BONUS_PER_SECOND.get(),
+                    MAX_BONUS.get(),
+                    OUT_OF_COMBAT_TICKS.get(),
+                    AIMING_PROGRESS_THRESHOLD.get(),
+                    COOLDOWN_DAMAGE_REDUCTION.get(),
+                    TIME_STOP_RADIUS.get(),
+                    TIME_STOP_DURATION.get()
+            );
+        }
+    }
+
+    private static volatile Params clientSyncedParams;
+
+    public static void setClientSyncedParams(Params params) {
+        clientSyncedParams = params;
+    }
+
+    public static void clearClientSyncedParams() {
+        clientSyncedParams = null;
+    }
+
+    public static Params effective() {
+        Params synced = clientSyncedParams;
+        return synced != null ? synced : Params.fromConfig();
+    }
 }

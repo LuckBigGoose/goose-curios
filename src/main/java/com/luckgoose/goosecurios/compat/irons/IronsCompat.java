@@ -89,6 +89,12 @@ public final class IronsCompat {
         }
     }
 
+    public static void cancelOutOfRangeCast(Object spell, ServerPlayer player) {
+        if (isLoaded() && player != null) {
+            IronsBookburnerBridge.cancelOutOfRangeCast(spell, player);
+        }
+    }
+
     public static boolean shouldCancelOutOfRangeTargetCast(Object spell, Level level,
                                                            LivingEntity entity, Object magicData) {
         if (!isLoaded() || level == null || level.isClientSide() || entity == null) {
@@ -117,6 +123,10 @@ public final class IronsCompat {
         if (isLoaded()) {
             IronsBookburnerBridge.clearAllRuntimeState();
         }
+    }
+
+    public static boolean isIronsSpellDamage(net.minecraft.world.damagesource.DamageSource source) {
+        return isLoaded() && source != null && IronsBookburnerBridge.isIronsSpellDamage(source);
     }
 
     /**

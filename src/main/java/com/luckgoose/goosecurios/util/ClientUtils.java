@@ -1,6 +1,8 @@
 package com.luckgoose.goosecurios.util;
 
 import net.minecraftforge.fml.loading.FMLEnvironment;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
@@ -16,6 +18,7 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 public final class ClientUtils {
 
+    private static final Logger LOGGER = LoggerFactory.getLogger(ClientUtils.class);
     private static volatile Class<?> clientHooksClass;
     private static final Map<String, Method> HOOK_METHOD_CACHE = new ConcurrentHashMap<>();
 
@@ -47,6 +50,7 @@ public final class ClientUtils {
 
     public static int getLovinsWrathWrath() { return invokeInt("getLovinsWrathWrath", 0); }
     public static int getLovinsWrathCompleted() { return invokeInt("getLovinsWrathCompleted", 0); }
+    public static boolean isIaijutsuEquipped() { return invokeBoolean("isIaijutsuEquipped", false); }
 
     private static boolean invokeBoolean(String methodName, boolean fallback) {
         Object result = invokeClientHook(methodName);
@@ -77,12 +81,13 @@ public final class ClientUtils {
                     }
                     return type.getMethod(name);
                 } catch (ClassNotFoundException | NoSuchMethodException e) {
-                    throw new RuntimeException("Failed to resolve client hook " + name, e);
+                    throw new IllegalStateException("Failed to resolve client hook " + name, e);
                 }
             });
             return method.invoke(null);
-        } catch (IllegalAccessException | InvocationTargetException e) {
-            throw new RuntimeException("Failed to invoke client hook " + methodName, e);
+        } catch (IllegalAccessException | InvocationTargetException | RuntimeException e) {
+            LOGGER.warn("Failed to invoke client hook {}; falling back to default value", methodName, e);
+            return null;
         }
     }
 }

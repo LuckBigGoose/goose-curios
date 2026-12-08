@@ -5,14 +5,24 @@ uniform sampler2D DiffuseSampler;
 uniform float Blur;
 uniform float FallOff;
 in vec2 texCoord;
-in vec2 oneTexel;
 
 out vec4 fragColor;
 void main()
 {
+    if (Blur <= 0.001) {
+        fragColor = vec4(texture(DiffuseSampler, texCoord).rgb, 1.0);
+        return;
+    }
+
     vec2 destCoord = texCoord;
-    vec2 direction = normalize(destCoord - 0.5);
-    vec2 velocity = direction * Blur * pow(length(destCoord - 0.5), FallOff);
+    vec2 delta = destCoord - 0.5;
+    float dist = length(delta);
+    if (dist < 1e-5) {
+        fragColor = vec4(texture(DiffuseSampler, destCoord).rgb, 1.0);
+        return;
+    }
+    vec2 direction = delta / dist;
+    vec2 velocity = direction * Blur * pow(dist, FallOff);
     float inverseSampleCount = 1.0 / 50.0;
 
     vec2 v1 = velocity * inverseSampleCount;
@@ -24,9 +34,9 @@ void main()
     mat3x2 offsets = mat3x2(0);
 
     for (int i = 0; i < 50; i++) {
-        accumulator.r += texture(DiffuseSampler, destCoord + offsets[0]).r;
-        accumulator.g += texture(DiffuseSampler, destCoord + offsets[1]).g;
-        accumulator.b += texture(DiffuseSampler, destCoord + offsets[2]).b;
+        accumulator.r += texture(DiffuseSampler, clamp(destCoord + offsets[0], 0.001, 0.999)).r;
+        accumulator.g += texture(DiffuseSampler, clamp(destCoord + offsets[1], 0.001, 0.999)).g;
+        accumulator.b += texture(DiffuseSampler, clamp(destCoord + offsets[2], 0.001, 0.999)).b;
         offsets -= increments;
     }
 

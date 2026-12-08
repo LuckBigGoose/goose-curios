@@ -1,6 +1,7 @@
 package com.luckgoose.goosecurios.compat.playbook;
 
 import com.Polarice3.Goety.api.entities.IOwned;
+import com.Polarice3.Goety.api.items.magic.IWand;
 import com.Polarice3.Goety.api.magic.ISpell;
 import com.Polarice3.Goety.api.magic.ISummonSpell;
 import com.Polarice3.Goety.common.events.spell.CastMagicEvent;
@@ -14,6 +15,7 @@ import net.minecraft.tags.DamageTypeTags;
 import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.item.ItemStack;
 import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.eventbus.api.EventPriority;
 
@@ -61,6 +63,10 @@ final class PlaybookGoetyBridge {
 
     static void clearAll() {
         RECENT_CAST_TICK.clear();
+    }
+
+    static boolean isGoetyWandItem(ItemStack stack) {
+        return stack != null && !stack.isEmpty() && stack.getItem() instanceof IWand;
     }
 
     static boolean isSummonOrOwnedDamage(DamageSource source) {

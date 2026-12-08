@@ -308,18 +308,38 @@ public final class IaijutsuHitlagManager {
 
     private static void ensureFrozenTarget(int w, int h) {
         if (frozenTarget == null || frozenTarget.width != w || frozenTarget.height != h) {
-            if (frozenTarget != null) {
-                frozenTarget.destroyBuffers();
+            int prevReadFbo = GL11.glGetInteger(GL30.GL_READ_FRAMEBUFFER_BINDING);
+            int prevDrawFbo = GL11.glGetInteger(GL30.GL_DRAW_FRAMEBUFFER_BINDING);
+            int[] prevViewport = new int[4];
+            GL11.glGetIntegerv(GL11.GL_VIEWPORT, prevViewport);
+            try {
+                if (frozenTarget != null) {
+                    frozenTarget.destroyBuffers();
+                }
+                frozenTarget = new TextureTarget(w, h, false, Minecraft.ON_OSX);
+                frozenTarget.setClearColor(0.0F, 0.0F, 0.0F, 1.0F);
+                frameCaptured = false;
+            } finally {
+                Minecraft mc = Minecraft.getInstance();
+                RenderTarget main = mc != null ? mc.getMainRenderTarget() : null;
+                if (main != null && (prevDrawFbo <= 0 || prevDrawFbo == main.frameBufferId)) {
+                    main.bindWrite(true);
+                } else {
+                    GL30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, prevReadFbo);
+                    GL30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, prevDrawFbo);
+                    if (prevViewport[2] > 0 && prevViewport[3] > 0) {
+                        RenderSystem.viewport(prevViewport[0], prevViewport[1], prevViewport[2], prevViewport[3]);
+                    }
+                }
             }
-            frozenTarget = new TextureTarget(w, h, false, Minecraft.ON_OSX);
-            frozenTarget.setClearColor(0.0F, 0.0F, 0.0F, 1.0F);
-            frameCaptured = false;
         }
     }
 
     private static void copyRenderTargetColor(GuiGraphics graphics, RenderTarget src, TextureTarget dst) {
         int prevReadFbo = GL11.glGetInteger(GL30.GL_READ_FRAMEBUFFER_BINDING);
         int prevDrawFbo = GL11.glGetInteger(GL30.GL_DRAW_FRAMEBUFFER_BINDING);
+        int[] prevViewport = new int[4];
+        GL11.glGetIntegerv(GL11.GL_VIEWPORT, prevViewport);
         boolean scissorWasEnabled = GL11.glIsEnabled(GL11.GL_SCISSOR_TEST);
         try {
             if (scissorWasEnabled) {
@@ -347,6 +367,7 @@ public final class IaijutsuHitlagManager {
             dst.bindWrite(true);
             RenderSystem.disableBlend();
             RenderSystem.disableDepthTest();
+            RenderSystem.setShaderColor(1.0F, 1.0F, 1.0F, 1.0F);
             RenderSystem.setShader(GameRenderer::getPositionTexShader);
             RenderSystem.setShaderTexture(0, src.getColorTextureId());
             Tesselator tess = Tesselator.getInstance();
@@ -357,14 +378,23 @@ public final class IaijutsuHitlagManager {
             buf.vertex(mat, guiW, 0.0F, 0.0F).uv(1.0F, 1.0F).endVertex();
             buf.vertex(mat, 0.0F, 0.0F, 0.0F).uv(0.0F, 1.0F).endVertex();
             tess.end();
-            RenderSystem.enableDepthTest();
         } finally {
-            GL30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, prevReadFbo);
-            GL30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, prevDrawFbo);
+            RenderSystem.enableDepthTest();
+            RenderSystem.enableBlend();
+            RenderSystem.defaultBlendFunc();
+            RenderSystem.setShaderColor(1.0F, 1.0F, 1.0F, 1.0F);
+            if (prevDrawFbo == src.frameBufferId) {
+                src.bindWrite(true);
+            } else {
+                GL30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, prevReadFbo);
+                GL30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, prevDrawFbo);
+                if (prevViewport[2] > 0 && prevViewport[3] > 0) {
+                    RenderSystem.viewport(prevViewport[0], prevViewport[1], prevViewport[2], prevViewport[3]);
+                }
+            }
             if (scissorWasEnabled) {
                 GL11.glEnable(GL11.GL_SCISSOR_TEST);
             }
-            src.bindWrite(true);
         }
     }
 
@@ -379,6 +409,7 @@ public final class IaijutsuHitlagManager {
             }
             RenderSystem.disableDepthTest();
             RenderSystem.disableBlend();
+            RenderSystem.setShaderColor(1.0F, 1.0F, 1.0F, 1.0F);
             RenderSystem.setShader(GameRenderer::getPositionTexShader);
             RenderSystem.setShaderTexture(0, frozen.getColorTextureId());
             Tesselator tess = Tesselator.getInstance();
@@ -389,8 +420,11 @@ public final class IaijutsuHitlagManager {
             buf.vertex(mat, guiW, 0.0F, 0.0F).uv(1.0F, 1.0F).endVertex();
             buf.vertex(mat, 0.0F, 0.0F, 0.0F).uv(0.0F, 1.0F).endVertex();
             tess.end();
-            RenderSystem.enableDepthTest();
         } finally {
+            RenderSystem.enableDepthTest();
+            RenderSystem.enableBlend();
+            RenderSystem.defaultBlendFunc();
+            RenderSystem.setShaderColor(1.0F, 1.0F, 1.0F, 1.0F);
             if (scissorWasEnabled) {
                 GL11.glEnable(GL11.GL_SCISSOR_TEST);
             }

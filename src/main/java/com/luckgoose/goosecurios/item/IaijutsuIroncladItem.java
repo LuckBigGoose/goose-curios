@@ -63,8 +63,9 @@ public class IaijutsuIroncladItem extends Item implements ICurioItem {
     }
 
     private static void requestRefresh(SlotContext context) {
-        if (context.entity() instanceof ServerPlayer player) {
-            IaijutsuIroncladState.requestEquipmentRefresh(player.getUUID());
+        LivingEntity entity = context.entity();
+        if (entity != null && !entity.level().isClientSide()) {
+            IaijutsuIroncladState.requestEquipmentRefresh(entity.getUUID());
         }
     }
 

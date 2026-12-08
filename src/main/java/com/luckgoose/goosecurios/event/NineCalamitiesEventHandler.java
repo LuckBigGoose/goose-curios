@@ -1,12 +1,14 @@
 package com.luckgoose.goosecurios.event;
 
+import com.Polarice3.Goety.api.entities.IOwned;
+import com.Polarice3.Goety.api.items.magic.IWand;
 import com.Polarice3.Goety.api.magic.IChargingSpell;
 import com.Polarice3.Goety.api.magic.ISpell;
 import com.Polarice3.Goety.api.magic.SpellType;
 import com.Polarice3.Goety.common.events.spell.CastMagicEvent;
 import com.Polarice3.Goety.common.events.spell.CastingMagicEvent;
-import com.Polarice3.Goety.common.items.magic.DarkWand;
 import com.luckgoose.goosecurios.advancement.GooseAdvancements;
+import com.luckgoose.goosecurios.compat.irons.IronsCompat;
 import com.luckgoose.goosecurios.config.NineCalamitiesConfig;
 import com.luckgoose.goosecurios.init.ModItems;
 import com.luckgoose.goosecurios.network.CurioConfigSyncPacket;
@@ -24,10 +26,13 @@ import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.ExperienceOrb;
 import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.entity.projectile.Projectile;
 import net.minecraft.world.item.ItemStack;
+import net.minecraftforge.event.TickEvent;
 import net.minecraftforge.event.entity.EntityJoinLevelEvent;
 import net.minecraftforge.event.entity.EntityLeaveLevelEvent;
 import net.minecraftforge.event.entity.living.LivingAttackEvent;
@@ -93,6 +98,15 @@ public class NineCalamitiesEventHandler {
 
     /** NBT键：伤害锁定提示冷却时间 */
     private static final String DAMAGE_LOCK_MESSAGE_COOLDOWN = "goose_curios.nine_calamities.damage_lock_cooldown";
+
+    /** 实体 PersistentData 键：副魔杖生成实体的伤害倍率（默认 0.5） */
+    static final String SECONDARY_DAMAGE_SCALE_TAG = "goose_curios.nine_calamities.secondary_scale";
+
+    /** 实体 PersistentData 键：副魔杖生成实体的施法批次号（用于跨魔杖无敌帧隔离） */
+    static final String SECONDARY_CAST_NONCE_TAG = "goose_curios.nine_calamities.secondary_nonce";
+
+    /** 实体 PersistentData 键：副魔杖生成实体的施法者 UUID */
+    static final String SECONDARY_CASTER_UUID_TAG = "goose_curios.nine_calamities.secondary_caster";
     
     // ==================== 常量配置 ====================
     
@@ -111,10 +125,29 @@ public class NineCalamitiesEventHandler {
     /** 仅追踪佩戴者生成的弹射物发射时是否为魔杖（内存态，离开世界/停服即清理）。 */
     private final Map<UUID, Boolean> trackedProjectiles = new ConcurrentHashMap<>();
 
+    /** 追踪副魔杖生成的实体（投射物、法术云、召唤物等）的伤害倍率与批次号。 */
+    private final Map<UUID, SecondaryEntityTag> trackedSecondaryEntities = new ConcurrentHashMap<>();
+
+    /** 记录每个（攻击者, 受害者）对最近一次被九魔·九厄齐射命中的来源批次，用于跨魔杖无敌帧隔离。 */
+    private static final UUID DEFAULT_ATTACKER_KEY = new UUID(0L, 0L);
+    private final Map<VictimAttackerKey, LastVolleyHit> lastVolleyHitByVictim = new ConcurrentHashMap<>();
+
+    /** 联合齐射中批处理施法共振同步的脏标记（防止一次齐射发多次同步包）。 */
+    private static final Set<UUID> DIRTY_CAST_BONUS_SYNC = ConcurrentHashMap.newKeySet();
+
     /** 记录佩戴者当 tick 右键使用的物品是否为魔杖，用于识别副手弩/瞬发法术等非蓄力弹射物。 */
     private final Map<UUID, RightClickSnapshot> lastRightClick = new ConcurrentHashMap<>();
 
     private record RightClickSnapshot(long gameTime, boolean wand) {
+    }
+
+    record SecondaryEntityTag(UUID casterUuid, float damageScale, long castNonce) {
+    }
+
+    private record VictimAttackerKey(UUID attackerUuid, UUID victimUuid) {
+    }
+
+    private record LastVolleyHit(long gameTime, long sourceKey) {
     }
 
     // ==================== 玩家同步与弹射物追踪 ====================
@@ -145,13 +178,34 @@ public class NineCalamitiesEventHandler {
 
     @SubscribeEvent
     public void onPlayerLoggedOut(PlayerEvent.PlayerLoggedOutEvent event) {
-        lastRightClick.remove(event.getEntity().getUUID());
+        UUID uuid = event.getEntity().getUUID();
+        lastRightClick.remove(uuid);
+        DIRTY_CAST_BONUS_SYNC.remove(uuid);
+        NineCalamitiesVolleyManager.clearPlayer(uuid);
+    }
+
+    @SubscribeEvent
+    public void onStartTracking(PlayerEvent.StartTracking event) {
+        if (event.getEntity() instanceof ServerPlayer viewer && event.getTarget() instanceof ServerPlayer target) {
+            NineCalamitiesVolleyManager.syncToTrackingViewer(viewer, target);
+        }
+    }
+
+    @SubscribeEvent
+    public void onPlayerTick(TickEvent.PlayerTickEvent event) {
+        if (event.phase == TickEvent.Phase.END && event.player instanceof ServerPlayer serverPlayer) {
+            NineCalamitiesVolleyManager.tickServerPlayer(serverPlayer);
+        }
     }
 
     @SubscribeEvent
     public void onServerStopped(ServerStoppedEvent event) {
         trackedProjectiles.clear();
+        trackedSecondaryEntities.clear();
+        lastVolleyHitByVictim.clear();
         lastRightClick.clear();
+        DIRTY_CAST_BONUS_SYNC.clear();
+        NineCalamitiesVolleyManager.clearAll();
     }
 
     @SubscribeEvent
@@ -176,18 +230,171 @@ public class NineCalamitiesEventHandler {
         if (event.getLevel().isClientSide() || event.loadedFromDisk()) {
             return;
         }
-        if (event.getEntity() instanceof Projectile projectile
-                && projectile.getOwner() instanceof ServerPlayer player
-                && hasRing(player)) {
-            trackedProjectiles.put(projectile.getUUID(), isFiringWeaponWand(player));
+        Entity entity = event.getEntity();
+
+        // 1. 副魔杖协同施法上下文内生成的法术实体（投射物、法术云、召唤物等）：
+        //    过滤掉落物、经验球与其他实体的投射物/非施法者所属实体，避免劫持击杀掉落或反击弹幕。
+        NineCalamitiesVolleyManager.SecondaryExecutionContext secCtx =
+                NineCalamitiesVolleyManager.getActiveSecondaryContext();
+        if (secCtx != null && isBelongingSecondarySpawn(entity, secCtx.casterUuid())) {
+            tagSecondaryEntity(entity, secCtx.casterUuid(), secCtx.damageScale(), secCtx.castNonce());
+            if (entity instanceof Projectile projectile) {
+                trackedProjectiles.put(projectile.getUUID(), true);
+                Player caster = event.getLevel().getPlayerByUUID(secCtx.casterUuid());
+                if (caster != null) {
+                    NineCalamitiesVolleyManager.relocateProjectileToFloatingWand(projectile, caster, secCtx);
+                }
+            }
+            return;
+        }
+
+        // 2. 副魔杖召唤物/母实体派生的二次投射物继承 50% 标签
+        if (entity instanceof Projectile projectile) {
+            Entity owner = projectile.getOwner();
+            if (owner != null && !(owner instanceof Player)) {
+                SecondaryEntityTag ownerTag = resolveSecondaryEntityTag(owner);
+                if (ownerTag != null) {
+                    tagSecondaryEntity(projectile, ownerTag.casterUuid(), ownerTag.damageScale(), ownerTag.castNonce());
+                    trackedProjectiles.put(projectile.getUUID(), true);
+                    return;
+                }
+            }
+            if (owner instanceof ServerPlayer player && hasRing(player)) {
+                trackedProjectiles.put(projectile.getUUID(), isFiringWeaponWand(player));
+            }
         }
     }
 
     @SubscribeEvent
     public void onEntityLeaveLevel(EntityLeaveLevelEvent event) {
-        if (!event.getLevel().isClientSide() && event.getEntity() instanceof Projectile) {
-            trackedProjectiles.remove(event.getEntity().getUUID());
+        if (!event.getLevel().isClientSide()) {
+            UUID uuid = event.getEntity().getUUID();
+            if (event.getEntity() instanceof Projectile) {
+                trackedProjectiles.remove(uuid);
+            }
+            trackedSecondaryEntities.remove(uuid);
+            lastVolleyHitByVictim.keySet().removeIf(k -> k.victimUuid().equals(uuid) || k.attackerUuid().equals(uuid));
         }
+    }
+
+    private static boolean isBelongingSecondarySpawn(Entity entity, UUID casterUuid) {
+        if (entity == null || entity instanceof Player || entity instanceof ItemEntity || entity instanceof ExperienceOrb) {
+            return false;
+        }
+        if (entity instanceof Projectile projectile) {
+            Entity owner = projectile.getOwner();
+            if (owner != null && !casterUuid.equals(owner.getUUID())) {
+                return false;
+            }
+        }
+        if (entity instanceof IOwned owned) {
+            UUID ownerId = owned.getOwnerId();
+            if (ownerId != null && !casterUuid.equals(ownerId)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    void tagSecondaryEntity(Entity entity, UUID casterUuid, float damageScale, long castNonce) {
+        if (entity == null) {
+            return;
+        }
+        CompoundTag data = entity.getPersistentData();
+        data.putFloat(SECONDARY_DAMAGE_SCALE_TAG, damageScale);
+        data.putLong(SECONDARY_CAST_NONCE_TAG, castNonce);
+        if (casterUuid != null) {
+            data.putUUID(SECONDARY_CASTER_UUID_TAG, casterUuid);
+        }
+        trackedSecondaryEntities.put(entity.getUUID(), new SecondaryEntityTag(casterUuid, damageScale, castNonce));
+    }
+
+    @Nullable
+    SecondaryEntityTag resolveSecondaryEntityTag(@Nullable Entity entity) {
+        if (entity == null || entity instanceof Player) {
+            return null;
+        }
+        UUID uuid = entity.getUUID();
+        if (uuid != null) {
+            SecondaryEntityTag cached = trackedSecondaryEntities.get(uuid);
+            if (cached != null) {
+                return cached;
+            }
+        }
+        CompoundTag data = entity.getPersistentData();
+        if (data != null && data.contains(SECONDARY_DAMAGE_SCALE_TAG)) {
+            float scale = data.getFloat(SECONDARY_DAMAGE_SCALE_TAG);
+            long nonce = data.getLong(SECONDARY_CAST_NONCE_TAG);
+            UUID caster = data.hasUUID(SECONDARY_CASTER_UUID_TAG) ? data.getUUID(SECONDARY_CASTER_UUID_TAG) : null;
+            SecondaryEntityTag tag = new SecondaryEntityTag(caster, scale, nonce);
+            if (uuid != null) {
+                trackedSecondaryEntities.put(uuid, tag);
+            }
+            return tag;
+        }
+        return null;
+    }
+
+    @Nullable
+    SecondaryEntityTag resolveSecondaryTagFromDamageSource(DamageSource source) {
+        if (source == null) {
+            return null;
+        }
+        NineCalamitiesVolleyManager.SecondaryExecutionContext activeCtx =
+                NineCalamitiesVolleyManager.getActiveSecondaryContext();
+        if (activeCtx != null) {
+            return new SecondaryEntityTag(activeCtx.casterUuid(), activeCtx.damageScale(), activeCtx.castNonce());
+        }
+        Entity direct = source.getDirectEntity();
+        SecondaryEntityTag tag = resolveSecondaryEntityTag(direct);
+        if (tag != null) {
+            return tag;
+        }
+        if (direct instanceof Projectile proj) {
+            tag = resolveSecondaryEntityTag(proj.getOwner());
+            if (tag != null) {
+                return tag;
+            }
+        }
+        return resolveSecondaryEntityTag(source.getEntity());
+    }
+
+    /**
+     * 跨魔杖无敌帧隔离：同一波联合齐射中，来自不同魔杖（主手与各副魔杖不同批次）的命中不应互相被原版 10 tick 无敌帧吞掉，
+     * 同时同一法术实体或同一魔杖的多段弹丸保持原版无敌帧间隔不变。
+     */
+    void isolateCrossWandInvulnerability(LivingEntity victim, long gameTime, long sourceKey) {
+        isolateCrossWandInvulnerability(DEFAULT_ATTACKER_KEY, victim, gameTime, sourceKey);
+    }
+
+    void isolateCrossWandInvulnerability(@Nullable UUID attackerUuid, LivingEntity victim, long gameTime, long sourceKey) {
+        if (victim == null || victim.getUUID() == null) {
+            return;
+        }
+        if (lastVolleyHitByVictim.size() > 2048) {
+            lastVolleyHitByVictim.entrySet().removeIf(e -> (gameTime - e.getValue().gameTime()) > 40L);
+        }
+        VictimAttackerKey key = new VictimAttackerKey(
+                attackerUuid != null ? attackerUuid : DEFAULT_ATTACKER_KEY,
+                victim.getUUID()
+        );
+        if (victim.invulnerableTime <= 10) {
+            lastVolleyHitByVictim.put(key, new LastVolleyHit(gameTime, sourceKey));
+            return;
+        }
+        LastVolleyHit prev = lastVolleyHitByVictim.get(key);
+        if (prev != null && (gameTime - prev.gameTime()) <= 20L && prev.sourceKey() != sourceKey) {
+            victim.invulnerableTime = 0;
+        }
+        lastVolleyHitByVictim.put(key, new LastVolleyHit(gameTime, sourceKey));
+    }
+
+    static long resolveVolleyHitSourceKey(DamageSource source, @Nullable SecondaryEntityTag secTag) {
+        if (secTag != null && secTag.castNonce() != 0L) {
+            return secTag.castNonce();
+        }
+        // 主手全部法术与弹丸共享 sourceKey=0，避免单发散弹/冰雹多弹丸互相清零原版无敌帧
+        return 0L;
     }
 
     private boolean isFiringWeaponWand(Player player) {
@@ -202,6 +409,9 @@ public class NineCalamitiesEventHandler {
     }
 
     boolean isAllowedAttackWeapon(Player player, DamageSource source) {
+        if (resolveSecondaryTagFromDamageSource(source) != null) {
+            return true;
+        }
         if (source.getDirectEntity() instanceof Projectile projectile) {
             Boolean tracked = trackedProjectiles.get(projectile.getUUID());
             if (tracked != null) {
@@ -242,6 +452,9 @@ public class NineCalamitiesEventHandler {
      * @return 是否为 Irons Spells 的伤害
      */
     private static boolean isIronsSpellsDamage(DamageSource source) {
+        if (IronsCompat.isLoaded() && IronsCompat.isIronsSpellDamage(source)) {
+            return true;
+        }
         // 检查伤害类型的注册名是否来自 irons_spellbooks
         ResourceLocation damageTypeLocation = source.typeHolder() == null ? null
                 : source.typeHolder().unwrapKey()
@@ -296,7 +509,7 @@ public class NineCalamitiesEventHandler {
             return;
         }
 
-        // 检查攻击武器（弹射物按生成时记录的发射武器，近战/非弹射物按主手）
+        // 检查攻击武器（弹射物按生成时记录的发射武器，近战/非弹射物按主手，副魔杖生成实体自动放行）
         if (isAllowedAttackWeapon(player, event.getSource())) {
             return;
         }
@@ -308,20 +521,49 @@ public class NineCalamitiesEventHandler {
         GooseAdvancements.trigger(player, GooseAdvancements.NINE_OATHBREAKER);
     }
 
+    /** 仅在攻击未被其他模组（护盾、格挡、无敌阶段等）取消时，于 LOWEST 阶段执行跨魔杖无敌帧隔离。 */
+    @SubscribeEvent(priority = EventPriority.LOWEST)
+    public void onLivingAttackIsolateInvul(LivingAttackEvent event) {
+        Player player = resolveDamagePlayer(event.getSource());
+        if (player == null || player.level().isClientSide() || event.getEntity() == player || event.getEntity() == null
+                || !hasRing(player) || isIronsSpellsDamage(event.getSource())
+                || !isAllowedAttackWeapon(player, event.getSource())) {
+            return;
+        }
+        SecondaryEntityTag secTag = resolveSecondaryTagFromDamageSource(event.getSource());
+        long sourceKey = resolveVolleyHitSourceKey(event.getSource(), secTag);
+        isolateCrossWandInvulnerability(player.getUUID(), event.getEntity(), player.level().getGameTime(), sourceKey);
+    }
+
     /**
-     * 应用伤害加成：基础加成 + 施法加成
-     * 
-     * <p>只有魔杖（或魔杖发出的弹射物）且装备戒指时才应用加成
+     * 应用伤害加成与主副魔杖倍率：
+     * <ul>
+     *   <li>原效果保留叠加：基础加成（魔杖共鸣）+ 施法加成（施法共振）</li>
+     *   <li>主手魔杖乘以 {@code primary_damage_multiplier}（默认 100%）</li>
+     *   <li>悬浮副魔杖（含同步直伤、延迟实体、召唤物）乘以 {@code secondary_damage_multiplier}（默认 50%）</li>
+     * </ul>
      * 
      * @param event 生物伤害事件
      */
     @SubscribeEvent
     public void onLivingDamage(LivingDamageEvent event) {
+        SecondaryEntityTag secTag = resolveSecondaryTagFromDamageSource(event.getSource());
         Player player = resolveDamagePlayer(event.getSource());
-        if (player == null || event.getEntity() == player) {
+
+        // 副魔杖召唤物造成的伤害（source.getEntity() 为召唤物而非玩家）：仍需应用 50% 副魔杖伤害倍率
+        if (player == null) {
+            if (secTag != null && secTag.damageScale() >= 0.0F && Math.abs(secTag.damageScale() - 1.0F) > 1.0E-4F) {
+                event.setAmount(event.getAmount() * secTag.damageScale());
+            }
+            return;
+        }
+        if (event.getEntity() == player) {
             return;
         }
         if (!isAllowedAttackWeapon(player, event.getSource()) || !hasRing(player)) {
+            if (secTag != null && secTag.damageScale() >= 0.0F && Math.abs(secTag.damageScale() - 1.0F) > 1.0E-4F) {
+                event.setAmount(event.getAmount() * secTag.damageScale());
+            }
             return;
         }
 
@@ -331,7 +573,7 @@ public class NineCalamitiesEventHandler {
         // 成就：九杖（魔杖共鸣达到配置上限）
         checkNineWands(player, wandCount, params);
 
-        // 单次计算总加成：基础加成 + 施法加成
+        // 单次计算总加成：基础加成 + 施法加成（保留叠加）
         double baseBonus = getBaseBonusForCount(wandCount, params);
         double castBonus = 0.0D;
         if (getCastBonusRemainingTicks(player) > 0L) {
@@ -339,8 +581,10 @@ public class NineCalamitiesEventHandler {
             castBonus = getSingleCastLayerBonusForCount(wandCount, params) * castLayers;
         }
         double bonus = baseBonus + castBonus;
-        if (bonus > 0.0D) {
-            event.setAmount((float) (event.getAmount() * (1.0D + bonus)));
+        double wandMultiplier = secTag != null ? secTag.damageScale() : params.primaryDamageMultiplier();
+        double finalFactor = (1.0D + Math.max(0.0D, bonus)) * Math.max(0.0D, wandMultiplier);
+        if (Math.abs(finalFactor - 1.0D) > 1.0E-6D) {
+            event.setAmount((float) (event.getAmount() * finalFactor));
         }
     }
 
@@ -377,7 +621,9 @@ public class NineCalamitiesEventHandler {
         if (!isWand(useItem)) {
             return;
         }
-        if (event.castingTime() < charging.castUp(player, useItem)) {
+        int requiredCastUp = NineCalamitiesVolleyManager.resolveChargingCastUp(
+                player, useItem, charging.castUp(player, useItem));
+        if (event.castingTime() < requiredCastUp) {
             return;
         }
         processSpellCast(player, spell, useItem, false);
@@ -452,6 +698,47 @@ public class NineCalamitiesEventHandler {
         syncCastBonusToClient(player, until, currentTypes, version);
     }
 
+    /**
+     * 联合齐射中副魔杖施法时同步叠加「施法共振」，延迟至本波齐射结束统一发一次同步包。
+     */
+    static void recordSpellCastFromVolley(ServerPlayer player, ISpell spell, ItemStack wandStack, boolean forceSync) {
+        if (player == null || spell == null || !isWand(wandStack) || !hasRing(player)) {
+            return;
+        }
+        List<String> previousTypes = getCastBonusTypes(player);
+        List<SpellType> matchedSpellTypes = getMatchingSpellTypes(wandStack, spell);
+        if (matchedSpellTypes.isEmpty()) {
+            return;
+        }
+        long gameTime = player.level().getGameTime();
+        NineCalamitiesConfig.Params params = NineCalamitiesConfig.Params.fromConfig();
+        for (SpellType spellType : matchedSpellTypes) {
+            addCastBonusType(player, spellType);
+        }
+        long until = gameTime + params.castBonusDurationTicks();
+        player.getPersistentData().putLong(CAST_BONUS_UNTIL, until);
+        List<String> currentTypes = getCastBonusTypes(player);
+        if (!previousTypes.equals(currentTypes)) {
+            if (currentTypes.size() >= 3) {
+                GooseAdvancements.trigger(player, GooseAdvancements.NINE_RESONANCE);
+            }
+            checkNineWands(player, getWandTypeCount(player, params), params);
+        }
+        if (forceSync || !previousTypes.equals(currentTypes) || gameTime % 10L == 0L) {
+            DIRTY_CAST_BONUS_SYNC.add(player.getUUID());
+        }
+    }
+
+    static void flushCastBonusSyncIfDirty(ServerPlayer player) {
+        if (player == null || !DIRTY_CAST_BONUS_SYNC.remove(player.getUUID())) {
+            return;
+        }
+        List<String> currentTypes = getCastBonusTypes(player);
+        long until = player.getPersistentData().getLong(CAST_BONUS_UNTIL);
+        long version = nextCastBonusVersion(player);
+        syncCastBonusToClient(player, until, currentTypes, version);
+    }
+
     // ==================== 成就 ====================
 
     /** 快捷栏魔杖种类数达到配置上限时触发成就 */
@@ -516,7 +803,7 @@ public class NineCalamitiesEventHandler {
      * @return 是否为魔杖
      */
     private static boolean isWand(ItemStack stack) {
-        return stack != null && !stack.isEmpty() && stack.getItem() instanceof DarkWand;
+        return stack != null && !stack.isEmpty() && stack.getItem() instanceof IWand;
     }
 
     /**
@@ -689,12 +976,12 @@ public class NineCalamitiesEventHandler {
         }
         
         // 获取魔杖本身的流派（不是聚晶的流派）
-        if (!(wandStack.getItem() instanceof DarkWand darkWand)) {
+        if (!(wandStack.getItem() instanceof IWand wand)) {
             return matchedSpellTypes;
         }
         
         // 检查魔杖的流派类型
-        SpellType wandSpellType = darkWand.getSpellType();
+        SpellType wandSpellType = wand.getSpellType();
         
         // 只有当魔杖流派与施法流派一致时才匹配
         if (wandSpellType != null && wandSpellType == castSpellType) {
@@ -729,16 +1016,11 @@ public class NineCalamitiesEventHandler {
         player.getPersistentData().putLong(DAMAGE_LOCK_MESSAGE_COOLDOWN, 
                 gameTime + DAMAGE_LOCK_MESSAGE_COOLDOWN_TICKS);
         
-        if (player instanceof ServerPlayer serverPlayer
-                && serverPlayer.connection != null
-                && serverPlayer.connection.connection != null) {
+        if (player instanceof ServerPlayer serverPlayer && com.luckgoose.goosecurios.network.PlayerNetworkGuard.isRealClientPlayer(serverPlayer)) {
             Component message = Component.translatable("message.goose_curios.nine_calamities.need_wand")
                     .withStyle(ChatFormatting.RED);
-            ModNetwork.CHANNEL.sendTo(
-                    new ShortStatusMessagePacket(message, DAMAGE_LOCK_MESSAGE_DURATION_TICKS),
-                    serverPlayer.connection.connection,
-                    net.minecraftforge.network.NetworkDirection.PLAY_TO_CLIENT
-            );
+            com.luckgoose.goosecurios.network.PlayerNetworkGuard.sendToPlayer(serverPlayer,
+                    new ShortStatusMessagePacket(message, DAMAGE_LOCK_MESSAGE_DURATION_TICKS));
         }
     }
 
@@ -831,14 +1113,9 @@ public class NineCalamitiesEventHandler {
     }
 
     private static void syncCastBonusToClient(Player player, long until, List<String> types, long version) {
-        if (player instanceof ServerPlayer serverPlayer
-                && serverPlayer.connection != null
-                && serverPlayer.connection.connection != null) {
-            ModNetwork.CHANNEL.sendTo(
-                    new NineCalamitiesCastBonusSyncPacket(until, types, version),
-                    serverPlayer.connection.connection,
-                    net.minecraftforge.network.NetworkDirection.PLAY_TO_CLIENT
-            );
+        if (player instanceof ServerPlayer serverPlayer) {
+            com.luckgoose.goosecurios.network.PlayerNetworkGuard.sendToPlayer(serverPlayer,
+                    new NineCalamitiesCastBonusSyncPacket(until, types, version));
         }
     }
 }

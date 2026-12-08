@@ -35,11 +35,12 @@ public abstract class IaijutsuContainerScreenRightClickMixin<T extends AbstractC
             return;
         }
         Minecraft minecraft = Minecraft.getInstance();
-        if (minecraft.player == null) {
+        if (minecraft.player == null || minecraft.player.isSpectator()) {
             return;
         }
+        boolean isCurioSlot = hoveredSlot instanceof top.theillusivec4.curios.common.inventory.CurioSlot;
         if (hoveredSlot instanceof ResultSlot || hoveredSlot instanceof MerchantResultSlot
-                || !hoveredSlot.mayPickup(minecraft.player)) {
+                || (!isCurioSlot && !hoveredSlot.mayPickup(minecraft.player))) {
             return;
         }
         AbstractContainerScreen<?> screen = (AbstractContainerScreen<?>) (Object) this;

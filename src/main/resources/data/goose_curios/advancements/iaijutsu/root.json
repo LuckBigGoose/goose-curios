@@ -27,6 +27,18 @@
           }
         ]
       }
+    },
+    "has_equipped": {
+      "trigger": "goose_curios:curio_event",
+      "conditions": {
+        "event": "obtain.iaijutsu_ironclad"
+      }
     }
-  }
+  },
+  "requirements": [
+    [
+      "has_item",
+      "has_equipped"
+    ]
+  ]
 }

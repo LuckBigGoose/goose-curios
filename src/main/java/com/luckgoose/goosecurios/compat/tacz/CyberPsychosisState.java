@@ -179,9 +179,13 @@ public class CyberPsychosisState {
         resetChanceIfExpired(uuid, currentTick, getInitialChance());
     }
 
-    /** 检查并使用指定的有效初始概率重置过期状态。 */
+    /** 检查并使用指定的有效初始概率重置过期状态；首枪前随当前幸运值实时同步初始累计分数。 */
     public static void resetChanceIfExpired(UUID uuid, int currentTick, double initialChance) {
         Integer lastTick = LAST_DAMAGE_TICKS.get(uuid);
+        if (lastTick == null) {
+            resetChance(uuid, initialChance);
+            return;
+        }
         int resetAfterTicks = CyberPsychosisConfig.RESET_AFTER_TICKS.get();
         if (CyberPsychosisMath.isExpired(lastTick, currentTick, resetAfterTicks)) {
             resetChance(uuid, initialChance);
@@ -233,6 +237,16 @@ public class CyberPsychosisState {
     public static void clear(UUID uuid) {
         clearEquippedState(uuid);
         EQUIPMENT_REFRESHES.remove(uuid);
+    }
+
+    /** 服务端停止时清空全部静态状态，避免切换存档残留。 */
+    public static void clearAll() {
+        EQUIPPED_COUNTS.clear();
+        EQUIPMENT_REFRESHES.clear();
+        CHANCES.clear();
+        LAST_DAMAGE_TICKS.clear();
+        LAST_SEEN_TICKS.clear();
+        SHOT_CONTEXTS.clear();
     }
 
     private static void clearEquippedState(UUID uuid) {
@@ -333,6 +347,15 @@ public class CyberPsychosisState {
                 luck,
                 CyberPsychosisConfig.LUCK_PER_PENALTY_STEP.get(),
                 CyberPsychosisConfig.INITIAL_CHANCE_REDUCTION_PER_STEP.get());
+    }
+
+    /** 客户端悬浮提示用：按服务端同步参数计算幸运调整量。 */
+    public static double getLuckReduction(double luck, CyberPsychosisConfig.Params params) {
+        CyberPsychosisConfig.Params p = params != null ? params : CyberPsychosisConfig.effective();
+        return CyberPsychosisMath.getLuckAdjustment(
+                luck,
+                p.luckPerPenaltyStep(),
+                p.initialChanceReductionPerStep());
     }
 
     /** 计算幸运值影响后的内部初始分数，允许低于0但不会超过最大爆头概率。 */

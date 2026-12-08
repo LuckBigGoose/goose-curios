@@ -12,6 +12,7 @@ import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.projectile.AbstractArrow;
 import net.minecraft.world.entity.projectile.Projectile;
+import net.minecraft.world.item.ItemStack;
 import net.minecraftforge.fml.ModList;
 import org.jetbrains.annotations.Nullable;
 
@@ -43,7 +44,10 @@ public final class PlaybookStyleResolver {
 
     public static void registerModBridges() {
         if (isModLoaded("goety")) {
-            PlaybookGoetyBridge.registerEvents();
+            try {
+                PlaybookGoetyBridge.registerEvents();
+            } catch (LinkageError | RuntimeException ignored) {
+            }
         }
     }
 
@@ -90,6 +94,24 @@ public final class PlaybookStyleResolver {
         if (isModLoaded("rough_blade") || isModLoaded("legendary_slash")) {
             PlaybookRoughBladeBridge.restoreSwordIntent(player, maxRatio);
         }
+    }
+
+    public static boolean isSlashBladeItem(@Nullable ItemStack stack) {
+        return stack != null && !stack.isEmpty()
+                && isModLoaded("slashblade")
+                && PlaybookSlashBladeBridge.isSlashBladeItem(stack);
+    }
+
+    public static boolean isTaczGunItem(@Nullable ItemStack stack) {
+        return stack != null && !stack.isEmpty()
+                && isModLoaded("tacz")
+                && PlaybookTaczBridge.isTaczGunItem(stack);
+    }
+
+    public static boolean isGoetyWandItem(@Nullable ItemStack stack) {
+        return stack != null && !stack.isEmpty()
+                && isModLoaded("goety")
+                && PlaybookGoetyBridge.isGoetyWandItem(stack);
     }
 
     public static Classification classify(ServerPlayer player,
@@ -139,7 +161,8 @@ public final class PlaybookStyleResolver {
         }
 
         // 4. 居合（拔刀剑及其全部附属斩击与幻影剑）
-        if (isModLoaded("slashblade") && PlaybookSlashBladeBridge.isSlashBladeDamage(player, source)) {
+        if (isModLoaded("slashblade")
+                && PlaybookSlashBladeBridge.isSlashBladeDamage(player, source, data, nowTick, target.getId(), consumeMeleeToken)) {
             return Classification.active(CombatStyle.SLASHBLADE);
         }
 
@@ -160,14 +183,16 @@ public final class PlaybookStyleResolver {
         }
         if (direct == player) {
             if (isModLoaded("slashblade") && PlaybookSlashBladeBridge.isHoldingSlashBlade(player)) {
-                // 断刀状态下的拔刀剑平砍不计入有效剧目
+                // 断刀状态或未持有效攻击凭据的被动追伤不计入有效居合剧目
                 return Classification.PASSIVE;
             }
-            boolean validSwing = consumeMeleeToken
-                    ? data.consumeValidMeleeSwing(nowTick, target.getId())
-                    : data.hasValidMeleeSwing(nowTick);
-            if (validSwing) {
-                return Classification.active(CombatStyle.VANILLA_MELEE);
+            if (source.is(DamageTypes.PLAYER_ATTACK)) {
+                boolean validSwing = consumeMeleeToken
+                        ? data.consumeValidMeleeSwing(nowTick, target.getId())
+                        : data.hasValidMeleeSwing(nowTick);
+                if (validSwing) {
+                    return Classification.active(CombatStyle.VANILLA_MELEE);
+                }
             }
             // 无真实挥砍令牌的 playerAttack（月之石/星月遗物被动追伤，或同帧横扫次要目标）继承当前乘区但不乱序
             return Classification.PASSIVE;

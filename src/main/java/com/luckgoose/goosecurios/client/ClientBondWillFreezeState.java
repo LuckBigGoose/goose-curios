@@ -2,7 +2,7 @@ package com.luckgoose.goosecurios.client;
 
 import com.luckgoose.goosecurios.mixin.client.AnimationStateAccessor;
 import com.luckgoose.goosecurios.mixin.client.EnderDragonAccessor;
-import com.luckgoose.goosecurios.mixin.client.SlimeClientAccessor;
+import com.luckgoose.goosecurios.mixin.SlimeAccessor;
 import com.luckgoose.goosecurios.mixin.client.WalkAnimationStateAccessor;
 import com.luckgoose.goosecurios.mixin.client.WardenClientAccessor;
 import net.minecraft.client.Minecraft;
@@ -361,12 +361,12 @@ public final class ClientBondWillFreezeState {
 
     public record SlimeSnapshot(float squish, float oSquish, float targetSquish) {
         public static SlimeSnapshot capture(Slime slime) {
-            SlimeClientAccessor accessor = (SlimeClientAccessor) slime;
+            SlimeAccessor accessor = (SlimeAccessor) slime;
             return new SlimeSnapshot(accessor.goose_curios$getSquish(), accessor.goose_curios$getOSquish(), accessor.goose_curios$getTargetSquish());
         }
 
         public void apply(Slime slime) {
-            SlimeClientAccessor accessor = (SlimeClientAccessor) slime;
+            SlimeAccessor accessor = (SlimeAccessor) slime;
             accessor.goose_curios$setSquish(squish);
             accessor.goose_curios$setOSquish(oSquish);
             accessor.goose_curios$setTargetSquish(targetSquish);

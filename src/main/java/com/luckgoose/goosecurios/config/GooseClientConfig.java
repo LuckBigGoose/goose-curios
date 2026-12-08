@@ -13,8 +13,9 @@ public class GooseClientConfig {
 
     public static final ForgeConfigSpec.BooleanValue BOND_WILL_HEADSHOT_GUIDE;
     public static final ForgeConfigSpec.DoubleValue BOND_WILL_HEADSHOT_GUIDE_MAX_DISTANCE;
-    public static final ForgeConfigSpec.IntValue NINE_CALAMITIES_HUD_X;
-    public static final ForgeConfigSpec.IntValue NINE_CALAMITIES_HUD_Y;
+    public static final ForgeConfigSpec.BooleanValue NINE_CALAMITIES_HUD_ENABLED;
+    public static final ForgeConfigSpec.BooleanValue NINE_CALAMITIES_VFX_ENABLED;
+    public static final ForgeConfigSpec.IntValue NINE_CALAMITIES_HUD_Y_OFFSET;
     public static final ForgeConfigSpec.BooleanValue IAIJUTSU_HUD_ENABLED;
     public static final ForgeConfigSpec.BooleanValue IAIJUTSU_VFX_ENABLED;
     public static final ForgeConfigSpec.BooleanValue IAIJUTSU_TARGET_ECHO_ENABLED;
@@ -37,8 +38,9 @@ public class GooseClientConfig {
         BOND_WILL_HEADSHOT_GUIDE_MAX_DISTANCE = builder.defineInRange("headshot_guide_max_distance", 80.0D, 1.0D, 256.0D);
         builder.pop();
         builder.push("nine_calamities");
-        NINE_CALAMITIES_HUD_X = builder.defineInRange("hud_x", 6, 0, 10000);
-        NINE_CALAMITIES_HUD_Y = builder.defineInRange("hud_y", 22, 0, 10000);
+        NINE_CALAMITIES_HUD_ENABLED = builder.define("hud_enabled", true);
+        NINE_CALAMITIES_VFX_ENABLED = builder.define("vfx_enabled", true);
+        NINE_CALAMITIES_HUD_Y_OFFSET = builder.defineInRange("hud_y_offset", 0, -200, 200);
         builder.pop();
         builder.push("iaijutsu_ironclad");
         IAIJUTSU_HUD_ENABLED = builder.define("hud_enabled", true);

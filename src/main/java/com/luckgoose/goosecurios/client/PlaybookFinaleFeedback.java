@@ -1,6 +1,5 @@
 package com.luckgoose.goosecurios.client;
 
-import com.luckgoose.goosecurios.config.GooseClientConfig;
 import com.luckgoose.goosecurios.mixin.client.PostChainAccessor;
 import com.mojang.blaze3d.shaders.Uniform;
 import com.mojang.blaze3d.systems.RenderSystem;
@@ -114,7 +113,7 @@ public final class PlaybookFinaleFeedback {
     }
 
     public static void triggerUnfurl(Vec3 center) {
-        if (!GooseClientConfig.PLAYBOOK_VFX_ENABLED.get()) {
+        if (!PlaybookClientDisplay.isFinaleScreenFeedbackEnabled()) {
             return;
         }
         float dist = resolveDistanceFactor(center);
@@ -128,7 +127,7 @@ public final class PlaybookFinaleFeedback {
     }
 
     public static void triggerMaskFlip(Vec3 center) {
-        if (!GooseClientConfig.PLAYBOOK_VFX_ENABLED.get()) {
+        if (!PlaybookClientDisplay.isFinaleScreenFeedbackEnabled()) {
             return;
         }
         float dist = resolveDistanceFactor(center);
@@ -139,7 +138,7 @@ public final class PlaybookFinaleFeedback {
     }
 
     public static void triggerRetractAnticipation(Vec3 center, int flippedCount) {
-        if (!GooseClientConfig.PLAYBOOK_VFX_ENABLED.get() || flippedCount <= 0) {
+        if (!PlaybookClientDisplay.isFinaleScreenFeedbackEnabled() || flippedCount <= 0) {
             return;
         }
         float dist = resolveDistanceFactor(center);
@@ -153,7 +152,7 @@ public final class PlaybookFinaleFeedback {
     }
 
     public static void triggerRetractSnap(Vec3 center, int flippedCount) {
-        if (!GooseClientConfig.PLAYBOOK_VFX_ENABLED.get() || flippedCount <= 0) {
+        if (!PlaybookClientDisplay.isFinaleScreenFeedbackEnabled() || flippedCount <= 0) {
             return;
         }
         float dist = resolveDistanceFactor(center);

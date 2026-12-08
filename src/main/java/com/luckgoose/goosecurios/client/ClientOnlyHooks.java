@@ -24,6 +24,7 @@ public final class ClientOnlyHooks {
 
     public static int getLovinsWrathWrath() { return LovinsWrathClientState.wrath(); }
     public static int getLovinsWrathCompleted() { return LovinsWrathClientState.completed(); }
+    public static boolean isIaijutsuEquipped() { return IaijutsuClientDisplay.isEquipped(); }
 
     public static int getNineCalamitiesWandTypeCount() {
         Player player = Minecraft.getInstance().player;

@@ -77,7 +77,10 @@ public final class PlaybookState {
             double finaleManaRestoreRatio,
             int finaleSoulRestoreAmount,
             double minMeleeAttackStrength,
-            double minArrowSpeed
+            double minArrowSpeed,
+            boolean quickSwapNoWindupEnabled,
+            Tier quickSwapMinTier,
+            int quickSwapWindowTicks
     ) {
         public static Params defaults() {
             return new Params(
@@ -88,7 +91,8 @@ public final class PlaybookState {
                     120, 2.0D, 0.25D,
                     0.25D, 0.30D, 0.40D, 0.55D,
                     1.20D, 160, 0.25D, 250,
-                    0.80D, 1.20D
+                    0.80D, 1.20D,
+                    true, Tier.A, 120
             );
         }
 
@@ -131,7 +135,10 @@ public final class PlaybookState {
                         ThousandMasksConfig.FINALE_MANA_RESTORE_RATIO.get(),
                         ThousandMasksConfig.FINALE_SOUL_RESTORE_AMOUNT.get(),
                         ThousandMasksConfig.MIN_MELEE_ATTACK_STRENGTH.get(),
-                        ThousandMasksConfig.MIN_ARROW_SPEED.get()
+                        ThousandMasksConfig.MIN_ARROW_SPEED.get(),
+                        ThousandMasksConfig.QUICK_SWAP_NO_WINDUP_ENABLED.get(),
+                        ThousandMasksConfig.QUICK_SWAP_MIN_TIER.get(),
+                        ThousandMasksConfig.QUICK_SWAP_WINDOW_TICKS.get()
                 );
                 cachedServerParams = new CachedConfigParams(availableStyles, loaded);
                 return loaded;
@@ -219,6 +226,19 @@ public final class PlaybookState {
         private long speedBoostUntilTick;
         private double speedBoostAmount;
 
+        // 切招无攻击前摇充能（单次消耗，仅对不同于 currentStyle 的流派生效）
+        private boolean quickSwapReady;
+        private long quickSwapExpireTick;
+        // 刚刚消耗无前摇出手的目标流派令牌（放行 1~5 tick 极速瞬切免受 6 tick 防抖吞伤，仅拦截同帧双伤）
+        @Nullable
+        private CombatStyle pendingQuickSwapStyle;
+        private long pendingQuickSwapUntilTick;
+
+        // 玩家面部当前展示的 3D 戏剧脸谱流派（-1 为素面；保留至卸下或切换流派，避免脱战衰减瞬间切回）
+        private int wornMaskStyleOrdinal = -1;
+        // 缓存当前佩戴千面戏谱的设置位掩码（用于卸下瞬间仍遵守原饰品的变身/音效开关）
+        private int equippedSettingsMask = PlaybookSettings.DEFAULT_MASK;
+
         public PlayerData() {
             Arrays.fill(litStyleOrder, -1);
         }
@@ -244,6 +264,8 @@ public final class PlaybookState {
             clearPendingEcho();
             speedBoostUntilTick = 0L;
             speedBoostAmount = 0.0D;
+            clearQuickSwap();
+            clearPendingQuickSwap();
         }
 
         public void recordValidMeleeSwing(long tick, int targetEntityId) {
@@ -293,12 +315,85 @@ public final class PlaybookState {
             this.speedBoostAmount = Math.max(this.speedBoostAmount, bonus);
         }
 
+        public int wornMaskStyleOrdinal() {
+            return wornMaskStyleOrdinal;
+        }
+
+        public void setWornMaskStyleOrdinal(int styleOrdinal) {
+            this.wornMaskStyleOrdinal = styleOrdinal;
+        }
+
+        public void resetWornMask() {
+            this.wornMaskStyleOrdinal = -1;
+        }
+
+        public int equippedSettingsMask() {
+            return equippedSettingsMask;
+        }
+
+        public void setEquippedSettingsMask(int mask) {
+            this.equippedSettingsMask = mask & PlaybookSettings.VALID_MASK;
+        }
+
         public double activeSpeedBoost(long nowTick) {
             if (nowTick < this.speedBoostUntilTick) {
                 return this.speedBoostAmount;
             }
             this.speedBoostAmount = 0.0D;
             return 0.0D;
+        }
+
+        public void armQuickSwap(long nowTick, Params params) {
+            if (params.quickSwapNoWindupEnabled()
+                    && params.quickSwapWindowTicks() > 0
+                    && this.currentStyle != null
+                    && this.tier.ordinal() >= params.quickSwapMinTier().ordinal()) {
+                this.quickSwapReady = true;
+                this.quickSwapExpireTick = nowTick + params.quickSwapWindowTicks();
+            } else {
+                clearQuickSwap();
+            }
+        }
+
+        public boolean isQuickSwapReady(long nowTick) {
+            return this.quickSwapReady && this.currentStyle != null && nowTick < this.quickSwapExpireTick;
+        }
+
+        public boolean canQuickSwapTo(@Nullable CombatStyle targetStyle, long nowTick) {
+            return targetStyle != null && isQuickSwapReady(nowTick) && targetStyle != this.currentStyle;
+        }
+
+        public int remainingQuickSwapTicks(long nowTick) {
+            if (!isQuickSwapReady(nowTick)) {
+                return 0;
+            }
+            return (int) Math.max(0L, this.quickSwapExpireTick - nowTick);
+        }
+
+        public boolean consumeQuickSwap(@Nullable CombatStyle targetStyle, long nowTick) {
+            if (!canQuickSwapTo(targetStyle, nowTick)) {
+                return false;
+            }
+            clearQuickSwap();
+            this.pendingQuickSwapStyle = targetStyle;
+            this.pendingQuickSwapUntilTick = nowTick + 20L;
+            return true;
+        }
+
+        public boolean isPendingQuickSwapHit(@Nullable CombatStyle incomingStyle, long nowTick) {
+            return incomingStyle != null
+                    && this.pendingQuickSwapStyle == incomingStyle
+                    && nowTick <= this.pendingQuickSwapUntilTick;
+        }
+
+        public void clearPendingQuickSwap() {
+            this.pendingQuickSwapStyle = null;
+            this.pendingQuickSwapUntilTick = 0L;
+        }
+
+        public void clearQuickSwap() {
+            this.quickSwapReady = false;
+            this.quickSwapExpireTick = 0L;
         }
 
         private void lightMask(CombatStyle style) {
@@ -403,6 +498,55 @@ public final class PlaybookState {
     @Nullable
     private static volatile Params clientParams;
 
+    // 客户端本地玩家切招无前摇状态镜像（由 PlaybookClientDisplay 同步与每 tick 维护，供双端通用 Mixin 无反射读取）
+    private static volatile boolean clientLocalEquipped;
+    private static volatile int clientLocalCurrentStyleOrdinal = -1;
+    private static volatile boolean clientLocalQuickSwapReady;
+    private static volatile int clientLocalQuickSwapTicks;
+
+    public static void syncClientLocalQuickSwap(boolean equipped, int currentStyleOrdinal,
+                                                boolean quickSwapReady, int quickSwapTicks) {
+        clientLocalEquipped = equipped;
+        clientLocalCurrentStyleOrdinal = equipped ? currentStyleOrdinal : -1;
+        boolean active = equipped && quickSwapReady && quickSwapTicks > 0 && currentStyleOrdinal >= 0;
+        clientLocalQuickSwapReady = active;
+        clientLocalQuickSwapTicks = active ? quickSwapTicks : 0;
+    }
+
+    public static void tickClientLocalQuickSwap() {
+        if (clientLocalQuickSwapTicks > 0) {
+            clientLocalQuickSwapTicks--;
+            if (clientLocalQuickSwapTicks <= 0) {
+                clientLocalQuickSwapTicks = 0;
+                clientLocalQuickSwapReady = false;
+            }
+        }
+    }
+
+    public static void clearClientLocalQuickSwap() {
+        clientLocalEquipped = false;
+        clientLocalCurrentStyleOrdinal = -1;
+        clientLocalQuickSwapReady = false;
+        clientLocalQuickSwapTicks = 0;
+    }
+
+    public static boolean isClientLocalQuickSwapReadyFor(@Nullable CombatStyle targetStyle) {
+        if (!clientLocalEquipped || !clientLocalQuickSwapReady || clientLocalQuickSwapTicks <= 0 || targetStyle == null) {
+            return false;
+        }
+        int curOrd = clientLocalCurrentStyleOrdinal;
+        return curOrd >= 0 && curOrd != targetStyle.ordinal();
+    }
+
+    public static boolean consumeClientLocalQuickSwap(@Nullable CombatStyle targetStyle) {
+        if (!isClientLocalQuickSwapReadyFor(targetStyle)) {
+            return false;
+        }
+        clientLocalQuickSwapReady = false;
+        clientLocalQuickSwapTicks = 0;
+        return true;
+    }
+
     public static void invalidateConfigCache() {
         cachedServerParams = null;
     }
@@ -463,6 +607,8 @@ public final class PlaybookState {
             PlayerData data = PLAYER_DATA.get(playerUuid);
             if (data != null) {
                 data.resetAll();
+                data.resetWornMask();
+                data.setEquippedSettingsMask(PlaybookSettings.DEFAULT_MASK);
             }
         }
     }
@@ -522,6 +668,17 @@ public final class PlaybookState {
             }
         }
 
+        // 切招无前摇超时或阶位跌破配置门槛时主动失效（客户端本地同步递减倒计时，无需自然过期时强制跳变同步）
+        if (data.quickSwapReady && (!params.quickSwapNoWindupEnabled()
+                || data.currentStyle == null
+                || nowTick >= data.quickSwapExpireTick
+                || data.tier.ordinal() < params.quickSwapMinTier().ordinal())) {
+            data.clearQuickSwap();
+        }
+        if (data.pendingQuickSwapStyle != null && nowTick > data.pendingQuickSwapUntilTick) {
+            data.clearPendingQuickSwap();
+        }
+
         return changed;
     }
 
@@ -547,7 +704,8 @@ public final class PlaybookState {
             return false;
         }
         if (incomingStyle != data.currentStyle) {
-            if ((nowTick - data.styleEnteredTick) >= params.minSwitchTicks()) {
+            if ((nowTick - data.styleEnteredTick) >= params.minSwitchTicks()
+                    || (nowTick > data.styleEnteredTick && data.isPendingQuickSwapHit(incomingStyle, nowTick))) {
                 return false;
             }
             return data.sameStyleActs > params.graceSameStyleActs();
@@ -567,7 +725,10 @@ public final class PlaybookState {
         if (incomingStyle == data.currentStyle) {
             return false;
         }
-        return (nowTick - data.styleEnteredTick) >= params.minSwitchTicks();
+        if ((nowTick - data.styleEnteredTick) >= params.minSwitchTicks()) {
+            return true;
+        }
+        return nowTick > data.styleEnteredTick && data.isPendingQuickSwapHit(incomingStyle, nowTick);
     }
 
     /**
@@ -593,17 +754,21 @@ public final class PlaybookState {
 
         // 1. 处于 SSS 返场独奏期间：免疫审美疲劳，全流派锁定 SSS 乘区
         if (data.isEncoreActive(nowTick)) {
+            boolean passedDebounce = (nowTick - data.styleEnteredTick) >= params.minSwitchTicks()
+                    || (nowTick > data.styleEnteredTick && data.isPendingQuickSwapHit(style, nowTick));
             boolean switchedInEncore = data.currentStyle != null
                     && style != data.currentStyle
-                    && (nowTick - data.styleEnteredTick) >= params.minSwitchTicks();
+                    && passedDebounce;
             if (data.currentStyle == null || switchedInEncore) {
                 data.twoActsAgoStyle = data.previousStyle;
                 data.previousStyle = data.currentStyle;
                 data.currentStyle = style;
                 data.currentActStartTick = nowTick;
                 data.styleEnteredTick = nowTick;
+                data.clearPendingQuickSwap();
             }
             recordPeakSample(data, rawPrePlaybookDamage, targetMaxHealth, nowTick, params);
+            data.armQuickSwap(nowTick, params);
             float mult = (float) (1.0D + params.tierSssBonus());
             return new HitEvaluation(mult, false, switchedInEncore, false, Tier.SSS, 0.0F, 0.0F, targetEntityId);
         }
@@ -616,6 +781,7 @@ public final class PlaybookState {
             data.sameStyleActs = 1;
             data.lightMask(style);
             recordPeakSample(data, rawPrePlaybookDamage, targetMaxHealth, nowTick, params);
+            data.armQuickSwap(nowTick, params);
             float mult = (float) (1.0D + params.bonusForTier(data.tier));
             return new HitEvaluation(mult, false, false, false, data.tier, 0.0F, 0.0F, targetEntityId);
         }
@@ -638,6 +804,10 @@ public final class PlaybookState {
             }
 
             if (data.sameStyleActs > params.graceSameStyleActs()) {
+                // 审美疲劳下复读不再刷新瞬切窗；若阶位已跌破门槛则立刻失效
+                if (data.tier.ordinal() < params.quickSwapMinTier().ordinal()) {
+                    data.clearQuickSwap();
+                }
                 int overstay = data.sameStyleActs - params.graceSameStyleActs();
                 float fatigueMult = (float) Math.max(
                         params.minFatigueMultiplier(),
@@ -647,18 +817,21 @@ public final class PlaybookState {
             }
 
             recordPeakSample(data, rawPrePlaybookDamage, targetMaxHealth, nowTick, params);
+            data.armQuickSwap(nowTick, params);
             float mult = (float) (1.0D + params.bonusForTier(data.tier));
             return new HitEvaluation(mult, false, false, false, data.tier, 0.0F, 0.0F, targetEntityId);
         }
 
-        // 4. 不同流派命中：若处于极短防抖间隔内（同帧双伤），仅继承当前乘区而不切幕
-        if ((nowTick - data.styleEnteredTick) < params.minSwitchTicks()) {
+        // 4. 不同流派命中：若处于极短防抖间隔内（同帧双伤），仅继承当前乘区而不切幕（显式瞬切首招仅防同帧）
+        boolean bypassDebounce = nowTick > data.styleEnteredTick && data.isPendingQuickSwapHit(style, nowTick);
+        if (!bypassDebounce && (nowTick - data.styleEnteredTick) < params.minSwitchTicks()) {
             float mult = currentPassiveMultiplier(data, nowTick, params);
             boolean fatigued = data.sameStyleActs > params.graceSameStyleActs();
             return new HitEvaluation(mult, fatigued, false, false, data.tier, 0.0F, 0.0F, targetEntityId);
         }
 
         // 5. 正式触发【千面变奏】切幕！
+        data.clearPendingQuickSwap();
         CombatStyle oldPrevious = data.previousStyle;
         CombatStyle oldCurrent = data.currentStyle;
         data.twoActsAgoStyle = oldPrevious;
@@ -690,6 +863,7 @@ public final class PlaybookState {
                 );
             }
             float sssMult = (float) (1.0D + params.tierSssBonus());
+            data.armQuickSwap(nowTick, params);
             return new HitEvaluation(
                     sssMult, false, true, canTriggerFinaleReward,
                     Tier.SSS, 0.0F, finaleBurst, targetEntityId
@@ -717,6 +891,8 @@ public final class PlaybookState {
                 case A, S, SS, SSS -> Tier.S;
             };
         }
+
+        data.armQuickSwap(nowTick, params);
 
         float mult = (float) (1.0D + params.bonusForTier(data.tier));
         float echoFloor = 0.0F;

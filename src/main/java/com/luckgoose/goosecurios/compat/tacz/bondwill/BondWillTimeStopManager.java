@@ -131,7 +131,7 @@ public final class BondWillTimeStopManager {
 
     public static void syncToTracker(ServerPlayer player, Entity entity) {
         if (shouldCancelEntityTick(entity)) {
-            ModNetwork.CHANNEL.send(PacketDistributor.PLAYER.with(() -> player), freezePacket(entity, true));
+            ModNetwork.sendToPlayer(player, freezePacket(entity, true));
         }
     }
 

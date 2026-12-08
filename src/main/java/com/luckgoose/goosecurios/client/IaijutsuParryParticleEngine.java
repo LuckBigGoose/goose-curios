@@ -362,84 +362,88 @@ public final class IaijutsuParryParticleEngine {
         );
 
         poseStack.pushPose();
-        Matrix4f mat = poseStack.last().pose();
-        Tesselator tess = Tesselator.getInstance();
-        BufferBuilder buf = tess.getBuilder();
+        try {
+            Matrix4f mat = poseStack.last().pose();
+            Tesselator tess = Tesselator.getInstance();
+            BufferBuilder buf = tess.getBuilder();
 
-        RenderSystem.disableCull();
-        RenderSystem.enableDepthTest();
-        RenderSystem.depthMask(false);
-        RenderSystem.enableBlend();
-        // 使用源透明叠加混合（SRC_ALPHA, ONE），自带金属炽白高光辉光感且兼容全部显卡与优化模组
-        RenderSystem.blendFunc(GlStateManager.SourceFactor.SRC_ALPHA, GlStateManager.DestFactor.ONE);
-        RenderSystem.setShader(GameRenderer::getPositionTexColorShader);
+            RenderSystem.disableCull();
+            RenderSystem.enableDepthTest();
+            RenderSystem.depthMask(false);
+            RenderSystem.enableBlend();
+            // 使用源透明叠加混合（SRC_ALPHA, ONE），自带金属炽白高光辉光感且兼容全部显卡与优化模组
+            RenderSystem.blendFunc(GlStateManager.SourceFactor.SRC_ALPHA, GlStateManager.DestFactor.ONE);
+            RenderSystem.setShaderColor(1.0F, 1.0F, 1.0F, 1.0F);
+            RenderSystem.setShader(GameRenderer::getPositionTexColorShader);
 
-        // 1. 中心十字闪光
-        if (!FLASHES.isEmpty()) {
-            RenderSystem.setShaderTexture(0, TEX_CLASH_FLASH);
-            buf.begin(VertexFormat.Mode.QUADS, DefaultVertexFormat.POSITION_TEX_COLOR);
-            for (ClashFlash flash : FLASHES) {
-                flash.render(mat, buf, camPos, partialTick);
-            }
-            tess.end();
-        }
-
-        // 2. 3D 倾角十字刀芒与斩风冲击环
-        if (!BURSTS.isEmpty()) {
-            for (ClashBurst burst : BURSTS) {
-                burst.render(mat, tess, buf, camPos, partialTick);
-            }
-        }
-
-        // 3. 物理反弹流光弹头与逐段冷却拖尾
-        if (!STREAKS.isEmpty()) {
-            RenderSystem.setShaderTexture(0, TEX_STREAK_HEAD);
-            buf.begin(VertexFormat.Mode.QUADS, DefaultVertexFormat.POSITION_TEX_COLOR);
-            for (StreakSpark streak : STREAKS) {
-                streak.render(mat, buf, camPos, partialTick);
-            }
-            tess.end();
-        }
-
-        // 4. 速度拉伸弹跳熔融火星
-        if (!EMBERS.isEmpty()) {
-            RenderSystem.setShaderTexture(0, TEX_EMBER_SHARD);
-            buf.begin(VertexFormat.Mode.QUADS, DefaultVertexFormat.POSITION_TEX_COLOR);
-            for (EmberShard ember : EMBERS) {
-                ember.render(mat, buf, camPos, partialTick);
-            }
-            tess.end();
-        }
-
-        // 5. 4 帧跳变自旋星火
-        if (!GLINTS.isEmpty()) {
-            for (int frame = 0; frame < 4; frame++) {
-                boolean any = false;
-                for (SpinningGlint sp : GLINTS) {
-                    if (sp.frame == frame) {
-                        any = true;
-                        break;
-                    }
-                }
-                if (!any) {
-                    continue;
-                }
-                RenderSystem.setShaderTexture(0, TEX_GLINTS[frame]);
+            // 1. 中心十字闪光
+            if (!FLASHES.isEmpty()) {
+                RenderSystem.setShaderTexture(0, TEX_CLASH_FLASH);
                 buf.begin(VertexFormat.Mode.QUADS, DefaultVertexFormat.POSITION_TEX_COLOR);
-                for (SpinningGlint sp : GLINTS) {
-                    if (sp.frame == frame) {
-                        sp.render(mat, buf, camPos, partialTick);
-                    }
+                for (ClashFlash flash : FLASHES) {
+                    flash.render(mat, buf, camPos, partialTick);
                 }
                 tess.end();
             }
-        }
 
-        RenderSystem.depthMask(true);
-        RenderSystem.enableCull();
-        RenderSystem.defaultBlendFunc();
-        RenderSystem.disableBlend();
-        poseStack.popPose();
+            // 2. 3D 倾角十字刀芒与斩风冲击环
+            if (!BURSTS.isEmpty()) {
+                for (ClashBurst burst : BURSTS) {
+                    burst.render(mat, tess, buf, camPos, partialTick);
+                }
+            }
+
+            // 3. 物理反弹流光弹头与逐段冷却拖尾
+            if (!STREAKS.isEmpty()) {
+                RenderSystem.setShaderTexture(0, TEX_STREAK_HEAD);
+                buf.begin(VertexFormat.Mode.QUADS, DefaultVertexFormat.POSITION_TEX_COLOR);
+                for (StreakSpark streak : STREAKS) {
+                    streak.render(mat, buf, camPos, partialTick);
+                }
+                tess.end();
+            }
+
+            // 4. 速度拉伸弹跳熔融火星
+            if (!EMBERS.isEmpty()) {
+                RenderSystem.setShaderTexture(0, TEX_EMBER_SHARD);
+                buf.begin(VertexFormat.Mode.QUADS, DefaultVertexFormat.POSITION_TEX_COLOR);
+                for (EmberShard ember : EMBERS) {
+                    ember.render(mat, buf, camPos, partialTick);
+                }
+                tess.end();
+            }
+
+            // 5. 4 帧跳变自旋星火
+            if (!GLINTS.isEmpty()) {
+                for (int frame = 0; frame < 4; frame++) {
+                    boolean any = false;
+                    for (SpinningGlint sp : GLINTS) {
+                        if (sp.frame == frame) {
+                            any = true;
+                            break;
+                        }
+                    }
+                    if (!any) {
+                        continue;
+                    }
+                    RenderSystem.setShaderTexture(0, TEX_GLINTS[frame]);
+                    buf.begin(VertexFormat.Mode.QUADS, DefaultVertexFormat.POSITION_TEX_COLOR);
+                    for (SpinningGlint sp : GLINTS) {
+                        if (sp.frame == frame) {
+                            sp.render(mat, buf, camPos, partialTick);
+                        }
+                    }
+                    tess.end();
+                }
+            }
+        } finally {
+            RenderSystem.depthMask(true);
+            RenderSystem.enableCull();
+            RenderSystem.defaultBlendFunc();
+            RenderSystem.disableBlend();
+            RenderSystem.setShaderColor(1.0F, 1.0F, 1.0F, 1.0F);
+            poseStack.popPose();
+        }
     }
 
     // ===================== 物理与色温插值工具 =====================

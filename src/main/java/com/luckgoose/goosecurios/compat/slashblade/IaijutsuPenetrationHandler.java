@@ -56,6 +56,8 @@ public final class IaijutsuPenetrationHandler {
     private static final ResourceLocation EEEAB_GENERAL_UNRESISTANT_ID = new ResourceLocation("eeeabsmobs", "general_unresistant_to");
     private static final ResourceLocation EEEAB_MAGIC_UNRESISTANT_ID = new ResourceLocation("eeeabsmobs", "magic_unresistant_to");
     private static final ResourceLocation GOETY_APOSTLE_ID = new ResourceLocation("goety", "apostle");
+    private static final ResourceLocation REVELATIONFIX_APOSTLE_SERVANT_ID = new ResourceLocation("revelationfix", "apostle_servant");
+    private static final String GOETY_APOSTLE_CLASS = "com.Polarice3.Goety.common.entities.boss.Apostle";
     private static final ResourceLocation PURE_RESISTANCE_EFFECT_ID = new ResourceLocation("enigmaticaddons", "pure_resistance");
     private static final ResourceLocation OAKSKIN_EFFECT_ID = new ResourceLocation("irons_spellbooks", "oakskin");
     private static final float RESIDUAL_LOSS_TOLERANCE = 0.25F;
@@ -191,6 +193,7 @@ public final class IaijutsuPenetrationHandler {
 
         boolean reachedLivingHurt;
         boolean reachedActuallyHurt;
+        int reentrantDepth;
         boolean postLivingDamageCaptured;
         float postLivingDamageAmount;
         float preSetHealth;
@@ -224,9 +227,9 @@ public final class IaijutsuPenetrationHandler {
 
     private static final class MagicAbsorbSwap {
         final LivingEntity entity;
-        final MobEffectInstance original;
+        @Nullable final MobEffectInstance original;
 
-        MagicAbsorbSwap(LivingEntity entity, MobEffectInstance original) {
+        MagicAbsorbSwap(LivingEntity entity, @Nullable MobEffectInstance original) {
             this.entity = entity;
             this.original = original;
         }
@@ -234,29 +237,58 @@ public final class IaijutsuPenetrationHandler {
 
     private static final class PlayerAttackFrame {
         final ServerPlayer attacker;
-        final LivingEntity target;
-        final GuardGrade grade;
-        final PenetrationPolicy policy;
+        @Nullable final Entity rawTarget;
+        @Nullable final LivingEntity target;
+        @Nullable final GuardGrade grade;
+        @Nullable final PenetrationPolicy policy;
+        final boolean active;
         final boolean fullTier;
         final boolean targetProtected;
         final float preHealth;
         boolean sawCounterHurt;
 
-        PlayerAttackFrame(ServerPlayer attacker, LivingEntity target, GuardGrade grade, PenetrationPolicy policy) {
+        PlayerAttackFrame(ServerPlayer attacker, @Nullable Entity rawTarget, LivingEntity target,
+                          @Nullable Entity canonicalAttacker, GuardGrade grade, PenetrationPolicy policy) {
             this.attacker = attacker;
+            this.rawTarget = rawTarget;
             this.target = target;
             this.grade = grade;
             this.policy = policy;
+            this.active = true;
             this.fullTier = policy.isFullTier(grade);
-            this.targetProtected = isTargetProtectedForAttacker(target, attacker, policy);
+            this.targetProtected = isTargetProtectedForAttacker(target, canonicalAttacker != null ? canonicalAttacker : attacker, policy);
             this.preHealth = target.getHealth();
         }
+
+        PlayerAttackFrame(ServerPlayer attacker, @Nullable Entity rawTarget) {
+            this.attacker = attacker;
+            this.rawTarget = rawTarget;
+            this.target = null;
+            this.grade = null;
+            this.policy = null;
+            this.active = false;
+            this.fullTier = false;
+            this.targetProtected = true;
+            this.preHealth = 0.0F;
+        }
+    }
+
+    private record ProtectedPlayerFrame(Player player, boolean protectedHurt) {
+    }
+
+    private record ApostleInvulFrame(
+            LivingEntity apostle,
+            boolean bypassed,
+            int savedModdedInvul,
+            int savedObsidianInvul) {
     }
 
     private static final ThreadLocal<ArrayDeque<HurtFrame>> ACTIVE_FRAMES = ThreadLocal.withInitial(ArrayDeque::new);
     private static final ThreadLocal<ArrayDeque<MagicAbsorbSwap>> MAGIC_SWAPS = ThreadLocal.withInitial(ArrayDeque::new);
     private static final ThreadLocal<ArrayDeque<PlayerAttackFrame>> PLAYER_ATTACK_FRAMES = ThreadLocal.withInitial(ArrayDeque::new);
-    private static final ThreadLocal<ArrayDeque<Player>> PROTECTED_PLAYER_HURT_STACK = ThreadLocal.withInitial(ArrayDeque::new);
+    private static final ThreadLocal<ArrayDeque<ProtectedPlayerFrame>> PROTECTED_PLAYER_HURT_STACK = ThreadLocal.withInitial(ArrayDeque::new);
+    private static final ThreadLocal<ArrayDeque<ApostleInvulFrame>> APOSTLE_HURT_INVUL_STACK = ThreadLocal.withInitial(ArrayDeque::new);
+    private static final ThreadLocal<ArrayDeque<ApostleInvulFrame>> APOSTLE_ACTUALLY_HURT_INVUL_STACK = ThreadLocal.withInitial(ArrayDeque::new);
     private static final ThreadLocal<Integer> TOTEM_CHECK_DEPTH = ThreadLocal.withInitial(() -> 0);
 
     @Nullable
@@ -317,6 +349,8 @@ public final class IaijutsuPenetrationHandler {
         MAGIC_SWAPS.get().clear();
         PLAYER_ATTACK_FRAMES.get().clear();
         PROTECTED_PLAYER_HURT_STACK.get().clear();
+        APOSTLE_HURT_INVUL_STACK.get().clear();
+        APOSTLE_ACTUALLY_HURT_INVUL_STACK.get().clear();
         TOTEM_CHECK_DEPTH.set(0);
     }
 
@@ -347,9 +381,17 @@ public final class IaijutsuPenetrationHandler {
         if (!attackFrames.isEmpty()) {
             attackFrames.clear();
         }
-        ArrayDeque<Player> protectedStack = PROTECTED_PLAYER_HURT_STACK.get();
+        ArrayDeque<ProtectedPlayerFrame> protectedStack = PROTECTED_PLAYER_HURT_STACK.get();
         if (!protectedStack.isEmpty()) {
             protectedStack.clear();
+        }
+        ArrayDeque<ApostleInvulFrame> apostleHurtStack = APOSTLE_HURT_INVUL_STACK.get();
+        if (!apostleHurtStack.isEmpty()) {
+            apostleHurtStack.clear();
+        }
+        ArrayDeque<ApostleInvulFrame> apostleActuallyHurtStack = APOSTLE_ACTUALLY_HURT_INVUL_STACK.get();
+        if (!apostleActuallyHurtStack.isEmpty()) {
+            apostleActuallyHurtStack.clear();
         }
         if (TOTEM_CHECK_DEPTH.get() != 0) {
             TOTEM_CHECK_DEPTH.set(0);
@@ -452,6 +494,18 @@ public final class IaijutsuPenetrationHandler {
                     return true;
                 }
             }
+            if (attacker instanceof OwnableEntity ownAttacker) {
+                UUID attackerOwnerUuid = ownAttacker.getOwnerUUID();
+                if (attackerOwnerUuid != null) {
+                    if (attackerOwnerUuid.equals(target.getUUID())) {
+                        return true;
+                    }
+                    if (target instanceof OwnableEntity ownTarget
+                            && attackerOwnerUuid.equals(ownTarget.getOwnerUUID())) {
+                        return true;
+                    }
+                }
+            }
         }
         ResourceLocation typeId = resolveEntityTypeId(target);
         if (typeId == null) {
@@ -515,29 +569,47 @@ public final class IaijutsuPenetrationHandler {
         if (source == null) {
             return null;
         }
+        Entity resolved = null;
         Entity attacker = source.getEntity();
         if (attacker instanceof Projectile proj && proj.getOwner() != null) {
-            return proj.getOwner();
+            resolved = proj.getOwner();
+        } else if (attacker instanceof TraceableEntity traceable && traceable.getOwner() != null) {
+            resolved = traceable.getOwner();
+        } else if (attacker != null) {
+            resolved = attacker;
+        } else {
+            Entity direct = source.getDirectEntity();
+            if (direct instanceof Projectile proj && proj.getOwner() != null) {
+                resolved = proj.getOwner();
+            } else if (direct instanceof TraceableEntity traceable && traceable.getOwner() != null) {
+                resolved = traceable.getOwner();
+            } else {
+                resolved = direct;
+            }
         }
-        if (attacker instanceof TraceableEntity traceable && traceable.getOwner() != null) {
-            return traceable.getOwner();
+        if (resolved instanceof LivingEntity living) {
+            LivingEntity canonical = IaijutsuEventHandler.resolveCanonicalWearer(living);
+            if (canonical != null) {
+                return canonical;
+            }
         }
-        if (attacker != null) {
-            return attacker;
-        }
-        Entity direct = source.getDirectEntity();
-        if (direct instanceof Projectile proj && proj.getOwner() != null) {
-            return proj.getOwner();
-        }
-        if (direct instanceof TraceableEntity traceable && traceable.getOwner() != null) {
-            return traceable.getOwner();
-        }
-        return direct;
+        return resolved;
     }
 
-    private static boolean isGoetyApostleEntity(@Nullable LivingEntity target) {
+    static boolean isGoetyApostleEntity(@Nullable LivingEntity target) {
+        if (target == null) {
+            return false;
+        }
         ResourceLocation id = resolveEntityTypeId(target);
-        return GOETY_APOSTLE_ID.equals(id);
+        if (GOETY_APOSTLE_ID.equals(id) || REVELATIONFIX_APOSTLE_SERVANT_ID.equals(id)) {
+            return true;
+        }
+        for (Class<?> cls = target.getClass(); cls != null && cls != Object.class; cls = cls.getSuperclass()) {
+            if (GOETY_APOSTLE_CLASS.equals(cls.getName())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     @Nullable
@@ -554,7 +626,7 @@ public final class IaijutsuPenetrationHandler {
             return false;
         }
         LivingEntity living = resolveLivingTarget(target);
-        if (living == null || !living.isAlive() || source.getEntity() == living) {
+        if (living == null || !living.isAlive() || source.getEntity() == living || resolveAttackerEntity(source) == living) {
             return false;
         }
         GuardGrade grade = resolveGrade(source);
@@ -581,7 +653,8 @@ public final class IaijutsuPenetrationHandler {
             return rawTarget != null && rawTarget.hurt(source, rawAmount);
         }
         LivingEntity living = resolveLivingTarget(rawTarget);
-        if (living == null || !living.isAlive() || source.getEntity() == living || rawAmount <= 0.0F) {
+        if (living == null || !living.isAlive() || source.getEntity() == living
+                || resolveAttackerEntity(source) == living || rawAmount <= 0.0F) {
             return rawTarget.hurt(source, rawAmount);
         }
         GuardGrade grade = resolveGrade(source);
@@ -644,6 +717,8 @@ public final class IaijutsuPenetrationHandler {
                 living.hurtTime = 10;
                 if (source.getEntity() instanceof Player attackerPlayer) {
                     living.setLastHurtByPlayer(attackerPlayer);
+                } else if (source.getEntity() instanceof LivingEntity attackerLiving) {
+                    living.setLastHurtByMob(attackerLiving);
                 }
                 if (living.isDeadOrDying()) {
                     if (!tryTotemDeathProtection(living, source)) {
@@ -659,17 +734,23 @@ public final class IaijutsuPenetrationHandler {
 
     private static boolean applyPostCapResidualIfNeeded(HurtFrame frame, LivingEntity living,
                                                         DamageSource source, boolean finalizeDeath) {
+        float curHp = living.getHealth();
+        // 若 Boss 在本次受伤过程中触发转阶段回血（当前血量反超受击前），严禁二次补伤破坏阶段转换
+        if (curHp > frame.preSetHealth + RESIDUAL_LOSS_TOLERANCE) {
+            return false;
+        }
         float expectedPostDefenseLoss = Math.min(frame.preSetHealth, frame.postLivingDamageAmount);
         if (expectedPostDefenseLoss <= RESIDUAL_LOSS_TOLERANCE) {
             // 常驻星灵之力 / 纯化抗性 / 0 伤事件取消后期望为 0：严格放手，严防跳级！
             return false;
         }
-        float actualLoss = Math.max(0.0F, frame.preSetHealth - living.getHealth());
+        float actualLoss = Math.max(0.0F, frame.preSetHealth - curHp);
         float missing = expectedPostDefenseLoss - actualLoss;
         if (missing <= RESIDUAL_LOSS_TOLERANCE) {
             return false;
         }
-        return applyResidualHealthDelta(living, source, missing, frame.policy.respectPhaseHealthLock(), finalizeDeath);
+        return applyResidualHealthDelta(living, source, frame.preSetHealth, missing,
+                frame.policy.respectPhaseHealthLock(), finalizeDeath);
     }
 
     /**
@@ -678,17 +759,18 @@ public final class IaijutsuPenetrationHandler {
      */
     static boolean applyResidualHealthDelta(LivingEntity living, DamageSource source,
                                             float missingDamage, boolean respectPhaseHealthLock) {
-        return applyResidualHealthDelta(living, source, missingDamage, respectPhaseHealthLock, true);
+        float preHp = living != null ? living.getHealth() : 0.0F;
+        return applyResidualHealthDelta(living, source, preHp, missingDamage, respectPhaseHealthLock, true);
     }
 
-    private static boolean applyResidualHealthDelta(LivingEntity living, DamageSource source,
-                                                    float missingDamage, boolean respectPhaseHealthLock,
-                                                    boolean finalizeDeath) {
+    static boolean applyResidualHealthDelta(LivingEntity living, DamageSource source,
+                                            float preSetHealth, float missingDamage,
+                                            boolean respectPhaseHealthLock, boolean finalizeDeath) {
         if (living == null || !living.isAlive() || missingDamage <= 0.0F) {
             return false;
         }
         float curHp = living.getHealth();
-        if (curHp <= 0.0F) {
+        if (curHp <= 0.0F || curHp > preSetHealth + RESIDUAL_LOSS_TOLERANCE) {
             return false;
         }
         float desiredHp = Math.max(0.0F, curHp - missingDamage);
@@ -696,6 +778,10 @@ public final class IaijutsuPenetrationHandler {
         // 1. 先走常规 setHealth（亚波伦等仅在 onLivingDamage 截断的 Boss 在此即直接生效且正常触发转阶段）
         living.setHealth(desiredHp);
         float afterNormalSet = living.getHealth();
+        if (afterNormalSet > curHp + RESIDUAL_LOSS_TOLERANCE) {
+            // 常规 setHealth 自身触发了阶段切换与回血，立刻尊重阶段转换
+            return false;
+        }
         if (afterNormalSet <= desiredHp + 0.05F) {
             if (finalizeDeath) {
                 finalizeKillIfZero(living, source);
@@ -705,8 +791,8 @@ public final class IaijutsuPenetrationHandler {
 
         // 2. 子类覆写 setHealth() 强行拦截/截断：改走安全底层直写
         float forcedHp = desiredHp;
-        if (respectPhaseHealthLock && curHp > 1.0F && forcedHp <= 0.0F) {
-            // 首次硬穿直写保留 1 点血，允许依赖 tick 检测血量阈值的多阶段 Boss 正常触发转阶段动画
+        if (respectPhaseHealthLock && forcedHp <= 0.0F && (curHp > 1.0F || preSetHealth > 1.0F)) {
+            // 首次硬穿直写（或本击已被 Boss setHealth 锁在 1 血等待转阶段）保留 1 点血，允许依赖 tick 检测血量阈值的多阶段 Boss 正常触发转阶段动画
             forcedHp = 1.0F;
         }
         if (forcedHp >= afterNormalSet - 0.05F) {
@@ -724,6 +810,8 @@ public final class IaijutsuPenetrationHandler {
     private static void finalizeKillIfZero(LivingEntity living, DamageSource source) {
         if (source.getEntity() instanceof Player attackerPlayer) {
             living.setLastHurtByPlayer(attackerPlayer);
+        } else if (source.getEntity() instanceof LivingEntity attackerLiving) {
+            living.setLastHurtByMob(attackerLiving);
         }
         if (living.getHealth() <= 0.0F && !living.isRemoved()) {
             if (!tryTotemDeathProtection(living, source)) {
@@ -781,12 +869,16 @@ public final class IaijutsuPenetrationHandler {
 
     public static void onLivingHurtHead(LivingEntity target, DamageSource source, float amount) {
         if (!isBackendActive() || target == null || source == null || target.level().isClientSide()
-                || !target.isAlive() || source.getEntity() == target || amount <= 0.0F) {
+                || !target.isAlive() || source.getEntity() == target
+                || resolveAttackerEntity(source) == target || amount <= 0.0F) {
             return;
         }
         HurtFrame existing = findMatchingFrame(target, source);
         if (existing != null) {
             existing.reachedLivingHurt = true;
+            if (!existing.ownedByDispatch) {
+                existing.reentrantDepth++;
+            }
             return;
         }
         GuardGrade grade = resolveGrade(source);
@@ -822,6 +914,10 @@ public final class IaijutsuPenetrationHandler {
         ArrayDeque<HurtFrame> stack = ACTIVE_FRAMES.get();
         HurtFrame top = stack.peek();
         if (top == null || top.target != target || top.source != source || top.ownedByDispatch) {
+            return;
+        }
+        if (top.reentrantDepth > 0) {
+            top.reentrantDepth--;
             return;
         }
         restoreLeakedMagicSwapsFor(target);
@@ -875,7 +971,12 @@ public final class IaijutsuPenetrationHandler {
     // ==================== 原版星灵之力（minecraft:resistance）精准临时剥离 ====================
 
     public static void onMagicAbsorbHead(LivingEntity target, DamageSource source) {
-        if (!isBackendActive() || target == null || source == null || target.level().isClientSide()) {
+        if (target == null || target.level() == null || target.level().isClientSide()) {
+            return;
+        }
+        ArrayDeque<MagicAbsorbSwap> swaps = MAGIC_SWAPS.get();
+        if (!isBackendActive() || source == null) {
+            pushNoOpMagicSwapIfNested(swaps, target);
             return;
         }
         HurtFrame frame = findMatchingFrame(target, source);
@@ -887,31 +988,48 @@ public final class IaijutsuPenetrationHandler {
         } else {
             grade = resolveGrade(source);
             if (grade == GuardGrade.NONE) {
+                pushNoOpMagicSwapIfNested(swaps, target);
                 return;
             }
             policy = PenetrationPolicy.fromConfig();
             if (!policy.isActiveFor(grade)) {
+                pushNoOpMagicSwapIfNested(swaps, target);
                 return;
             }
         }
         if (frame != null ? frame.targetProtected : isTargetProtected(target, source, policy)) {
+            pushNoOpMagicSwapIfNested(swaps, target);
             return;
         }
         Map<MobEffect, MobEffectInstance> effectsMap = target.getActiveEffectsMap();
         MobEffectInstance current = effectsMap.get(MobEffects.DAMAGE_RESISTANCE);
         if (current == null) {
+            pushNoOpMagicSwapIfNested(swaps, target);
             return;
         }
         MobEffectInstance baseline = resolveEffectiveResistance(
                 target, current, policy, IaijutsuPenetrationHandler::readHiddenEffect);
         if (baseline == current) {
+            pushNoOpMagicSwapIfNested(swaps, target);
             return;
         }
-        MAGIC_SWAPS.get().push(new MagicAbsorbSwap(target, current));
+        swaps.push(new MagicAbsorbSwap(target, current));
         if (baseline == null) {
             effectsMap.remove(MobEffects.DAMAGE_RESISTANCE);
         } else {
             effectsMap.put(MobEffects.DAMAGE_RESISTANCE, baseline);
+        }
+    }
+
+    private static void pushNoOpMagicSwapIfNested(ArrayDeque<MagicAbsorbSwap> swaps, LivingEntity target) {
+        if (swaps.isEmpty()) {
+            return;
+        }
+        for (MagicAbsorbSwap swap : swaps) {
+            if (swap.entity == target) {
+                swaps.push(new MagicAbsorbSwap(target, null));
+                return;
+            }
         }
     }
 
@@ -922,7 +1040,9 @@ public final class IaijutsuPenetrationHandler {
             return;
         }
         swaps.pop();
-        target.getActiveEffectsMap().put(MobEffects.DAMAGE_RESISTANCE, top.original);
+        if (top.original != null) {
+            target.getActiveEffectsMap().put(MobEffects.DAMAGE_RESISTANCE, top.original);
+        }
     }
 
     @Nullable
@@ -1073,7 +1193,7 @@ public final class IaijutsuPenetrationHandler {
             return false;
         }
 
-        if (!PROTECTED_PLAYER_HURT_STACK.get().isEmpty()) {
+        if (hasActiveProtectedPlayer(PROTECTED_PLAYER_HURT_STACK.get())) {
             return false;
         }
 
@@ -1099,53 +1219,120 @@ public final class IaijutsuPenetrationHandler {
     }
 
     public static void onPlayerHurtHead(Player player, @Nullable DamageSource source) {
-        if (player != null && player.level() != null && !player.level().isClientSide()
-                && isPlayerProtected(player, resolveAttackerEntity(source))) {
-            PROTECTED_PLAYER_HURT_STACK.get().push(player);
+        if (player == null || player.level() == null || player.level().isClientSide()) {
+            return;
+        }
+        ArrayDeque<ProtectedPlayerFrame> stack = PROTECTED_PLAYER_HURT_STACK.get();
+        if (isPlayerProtected(player, resolveAttackerEntity(source))) {
+            stack.push(new ProtectedPlayerFrame(player, true));
+        } else if (hasProtectedPlayerEntry(stack, player)) {
+            stack.push(new ProtectedPlayerFrame(player, false));
         }
     }
 
     public static void onPlayerHurtReturn(Player player) {
-        if (player != null && player.level() != null && !player.level().isClientSide()) {
-            ArrayDeque<Player> stack = PROTECTED_PLAYER_HURT_STACK.get();
-            if (stack.peek() == player) {
-                stack.pop();
-            } else {
-                stack.remove(player);
+        if (player == null || player.level() == null || player.level().isClientSide()) {
+            return;
+        }
+        ArrayDeque<ProtectedPlayerFrame> stack = PROTECTED_PLAYER_HURT_STACK.get();
+        if (stack.isEmpty()) {
+            return;
+        }
+        var it = stack.iterator();
+        while (it.hasNext()) {
+            if (it.next().player == player) {
+                it.remove();
+                return;
             }
         }
     }
 
+    private static boolean hasActiveProtectedPlayer(ArrayDeque<ProtectedPlayerFrame> stack) {
+        if (stack.isEmpty()) {
+            return false;
+        }
+        for (ProtectedPlayerFrame frame : stack) {
+            if (frame.protectedHurt) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean hasProtectedPlayerEntry(ArrayDeque<ProtectedPlayerFrame> stack, Player player) {
+        if (stack.isEmpty()) {
+            return false;
+        }
+        for (ProtectedPlayerFrame frame : stack) {
+            if (frame.player == player) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     public static void onPlayerAttackHead(Player player, Entity rawTarget) {
-        if (!isBackendActive() || !(player instanceof ServerPlayer serverPlayer)
-                || player.level().isClientSide() || rawTarget == null || !rawTarget.isAttackable()) {
+        if (!(player instanceof ServerPlayer serverPlayer)
+                || player.level() == null || player.level().isClientSide()) {
+            return;
+        }
+        ArrayDeque<PlayerAttackFrame> frames = PLAYER_ATTACK_FRAMES.get();
+        if (!isBackendActive() || rawTarget == null || !rawTarget.isAttackable()) {
+            pushNoOpPlayerAttackIfNested(frames, serverPlayer, rawTarget);
             return;
         }
         LivingEntity living = resolveLivingTarget(rawTarget);
-        if (living == null || !living.isAlive() || living == serverPlayer) {
+        LivingEntity canonical = IaijutsuEventHandler.resolveCanonicalWearer(serverPlayer);
+        LivingEntity wearer = canonical != null ? canonical : serverPlayer;
+        if (living == null || !living.isAlive() || living == serverPlayer || living == wearer) {
+            pushNoOpPlayerAttackIfNested(frames, serverPlayer, rawTarget);
             return;
         }
-        if (!IaijutsuIroncladState.isEquipped(serverPlayer.getUUID())) {
+        if (!IaijutsuIroncladState.isEquipped(wearer.getUUID())) {
+            pushNoOpPlayerAttackIfNested(frames, serverPlayer, rawTarget);
             return;
         }
-        IaijutsuIroncladState.PlayerData data = IaijutsuIroncladState.getOrCreate(serverPlayer.getUUID());
+        IaijutsuIroncladState.PlayerData data = IaijutsuIroncladState.getOrCreate(wearer.getUUID());
         boolean saAuth = data.isExecutingSaAuthorized();
-        if (!SlashBladeCompat.isAuthorizedCounterAttack(serverPlayer, saAuth)) {
+        if (!SlashBladeCompat.isAuthorizedCounterAttack(serverPlayer, saAuth)
+                && (wearer == serverPlayer || !SlashBladeCompat.isAuthorizedCounterAttack(wearer, saAuth))) {
+            pushNoOpPlayerAttackIfNested(frames, serverPlayer, rawTarget);
             return;
         }
         GuardGrade grade = data.executingSaGrade();
         if (grade == GuardGrade.NONE) {
+            pushNoOpPlayerAttackIfNested(frames, serverPlayer, rawTarget);
             return;
         }
         PenetrationPolicy policy = PenetrationPolicy.fromConfig();
         if (!policy.isActiveFor(grade)) {
+            pushNoOpPlayerAttackIfNested(frames, serverPlayer, rawTarget);
             return;
         }
-        PLAYER_ATTACK_FRAMES.get().push(new PlayerAttackFrame(serverPlayer, living, grade, policy));
+        frames.push(new PlayerAttackFrame(serverPlayer, rawTarget, living, wearer, grade, policy));
+    }
+
+    private static void pushNoOpPlayerAttackIfNested(ArrayDeque<PlayerAttackFrame> frames,
+                                                     ServerPlayer attacker,
+                                                     @Nullable Entity rawTarget) {
+        if (frames.isEmpty()) {
+            return;
+        }
+        for (PlayerAttackFrame frame : frames) {
+            if (frame.attacker == attacker) {
+                frames.push(new PlayerAttackFrame(attacker, rawTarget));
+                return;
+            }
+        }
     }
 
     public static void onPlayerAttackReturn(Player player) {
-        if (!(player instanceof ServerPlayer serverPlayer) || player.level().isClientSide()) {
+        onPlayerAttackReturn(player, null);
+    }
+
+    public static void onPlayerAttackReturn(Player player, @Nullable Entity rawTarget) {
+        if (!(player instanceof ServerPlayer serverPlayer)
+                || player.level() == null || player.level().isClientSide()) {
             return;
         }
         ArrayDeque<PlayerAttackFrame> frames = PLAYER_ATTACK_FRAMES.get();
@@ -1153,7 +1340,13 @@ public final class IaijutsuPenetrationHandler {
         if (top == null || top.attacker != serverPlayer) {
             return;
         }
+        if (rawTarget != null && top.rawTarget != rawTarget) {
+            return;
+        }
         frames.pop();
+        if (!top.active || top.target == null || top.grade == null || top.policy == null) {
+            return;
+        }
         if (!top.sawCounterHurt && top.fullTier && !top.targetProtected
                 && top.policy.bypassInvulnerability() && top.target.isAlive()
                 && top.target.getHealth() >= top.preHealth - 0.01F) {
@@ -1177,7 +1370,7 @@ public final class IaijutsuPenetrationHandler {
 
     private static void markPlayerAttackSawHurt(LivingEntity target) {
         PlayerAttackFrame top = PLAYER_ATTACK_FRAMES.get().peek();
-        if (top != null && top.target == target) {
+        if (top != null && top.active && top.target == target) {
             top.sawCounterHurt = true;
         }
     }
@@ -1204,6 +1397,13 @@ public final class IaijutsuPenetrationHandler {
      * 兜底反伤保命：当佩戴者正处于反击 SA 结算帧内，拦截任意 Mod 同步反弹回佩戴者的反伤/荆棘/反射伤害。
      */
     public static boolean isPlayerInReflectionGuard(ServerPlayer defender, @Nullable DamageSource incomingSource) {
+        return isLivingInReflectionGuard(defender, incomingSource);
+    }
+
+    /**
+     * 通用活体版反伤保命：覆盖玩家与外部托管的 {@link LivingEntity}（如女仆）在反击 SA 结算帧内免疫同步反伤。
+     */
+    public static boolean isLivingInReflectionGuard(LivingEntity defender, @Nullable DamageSource incomingSource) {
         if (defender == null || incomingSource == null) {
             return false;
         }
@@ -1211,12 +1411,17 @@ public final class IaijutsuPenetrationHandler {
         if (stack.isEmpty()) {
             return false;
         }
+        LivingEntity canonicalDefender = IaijutsuEventHandler.resolveCanonicalWearer(defender);
         for (HurtFrame frame : stack) {
             if (!frame.policy.immuneToCounterReflection() || frame.source == incomingSource) {
                 continue;
             }
-            ServerPlayer counterAttacker = resolveSourcePlayer(frame.source);
-            if (counterAttacker == defender && frame.target != defender) {
+            LivingEntity rawCounterAttacker = resolveSourceLiving(frame.source);
+            LivingEntity canonicalAttacker = IaijutsuEventHandler.resolveCanonicalWearer(rawCounterAttacker);
+            boolean sameAttacker = rawCounterAttacker == defender
+                    || canonicalAttacker == defender
+                    || (canonicalDefender != null && (rawCounterAttacker == canonicalDefender || canonicalAttacker == canonicalDefender));
+            if (sameAttacker && frame.target != defender && frame.target != canonicalDefender) {
                 return true;
             }
         }
@@ -1247,7 +1452,8 @@ public final class IaijutsuPenetrationHandler {
     // ==================== Goety 使徒（Apostle）moddedInvul 协调 ====================
 
     public static boolean shouldBypassGoetyApostleInvul(LivingEntity apostle, DamageSource source) {
-        if (!isBackendActive() || apostle == null || source == null) {
+        if (!isBackendActive() || apostle == null || source == null
+                || (apostle.level() != null && apostle.level().isClientSide())) {
             return false;
         }
         HurtFrame frame = findMatchingFrame(apostle, source);
@@ -1263,6 +1469,77 @@ public final class IaijutsuPenetrationHandler {
             return false;
         }
         return policy.isFullTier(grade);
+    }
+
+    public static boolean onGoetyApostleHurtHead(LivingEntity apostle, DamageSource source,
+                                                 int currentModdedInvul, int currentObsidianInvul) {
+        return pushApostleInvulFrame(
+                APOSTLE_HURT_INVUL_STACK.get(), apostle, source, currentModdedInvul, currentObsidianInvul);
+    }
+
+    @Nullable
+    public static int[] onGoetyApostleHurtReturn(LivingEntity apostle) {
+        return popApostleInvulFrame(APOSTLE_HURT_INVUL_STACK.get(), apostle);
+    }
+
+    public static void onGoetyApostleActuallyHurtHead(LivingEntity apostle, DamageSource source,
+                                                      int currentModdedInvul, int currentObsidianInvul) {
+        pushApostleInvulFrame(
+                APOSTLE_ACTUALLY_HURT_INVUL_STACK.get(), apostle, source, currentModdedInvul, currentObsidianInvul);
+    }
+
+    @Nullable
+    public static int[] onGoetyApostleActuallyHurtReturn(LivingEntity apostle) {
+        return popApostleInvulFrame(APOSTLE_ACTUALLY_HURT_INVUL_STACK.get(), apostle);
+    }
+
+    private static boolean pushApostleInvulFrame(ArrayDeque<ApostleInvulFrame> stack,
+                                                 @Nullable LivingEntity apostle,
+                                                 @Nullable DamageSource source,
+                                                 int currentModdedInvul,
+                                                 int currentObsidianInvul) {
+        if (apostle == null) {
+            return false;
+        }
+        if (shouldBypassGoetyApostleInvul(apostle, source)) {
+            stack.push(new ApostleInvulFrame(apostle, true, currentModdedInvul, currentObsidianInvul));
+            return true;
+        }
+        if (hasApostleInvulFrame(stack, apostle)) {
+            // 仅在同一使徒已存在外层穿透帧时压入非 null 占位帧，避免嵌套普通受击的 RETURN 误弹外层快照
+            stack.push(new ApostleInvulFrame(apostle, false, 0, 0));
+        }
+        return false;
+    }
+
+    @Nullable
+    private static int[] popApostleInvulFrame(ArrayDeque<ApostleInvulFrame> stack, @Nullable LivingEntity apostle) {
+        if (apostle == null || stack.isEmpty()) {
+            return null;
+        }
+        var it = stack.iterator();
+        while (it.hasNext()) {
+            ApostleInvulFrame frame = it.next();
+            if (frame.apostle == apostle) {
+                it.remove();
+                return frame.bypassed
+                        ? new int[]{frame.savedModdedInvul, frame.savedObsidianInvul}
+                        : null;
+            }
+        }
+        return null;
+    }
+
+    private static boolean hasApostleInvulFrame(ArrayDeque<ApostleInvulFrame> stack, LivingEntity apostle) {
+        if (stack.isEmpty()) {
+            return false;
+        }
+        for (ApostleInvulFrame frame : stack) {
+            if (frame.apostle == apostle) {
+                return true;
+            }
+        }
+        return false;
     }
 
     // ==================== 内部工具 ====================
@@ -1329,16 +1606,16 @@ public final class IaijutsuPenetrationHandler {
     }
 
     @Nullable
-    private static ServerPlayer resolveSourcePlayer(DamageSource source) {
-        if (source.getEntity() instanceof ServerPlayer sp) {
-            return sp;
+    private static LivingEntity resolveSourceLiving(DamageSource source) {
+        if (source.getEntity() instanceof LivingEntity living) {
+            return living;
         }
         Entity direct = source.getDirectEntity();
-        if (direct instanceof Projectile proj && proj.getOwner() instanceof ServerPlayer sp) {
-            return sp;
+        if (direct instanceof Projectile proj && proj.getOwner() instanceof LivingEntity living) {
+            return living;
         }
-        if (direct instanceof TraceableEntity traceable && traceable.getOwner() instanceof ServerPlayer sp) {
-            return sp;
+        if (direct instanceof TraceableEntity traceable && traceable.getOwner() instanceof LivingEntity living) {
+            return living;
         }
         return null;
     }

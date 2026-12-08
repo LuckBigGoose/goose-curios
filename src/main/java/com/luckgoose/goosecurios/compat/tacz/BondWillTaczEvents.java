@@ -4,10 +4,12 @@ import com.luckgoose.goosecurios.advancement.GooseAdvancements;
 import com.luckgoose.goosecurios.compat.tacz.bondwill.BondWillSettings;
 import com.luckgoose.goosecurios.compat.tacz.bondwill.BondWillTimeStopManager;
 import com.luckgoose.goosecurios.compat.tacz.bondwill.BondWillTimeStopState;
+import com.luckgoose.goosecurios.init.ModEffects;
 import com.luckgoose.goosecurios.init.ModItems;
 import com.luckgoose.goosecurios.network.BondWillCloakSyncPacket;
 import com.luckgoose.goosecurios.network.BondWillImpactPacket;
 import com.luckgoose.goosecurios.network.BondWillSyncPacket;
+import com.luckgoose.goosecurios.network.CurioConfigSyncPacket;
 import com.luckgoose.goosecurios.network.ModNetwork;
 import com.luckgoose.goosecurios.config.BondWillConfig;
 import com.tacz.guns.api.entity.IGunOperator;
@@ -22,7 +24,10 @@ import net.minecraft.world.entity.projectile.Projectile;
 import net.minecraftforge.event.TickEvent;
 import net.minecraftforge.event.entity.EntityJoinLevelEvent;
 import net.minecraftforge.event.entity.living.LivingDamageEvent;
+import net.minecraftforge.event.entity.living.MobEffectEvent;
 import net.minecraftforge.event.entity.player.PlayerEvent;
+import net.minecraftforge.event.server.ServerStoppedEvent;
+import net.minecraftforge.eventbus.api.EventPriority;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 import net.minecraftforge.network.PacketDistributor;
 import top.theillusivec4.curios.api.CuriosApi;
@@ -75,6 +80,13 @@ public class BondWillTaczEvents {
         }
 
         UUID uuid = player.getUUID();
+        int currentTick = player.server.getTickCount();
+        if (BondWillState.consumeDuePendingExposed(uuid, currentTick)) {
+            GooseAdvancements.trigger(player, GooseAdvancements.BOND_EXPOSED);
+        }
+        if (!BondWillState.isStealthActive(player) && BondWillState.clearCloakSynced(uuid)) {
+            syncCloak(player, false);
+        }
         if (BondWillState.consumeEquipmentRefresh(uuid)) {
             BondWillState.setEquippedCount(uuid, countEquipped(player));
             if (!BondWillState.isEquipped(uuid)) {
@@ -87,8 +99,6 @@ public class BondWillTaczEvents {
             cancel(player, true);
             return;
         }
-
-        int currentTick = player.server.getTickCount();
 
         if (!canStealth(player, uuid, currentTick)) {
             boolean synced = cancel(player, true);
@@ -198,7 +208,7 @@ public class BondWillTaczEvents {
                 BondWillState.putShotContext(uuid, shotId, bonus, combatVersion,
                         BondWillTimeStopState.isTimeStopActive(uuid), currentTick);
             }
-            triggerExposedIfSurvived(player, event);
+            scheduleExposedIfSurvived(uuid, combatVersion, currentTick, event);
             // 只清当前蓄力，保留仍在飞行的旧射击上下文。
             cancel(player, true);
             return;
@@ -219,15 +229,18 @@ public class BondWillTaczEvents {
             if (shotId != Long.MIN_VALUE) {
                 BondWillState.putShotContext(uuid, shotId, 0.0D, combatVersion, false, currentTick);
             }
-            triggerExposedIfSurvived(player, event);
+            scheduleExposedIfSurvived(uuid, combatVersion, currentTick, event);
         }
         cancel(player, true);
     }
 
-    /** 成就：脱战状态下的有效伤害未能击杀（本次伤害不足以致死），进入暴露/破绽。 */
-    private static void triggerExposedIfSurvived(ServerPlayer player, LivingDamageEvent event) {
+    /**
+     * 成就：脱战状态下的有效伤害未能击杀，延后 1 tick 判定进入暴露/破绽；
+     * 若同发穿甲/多段弹丸在同刻后续伤害中完成击杀，onLivingDeath 会清除该 combatVersion 并取消误判。
+     */
+    private static void scheduleExposedIfSurvived(UUID uuid, long combatVersion, int currentTick, LivingDamageEvent event) {
         if (event.getEntity() != null && event.getAmount() < event.getEntity().getHealth()) {
-            GooseAdvancements.trigger(player, GooseAdvancements.BOND_EXPOSED);
+            BondWillState.schedulePendingExposed(uuid, combatVersion, currentTick + 1);
         }
     }
 
@@ -292,13 +305,21 @@ public class BondWillTaczEvents {
         return entityTypeId != null && "tacz".equals(entityTypeId.getNamespace());
     }
 
-    /** 无标记的自定义伤害按单次命中处理，不猜测归组。 */
-    private static long getShotId(DamageSource source) {
+    /**
+     * 解析本次射击 ID；若弹丸未在生成阶段写入 SHOT_ID_TAG（例如插件绕过或穿甲子段），
+     * 退回基于直接投射物 UUID 派生的稳定 ID，确保同一颗子弹的穿甲/非穿甲拆伤共享 ShotContext。
+     */
+    static long getShotId(DamageSource source) {
         Entity directEntity = source.getDirectEntity();
-        if (directEntity == null || !directEntity.getPersistentData().contains(SHOT_ID_TAG)) {
+        if (directEntity == null) {
             return Long.MIN_VALUE;
         }
-        return directEntity.getPersistentData().getLong(SHOT_ID_TAG);
+        if (directEntity.getPersistentData().contains(SHOT_ID_TAG)) {
+            return directEntity.getPersistentData().getLong(SHOT_ID_TAG);
+        }
+        UUID entityUuid = directEntity.getUUID();
+        long fallback = entityUuid.getLeastSignificantBits() ^ entityUuid.getMostSignificantBits();
+        return fallback == Long.MIN_VALUE ? 0L : fallback;
     }
 
     /** 击杀成功时，仅撤销本次射击建立的战斗状态；佩戴者自身死亡时立即解除隐身与时停。 */
@@ -380,10 +401,7 @@ public class BondWillTaczEvents {
         if (event.getEntity() instanceof ServerPlayer tracker
                 && event.getTarget() instanceof ServerPlayer tracked
                 && BondWillState.isStealthActive(tracked)) {
-            ModNetwork.CHANNEL.send(
-                    PacketDistributor.PLAYER.with(() -> tracker),
-                    new BondWillCloakSyncPacket(tracked.getId(), true)
-            );
+            ModNetwork.sendToPlayer(tracker, new BondWillCloakSyncPacket(tracked.getId(), true));
         }
     }
 
@@ -409,6 +427,26 @@ public class BondWillTaczEvents {
         }
     }
 
+    /** 外部药水驱散（牛奶、Boss 清 Buff、/effect clear）移除隐匿效果时，立刻向多人客户端解除隐身渲染。 */
+    @SubscribeEvent(priority = EventPriority.LOWEST)
+    public void onEffectRemove(MobEffectEvent.Remove event) {
+        if (event.getEntity() instanceof ServerPlayer player
+                && event.getEffect() == ModEffects.BOND_VANISHING.get()
+                && BondWillState.clearCloakSynced(player.getUUID())) {
+            syncCloak(player, false);
+        }
+    }
+
+    @SubscribeEvent
+    public void onEffectExpired(MobEffectEvent.Expired event) {
+        if (event.getEntity() instanceof ServerPlayer player
+                && event.getEffectInstance() != null
+                && event.getEffectInstance().getEffect() == ModEffects.BOND_VANISHING.get()
+                && BondWillState.clearCloakSynced(player.getUUID())) {
+            syncCloak(player, false);
+        }
+    }
+
     /**
      * 处理玩家登出事件，清理所有状态数据
      */
@@ -416,11 +454,19 @@ public class BondWillTaczEvents {
     public void onPlayerLoggedOut(PlayerEvent.PlayerLoggedOutEvent event) {
         if (event.getEntity() instanceof ServerPlayer player) {
             clearTimeStop(player);
-            if (BondWillState.isStealthActive(player)) {
+            if (BondWillState.isStealthActive(player) || BondWillState.clearCloakSynced(player.getUUID())) {
                 syncCloak(player, false);
             }
             BondWillState.clear(player);
+            CurioConfigSyncPacket.clearSyncCache(player.getUUID());
         }
+    }
+
+    @SubscribeEvent
+    public void onServerStopped(ServerStoppedEvent event) {
+        BondWillState.clearAll();
+        BondWillTimeStopState.clearAll();
+        CurioConfigSyncPacket.clearAllSyncCache();
     }
 
     /**
@@ -458,9 +504,11 @@ public class BondWillTaczEvents {
     private static boolean cancel(ServerPlayer player, boolean sync) {
         UUID uuid = player.getUUID();
         boolean shouldSync = BondWillState.isStealthActive(player)
+                          || BondWillState.isCloakSynced(uuid)
                           || BondWillState.getBonus(uuid) > 0.0D
                           || BondWillTimeStopState.isTimeStopActive(uuid);
-        if (BondWillState.cancelStealth(player)) {
+        boolean removedEffect = BondWillState.cancelStealth(player);
+        if (removedEffect || BondWillState.clearCloakSynced(uuid)) {
             syncCloak(player, false);
         }
         BondWillState.clearBonus(uuid);
@@ -474,6 +522,11 @@ public class BondWillTaczEvents {
 
     /** 向所有追踪者与玩家本人广播邦德隐匿状态的切换。 */
     private static void syncCloak(ServerPlayer player, boolean cloaked) {
+        if (cloaked) {
+            BondWillState.markCloakSynced(player.getUUID());
+        } else {
+            BondWillState.clearCloakSynced(player.getUUID());
+        }
         ModNetwork.CHANNEL.send(
                 PacketDistributor.TRACKING_ENTITY_AND_SELF.with(() -> player),
                 new BondWillCloakSyncPacket(player.getId(), cloaked)
@@ -512,8 +565,7 @@ public class BondWillTaczEvents {
         int cooldownTicks = equipped ? BondWillState.getCooldownTicks(uuid, player.server.getTickCount()) : 0;
         boolean timeStopActive = BondWillTimeStopState.isTimeStopActive(uuid);
         float countdownProgress = timeStopActive ? BondWillTimeStopState.getCountdownProgress(uuid) : 0.0F;
-        ModNetwork.CHANNEL.send(
-            PacketDistributor.PLAYER.with(() -> player),
+        ModNetwork.sendToPlayer(player,
             new BondWillSyncPacket(
                 (float) BondWillState.getProgress(uuid),
                 (float) BondWillState.getBonus(uuid),

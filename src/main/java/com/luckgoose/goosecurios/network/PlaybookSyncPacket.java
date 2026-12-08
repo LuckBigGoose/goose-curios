@@ -1,6 +1,9 @@
 package com.luckgoose.goosecurios.network;
 
+import com.luckgoose.goosecurios.compat.playbook.PlaybookSettings;
 import net.minecraft.network.FriendlyByteBuf;
+import net.minecraftforge.api.distmarker.Dist;
+import net.minecraftforge.fml.DistExecutor;
 import net.minecraftforge.network.NetworkEvent;
 
 import java.util.function.Supplier;
@@ -21,11 +24,56 @@ public record PlaybookSyncPacket(
         int maxPatienceTicks,
         int encoreTicks,
         int maxEncoreTicks,
-        float currentMultiplier
+        float currentMultiplier,
+        int settingsMask,
+        boolean quickSwapReady,
+        int quickSwapTicks
 ) {
 
+    public PlaybookSyncPacket(
+            boolean equipped,
+            int tierOrdinal,
+            int currentStyleOrdinal,
+            int litCount,
+            int packedLitStyles,
+            int finaleRequiredStyles,
+            int sameStyleActs,
+            int graceActs,
+            int patienceTicks,
+            int maxPatienceTicks,
+            int encoreTicks,
+            int maxEncoreTicks,
+            float currentMultiplier
+    ) {
+        this(equipped, tierOrdinal, currentStyleOrdinal, litCount, packedLitStyles,
+                finaleRequiredStyles, sameStyleActs, graceActs, patienceTicks, maxPatienceTicks,
+                encoreTicks, maxEncoreTicks, currentMultiplier, PlaybookSettings.DEFAULT_MASK, false, 0);
+    }
+
+    public PlaybookSyncPacket(
+            boolean equipped,
+            int tierOrdinal,
+            int currentStyleOrdinal,
+            int litCount,
+            int packedLitStyles,
+            int finaleRequiredStyles,
+            int sameStyleActs,
+            int graceActs,
+            int patienceTicks,
+            int maxPatienceTicks,
+            int encoreTicks,
+            int maxEncoreTicks,
+            float currentMultiplier,
+            int settingsMask
+    ) {
+        this(equipped, tierOrdinal, currentStyleOrdinal, litCount, packedLitStyles,
+                finaleRequiredStyles, sameStyleActs, graceActs, patienceTicks, maxPatienceTicks,
+                encoreTicks, maxEncoreTicks, currentMultiplier, settingsMask, false, 0);
+    }
+
     public static PlaybookSyncPacket empty() {
-        return new PlaybookSyncPacket(false, 0, -1, 0, 0, 4, 0, 2, 0, 48, 0, 120, 1.0F);
+        return new PlaybookSyncPacket(false, 0, -1, 0, 0, 4, 0, 2, 0, 48, 0, 120, 1.0F,
+                PlaybookSettings.DEFAULT_MASK, false, 0);
     }
 
     public static int packLitStyles(int litCount, java.util.function.IntUnaryOperator ordinalLookup) {
@@ -61,6 +109,9 @@ public record PlaybookSyncPacket(
         buf.writeVarInt(msg.encoreTicks);
         buf.writeVarInt(msg.maxEncoreTicks);
         buf.writeFloat(msg.currentMultiplier);
+        buf.writeVarInt(msg.settingsMask & PlaybookSettings.VALID_MASK);
+        buf.writeBoolean(msg.quickSwapReady);
+        buf.writeVarInt(Math.max(0, msg.quickSwapTicks));
     }
 
     public static PlaybookSyncPacket decode(FriendlyByteBuf buf) {
@@ -77,17 +128,20 @@ public record PlaybookSyncPacket(
                 buf.readVarInt(),
                 buf.readVarInt(),
                 buf.readVarInt(),
-                buf.readFloat()
+                buf.readFloat(),
+                buf.readVarInt() & PlaybookSettings.VALID_MASK,
+                buf.readBoolean(),
+                Math.max(0, buf.readVarInt())
         );
     }
 
     public static void handle(PlaybookSyncPacket msg, Supplier<NetworkEvent.Context> ctxSupplier) {
         NetworkEvent.Context ctx = ctxSupplier.get();
-        ctx.enqueueWork(() -> ClientPacketHandlerInvoker.invoke(
+        ctx.enqueueWork(() -> DistExecutor.unsafeRunWhenOn(Dist.CLIENT, () -> () -> ClientPacketHandlerInvoker.invoke(
                 "handlePlaybookSync",
                 new Class<?>[]{PlaybookSyncPacket.class},
                 msg
-        ));
+        )));
         ctx.setPacketHandled(true);
     }
 }

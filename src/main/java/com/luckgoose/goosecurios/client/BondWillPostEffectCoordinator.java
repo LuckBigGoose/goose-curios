@@ -3,10 +3,15 @@ package com.luckgoose.goosecurios.client;
 import com.luckgoose.goosecurios.GooseCuriosMod;
 import com.luckgoose.goosecurios.mixin.client.GameRendererPostEffectAccessor;
 import com.luckgoose.goosecurios.mixin.client.PostChainAccessor;
+import com.mojang.blaze3d.pipeline.RenderTarget;
+import com.mojang.blaze3d.systems.RenderSystem;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.PostChain;
+import net.minecraft.client.renderer.PostPass;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraftforge.fml.ModList;
+import org.lwjgl.opengl.GL11;
+import org.lwjgl.opengl.GL30;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -14,6 +19,7 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.EnumMap;
 import java.util.EnumSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -77,10 +83,20 @@ public final class BondWillPostEffectCoordinator {
             try {
                 if (!irisReflectionResolved) {
                     irisReflectionResolved = true;
-                    Class<?> apiCls = Class.forName("net.irisshaders.iris.api.v0.IrisApi",
-                            false, BondWillPostEffectCoordinator.class.getClassLoader());
-                    irisApiInstance = apiCls.getMethod("getInstance").invoke(null);
-                    irisIsShaderPackInUse = apiCls.getMethod("isShaderPackInUse");
+                    String[] apiCandidates = {
+                            "net.coderbot.iris.api.v0.IrisApi",
+                            "net.irisshaders.iris.api.v0.IrisApi"
+                    };
+                    for (String apiName : apiCandidates) {
+                        try {
+                            Class<?> apiCls = Class.forName(apiName,
+                                    false, BondWillPostEffectCoordinator.class.getClassLoader());
+                            irisApiInstance = apiCls.getMethod("getInstance").invoke(null);
+                            irisIsShaderPackInUse = apiCls.getMethod("isShaderPackInUse");
+                            break;
+                        } catch (Throwable ignored) {
+                        }
+                    }
                 }
                 if (irisIsShaderPackInUse == null) {
                     return true;
@@ -128,7 +144,10 @@ public final class BondWillPostEffectCoordinator {
     }
 
     public static void request(Minecraft minecraft, Effect effect) {
-        if ((effect == Effect.IAIJUTSU_IMPACT || effect == Effect.PLAYBOOK_FINALE) && isExternalShaderModLoaded()) {
+        if (isExternalShaderModLoaded()) {
+            if (loaded != null || attachedChain != null) {
+                apply(minecraft);
+            }
             return;
         }
         effect.requested = true;
@@ -186,7 +205,7 @@ public final class BondWillPostEffectCoordinator {
         if (minecraft == null || minecraft.gameRenderer == null || CACHE.containsKey(effect) || FAILED.contains(effect)) {
             return;
         }
-        if ((effect == Effect.IAIJUTSU_IMPACT || effect == Effect.PLAYBOOK_FINALE) && isExternalShaderModLoaded()) {
+        if (isExternalShaderModLoaded()) {
             return;
         }
         obtainChain(minecraft, effect);
@@ -220,7 +239,7 @@ public final class BondWillPostEffectCoordinator {
             return;
         }
         dropStaleAttachment(minecraft);
-        Effect desired = desiredEffect();
+        Effect desired = isExternalShaderModLoaded() ? null : desiredEffect();
         PostChain current = minecraft.gameRenderer.currentEffect();
         if (desired == null) {
             if (isManaged(current)) {
@@ -260,7 +279,37 @@ public final class BondWillPostEffectCoordinator {
             CACHE.values().removeIf(cached -> cached == stale);
             attachedChain = null;
             loaded = null;
+            // 若是被外部模组直接覆盖槽位而未调用 shutdownEffect/close，主动释放离屏缓冲防止显存泄漏；
+            // 若原版已 close（swap target frameBufferId == -1），绝不二次 close 以免重复 memFree 崩溃。
+            if (hasOpenCustomTarget(stale, minecraft.getMainRenderTarget())) {
+                try {
+                    stale.close();
+                } catch (Exception ignored) {
+                }
+            }
         }
+    }
+
+    private static boolean hasOpenCustomTarget(PostChain chain, RenderTarget mainTarget) {
+        try {
+            List<PostPass> passes = ((PostChainAccessor) chain).goose_curios$getPasses();
+            if (passes == null) {
+                return false;
+            }
+            for (PostPass pass : passes) {
+                if (pass == null) {
+                    continue;
+                }
+                if (pass.inTarget != null && pass.inTarget != mainTarget && pass.inTarget.frameBufferId > 0) {
+                    return true;
+                }
+                if (pass.outTarget != null && pass.outTarget != mainTarget && pass.outTarget.frameBufferId > 0) {
+                    return true;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
     }
 
     private static void detach(Minecraft minecraft, PostChain current) {
@@ -282,7 +331,7 @@ public final class BondWillPostEffectCoordinator {
         int h = minecraft.getWindow().getHeight();
         PostChainAccessor sizeAccessor = (PostChainAccessor) chain;
         if (sizeAccessor.goose_curios$getScreenWidth() != w || sizeAccessor.goose_curios$getScreenHeight() != h) {
-            chain.resize(w, h);
+            runPreservingFramebuffer(minecraft, () -> chain.resize(w, h));
         }
         GameRendererPostEffectAccessor accessor = (GameRendererPostEffectAccessor) minecraft.gameRenderer;
         accessor.goose_curios$setPostEffect(chain);
@@ -299,6 +348,10 @@ public final class BondWillPostEffectCoordinator {
         if (FAILED.contains(effect)) {
             return null;
         }
+        int prevReadFbo = GL11.glGetInteger(GL30.GL_READ_FRAMEBUFFER_BINDING);
+        int prevDrawFbo = GL11.glGetInteger(GL30.GL_DRAW_FRAMEBUFFER_BINDING);
+        int[] prevViewport = new int[4];
+        GL11.glGetIntegerv(GL11.GL_VIEWPORT, prevViewport);
         try {
             PostChain chain = new PostChain(minecraft.getTextureManager(), minecraft.getResourceManager(),
                     minecraft.getMainRenderTarget(), effect.shader);
@@ -309,6 +362,33 @@ public final class BondWillPostEffectCoordinator {
             LOGGER.warn("Failed to build post effect {}", effect.shader, e);
             FAILED.add(effect);
             return null;
+        } finally {
+            restoreFramebuffer(minecraft, prevReadFbo, prevDrawFbo, prevViewport);
+        }
+    }
+
+    private static void runPreservingFramebuffer(Minecraft minecraft, Runnable action) {
+        int prevReadFbo = GL11.glGetInteger(GL30.GL_READ_FRAMEBUFFER_BINDING);
+        int prevDrawFbo = GL11.glGetInteger(GL30.GL_DRAW_FRAMEBUFFER_BINDING);
+        int[] prevViewport = new int[4];
+        GL11.glGetIntegerv(GL11.GL_VIEWPORT, prevViewport);
+        try {
+            action.run();
+        } finally {
+            restoreFramebuffer(minecraft, prevReadFbo, prevDrawFbo, prevViewport);
+        }
+    }
+
+    private static void restoreFramebuffer(Minecraft minecraft, int prevReadFbo, int prevDrawFbo, int[] prevViewport) {
+        RenderTarget main = minecraft.getMainRenderTarget();
+        if (main != null && (prevDrawFbo <= 0 || prevDrawFbo == main.frameBufferId)) {
+            main.bindWrite(true);
+        } else {
+            GL30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, prevReadFbo);
+            GL30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, prevDrawFbo);
+            if (prevViewport[2] > 0 && prevViewport[3] > 0) {
+                RenderSystem.viewport(prevViewport[0], prevViewport[1], prevViewport[2], prevViewport[3]);
+            }
         }
     }
 

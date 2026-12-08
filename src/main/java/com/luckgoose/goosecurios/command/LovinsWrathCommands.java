@@ -102,6 +102,7 @@ public final class LovinsWrathCommands {
             LovinsWrathRules.dropOtherCurios(player, result.slotContext().identifier(), result.slotContext().index());
             LovinsWrathRules.dropInvalidArmor(player);
             LovinsWrathItem.clampHealth(player);
+            LovinsWrathEventHandler.scheduleHealthClamp(player);
         });
         LovinsWrathProgressSync.sendSummary(player);
         LovinsWrathEventHandler.checkMilestoneAdvancements(player);

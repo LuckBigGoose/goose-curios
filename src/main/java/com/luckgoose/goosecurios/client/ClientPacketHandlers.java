@@ -38,16 +38,23 @@ public final class ClientPacketHandlers {
 
     public static void handleNineCalamitiesCastBonus(long until, List<String> types, long version) {
         if (Minecraft.getInstance().player != null) {
+            int prevLayers = NineCalamitiesEventHandler.getCastBonusLayerCount(Minecraft.getInstance().player);
             NineCalamitiesEventHandler.syncCastBonus(Minecraft.getInstance().player, until, types, version);
+            int curLayers = NineCalamitiesEventHandler.getCastBonusLayerCount(Minecraft.getInstance().player);
+            NineCalamitiesClientDisplay.notifyLocalResonanceUpdated(prevLayers, curLayers);
         }
+    }
+
+    public static void handleNineCalamitiesFloatingWands(com.luckgoose.goosecurios.network.NineCalamitiesFloatingWandsSyncPacket packet) {
+        NineCalamitiesFloatingWandRenderer.acceptSync(packet);
     }
 
     public static void handleBondWill(float progress, float bonus, float maxBonus, boolean active, boolean equipped, int cooldownTicks, boolean timeStopActive, float timeStopCountdownProgress, CompoundTag settings) {
         BondWillClientDisplay.set(progress, bonus, maxBonus, active, equipped, cooldownTicks, timeStopActive, timeStopCountdownProgress, settings);
     }
 
-    public static void handleBondWillImpact(int entityId, float progress) {
-        BondWillImpactEffects.play(entityId, progress);
+    public static void handleBondWillImpact(int entityId, int shooterEntityId, float progress) {
+        BondWillImpactEffects.play(entityId, shooterEntityId, progress);
     }
 
     public static void handleBondWillFreeze(int entityId, UUID entityUuid, boolean frozen, double x, double y, double z, float xRot, float yRot) {
@@ -102,9 +109,15 @@ public final class ClientPacketHandlers {
         PlaybookClientDisplay.acceptFx(packet);
     }
 
+    public static void handlePlaybookMaskSync(com.luckgoose.goosecurios.network.PlaybookMaskSyncPacket packet) {
+        PlaybookMaskTransformClient.acceptSync(packet);
+    }
+
     public static void handleCurioConfigSync(com.luckgoose.goosecurios.network.CurioConfigSyncPacket packet) {
         com.luckgoose.goosecurios.compat.slashblade.IaijutsuIroncladState.setClientParams(packet.iaijutsuParams());
         com.luckgoose.goosecurios.compat.playbook.PlaybookState.setClientParams(packet.playbookParams());
         com.luckgoose.goosecurios.config.NineCalamitiesConfig.setClientSyncedParams(packet.nineCalamitiesParams());
+        com.luckgoose.goosecurios.config.BondWillConfig.setClientSyncedParams(packet.bondWillParams());
+        com.luckgoose.goosecurios.config.CyberPsychosisConfig.setClientSyncedParams(packet.cyberPsychosisParams());
     }
 }

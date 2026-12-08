@@ -7,6 +7,7 @@ import com.luckgoose.goosecurios.init.ModItems;
 import com.luckgoose.goosecurios.network.CurioConfigSyncPacket;
 import com.luckgoose.goosecurios.network.ModNetwork;
 import com.luckgoose.goosecurios.network.PlaybookFxPacket;
+import com.luckgoose.goosecurios.network.PlaybookMaskSyncPacket;
 import com.luckgoose.goosecurios.network.PlaybookSyncPacket;
 import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.server.level.ServerLevel;
@@ -19,11 +20,14 @@ import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.ai.attributes.AttributeInstance;
 import net.minecraft.world.entity.ai.attributes.AttributeModifier;
 import net.minecraft.world.entity.ai.attributes.Attributes;
+import net.minecraft.world.entity.player.Player;
 import net.minecraftforge.event.TickEvent;
 import net.minecraftforge.event.entity.living.LivingAttackEvent;
 import net.minecraftforge.event.entity.living.LivingDamageEvent;
 import net.minecraftforge.event.entity.living.LivingDeathEvent;
+import net.minecraftforge.event.entity.living.LivingEntityUseItemEvent;
 import net.minecraftforge.event.entity.living.LivingHurtEvent;
+import net.minecraftforge.event.entity.player.ArrowLooseEvent;
 import net.minecraftforge.event.entity.player.AttackEntityEvent;
 import net.minecraftforge.event.entity.player.PlayerEvent;
 import net.minecraftforge.event.server.ServerStoppedEvent;
@@ -80,11 +84,13 @@ public class PlaybookEventHandler {
         final ServerLevel level;
         final int targetEntityId;
         final PlaybookState.Params params;
+        final int triggerStyleOrdinal;
         final int[] maskStyles = new int[FINALE_MASK_COUNT];
         long endTick;
         int flippedCount;
         long lastFlipTick = -10000L;
         int lastFlippedStyle = -1;
+        boolean targetDiedBeforeFlip;
         boolean retractSoundPlayed;
         boolean retractBroadcasted;
         double lastX;
@@ -92,13 +98,14 @@ public class PlaybookEventHandler {
         double lastZ;
 
         ActiveFinaleStage(ServerPlayer player, ServerLevel level, LivingEntity target,
-                          long endTick, PlaybookState.Params params) {
+                          long endTick, PlaybookState.Params params, int triggerStyleOrdinal) {
             this.playerUuid = player.getUUID();
             this.actorEntityId = player.getId();
             this.level = level;
             this.targetEntityId = target.getId();
             this.endTick = endTick;
             this.params = params;
+            this.triggerStyleOrdinal = triggerStyleOrdinal;
             this.lastX = target.getX();
             this.lastY = target.getY(0.5D);
             this.lastZ = target.getZ();
@@ -114,7 +121,22 @@ public class PlaybookEventHandler {
     public void onPlayerLogin(PlayerEvent.PlayerLoggedInEvent event) {
         if (event.getEntity() instanceof ServerPlayer player) {
             LAST_SENT_SYNC.remove(player.getUUID());
-            refreshEquipment(player);
+            refreshEquipment(player, true);
+        }
+    }
+
+    @SubscribeEvent
+    public void onStartTracking(PlayerEvent.StartTracking event) {
+        if (event.getEntity() instanceof ServerPlayer viewer
+                && event.getTarget() instanceof ServerPlayer target) {
+            UUID targetUuid = target.getUUID();
+            boolean targetEquipped = PlaybookState.isServerEquipped(targetUuid) || isPlaybookEquipped(target);
+            PlaybookState.PlayerData data = PlaybookState.getIfPresent(targetUuid);
+            int styleOrd = (targetEquipped && data != null) ? data.wornMaskStyleOrdinal() : -1;
+            int settingsMask = targetEquipped ? getEquippedSettingsMask(target) : PlaybookSettings.DEFAULT_MASK;
+            ModNetwork.sendToPlayer(viewer,
+                    new PlaybookMaskSyncPacket(targetUuid, targetEquipped, styleOrd, styleOrd,
+                            PlaybookMaskSyncPacket.Action.SYNC, settingsMask));
         }
     }
 
@@ -123,7 +145,7 @@ public class PlaybookEventHandler {
         if (event.getEntity() instanceof ServerPlayer player) {
             LAST_SENT_SYNC.remove(player.getUUID());
             CurioConfigSyncPacket.sendTo(player);
-            refreshEquipment(player);
+            refreshEquipment(player, true);
         }
     }
 
@@ -138,7 +160,7 @@ public class PlaybookEventHandler {
             }
             LAST_SENT_SYNC.remove(uuid);
             CurioConfigSyncPacket.sendTo(player);
-            refreshEquipment(player);
+            refreshEquipment(player, true);
         }
     }
 
@@ -155,10 +177,17 @@ public class PlaybookEventHandler {
             }
             removeVariationSpeedModifier(player);
             PlaybookState.resetCombatState(uuid);
+            PlaybookState.PlayerData data = PlaybookState.getIfPresent(uuid);
+            if (data != null) {
+                data.resetWornMask();
+            }
             if (PlaybookState.isServerEquipped(uuid)) {
                 PlaybookState.Params params = currentParams();
-                PlaybookState.PlayerData data = PlaybookState.getOrCreate(uuid);
-                syncToClient(player, data, player.level().getGameTime(), params, true);
+                PlaybookState.PlayerData live = PlaybookState.getOrCreate(uuid);
+                int settingsMask = getEquippedSettingsMask(player);
+                live.setEquippedSettingsMask(settingsMask);
+                syncToClient(player, live, player.level().getGameTime(), params, true);
+                broadcastMaskState(player, true, -1, -1, PlaybookMaskSyncPacket.Action.SYNC, settingsMask);
             }
         }
     }
@@ -175,6 +204,7 @@ public class PlaybookEventHandler {
         }
         PlaybookState.clearPlayer(uuid);
         PlaybookStyleResolver.clearPlayerModState(uuid);
+        PlaybookQuickSwapHooks.clearServerPlayer(uuid);
         LAST_SENT_SYNC.remove(uuid);
     }
 
@@ -186,6 +216,7 @@ public class PlaybookEventHandler {
         IN_PLAYBOOK_BONUS_DAMAGE.set(Boolean.FALSE);
         PlaybookState.clearAll();
         PlaybookStyleResolver.clearAllModState();
+        PlaybookQuickSwapHooks.clearAllServer();
     }
 
     @SubscribeEvent
@@ -232,19 +263,39 @@ public class PlaybookEventHandler {
                     stage.lastX = living.getX();
                     stage.lastY = living.getY(0.5D);
                     stage.lastZ = living.getZ();
-                } else if (stage.endTick - nowTick > FINALE_RETRACT_WINDOW_TICKS) {
-                    stage.endTick = nowTick + FINALE_RETRACT_WINDOW_TICKS;
-                    broadcastFinaleRetract(stage, FINALE_RETRACT_WINDOW_TICKS);
+                } else {
+                    if (stage.flippedCount == 0 && !stage.targetDiedBeforeFlip && stage.triggerStyleOrdinal >= 0) {
+                        stage.targetDiedBeforeFlip = true;
+                        int slot = FLIP_ORDER[stage.flippedCount++];
+                        stage.maskStyles[slot] = stage.triggerStyleOrdinal;
+                        stage.lastFlippedStyle = stage.triggerStyleOrdinal;
+                        CombatStyle trig = CombatStyle.byOrdinal(stage.triggerStyleOrdinal);
+                        if (trig != null) {
+                            ModNetwork.CHANNEL.send(
+                                    PacketDistributor.NEAR.with(() -> new PacketDistributor.TargetPoint(
+                                            stage.lastX, stage.lastY, stage.lastZ, 96.0D, stage.level.dimension())),
+                                    new PlaybookFxPacket(PlaybookFxPacket.Kind.FINALE_MASK_FLIP,
+                                            stage.lastX, stage.lastY, stage.lastZ,
+                                            trig.colorRgb(), stage.triggerStyleOrdinal,
+                                            stage.targetEntityId, slot, stage.actorEntityId));
+                        }
+                    }
+                    if (stage.endTick - nowTick > FINALE_RETRACT_WINDOW_TICKS) {
+                        stage.endTick = nowTick + FINALE_RETRACT_WINDOW_TICKS;
+                        broadcastFinaleRetract(stage, FINALE_RETRACT_WINDOW_TICKS);
+                    }
                 }
 
                 if (!stage.retractSoundPlayed && nowTick >= stage.endTick - FINALE_RETRACT_SOUND_LEAD_TICKS) {
                     stage.retractSoundPlayed = true;
-                    if (stage.flippedCount > 0) {
-                        stage.level.playSound(null, owner.getX(), owner.getY(), owner.getZ(),
-                                SoundEvents.RESPAWN_ANCHOR_CHARGE, SoundSource.PLAYERS, 0.55F, 1.45F);
-                    } else {
-                        stage.level.playSound(null, stage.lastX, stage.lastY, stage.lastZ,
-                                SoundEvents.SOUL_ESCAPE, SoundSource.PLAYERS, 0.55F, 1.20F);
+                    if (PlaybookSettings.isSoundEffectsEnabled(getEquippedSettingsMask(owner))) {
+                        if (stage.flippedCount > 0) {
+                            stage.level.playSound(null, owner.getX(), owner.getY(), owner.getZ(),
+                                    SoundEvents.RESPAWN_ANCHOR_CHARGE, SoundSource.PLAYERS, 0.55F, 1.45F);
+                        } else {
+                            stage.level.playSound(null, stage.lastX, stage.lastY, stage.lastZ,
+                                    SoundEvents.SOUL_ESCAPE, SoundSource.PLAYERS, 0.55F, 1.20F);
+                        }
                     }
                 }
 
@@ -262,8 +313,9 @@ public class PlaybookEventHandler {
             return;
         }
         UUID uuid = player.getUUID();
+        PlaybookQuickSwapHooks.pruneInactiveRangedBoost(player);
         if (PlaybookState.consumeEquipmentRefresh(uuid)) {
-            refreshEquipment(player);
+            refreshEquipment(player, false);
         }
         if (!PlaybookState.isServerEquipped(uuid)) {
             return;
@@ -277,6 +329,29 @@ public class PlaybookEventHandler {
 
         if (stateJumped || player.tickCount % SYNC_INTERVAL_TICKS == 0) {
             syncToClient(player, data, nowTick, params, stateJumped);
+        }
+    }
+
+    @SubscribeEvent(priority = EventPriority.HIGHEST)
+    public void onLivingEntityUseItemStop(LivingEntityUseItemEvent.Stop event) {
+        if (event.getEntity() instanceof Player player) {
+            int adjusted = PlaybookQuickSwapHooks.onRangedUseStop(player, event.getItem(), event.getDuration());
+            if (adjusted != event.getDuration()) {
+                event.setDuration(adjusted);
+            }
+        }
+    }
+
+    @SubscribeEvent(priority = EventPriority.HIGH)
+    public void onArrowLoose(ArrowLooseEvent event) {
+        Player player = event.getEntity();
+        if (player == null) {
+            return;
+        }
+        int adjustedCharge = PlaybookQuickSwapHooks.onArrowLoose(
+                player, event.getBow(), event.getCharge(), event.hasAmmo());
+        if (adjustedCharge != event.getCharge()) {
+            event.setCharge(adjustedCharge);
         }
     }
 
@@ -296,6 +371,9 @@ public class PlaybookEventHandler {
         if (strength >= (float) params.minMeleeAttackStrength()) {
             PlaybookState.getOrCreate(player.getUUID())
                     .recordValidMeleeSwing(player.level().getGameTime(), event.getTarget().getId());
+            if (PlaybookQuickSwapHooks.isValidMeleeQuickSwapItem(player.getMainHandItem())) {
+                PlaybookQuickSwapHooks.consumePrimedMeleeIfActive(player);
+            }
         }
     }
 
@@ -360,12 +438,33 @@ public class PlaybookEventHandler {
             return;
         }
 
+        int settingsMask = getEquippedSettingsMask(player);
+        data.setEquippedSettingsMask(settingsMask);
+        boolean soundEnabled = PlaybookSettings.isSoundEffectsEnabled(settingsMask);
+
         int prevSameActs = data.sameStyleActs();
+        int prevWornMask = data.wornMaskStyleOrdinal();
+        int newWornMask = cls.style().ordinal();
+        if (newWornMask != prevWornMask) {
+            data.setWornMaskStyleOrdinal(newWornMask);
+            broadcastMaskState(player, true, newWornMask, prevWornMask,
+                    PlaybookMaskSyncPacket.Action.FACE_CHANGE, settingsMask);
+            if (soundEnabled) {
+                player.serverLevel().playSound(null, player.getX(), player.getY(), player.getZ(),
+                        SoundEvents.ILLUSIONER_MIRROR_MOVE, SoundSource.PLAYERS, 0.52F, 1.35F);
+            }
+        }
+
         float rawPreDamage = event.getAmount();
         PlaybookState.HitEvaluation eval = PlaybookState.onActiveHit(
                 data, cls.style(), rawPreDamage, target.getMaxHealth(), target.getId(), nowTick, params);
 
         event.setAmount(rawPreDamage * eval.damageMultiplier());
+
+        // 若命中后刷新了切招无前摇且玩家手上正握着白刃武器（如快捷键释放铁咒后），立即补满白刃冷却条
+        if (data.canQuickSwapTo(CombatStyle.VANILLA_MELEE, nowTick)) {
+            PlaybookQuickSwapHooks.primeFullMeleeIfHolding(player);
+        }
 
         // 成就：开幕（首次切招）/ 看客之倦减伤触及下限
         if (eval.variationTriggered()) {
@@ -383,12 +482,12 @@ public class PlaybookEventHandler {
 
         ServerLevel serverLevel = player.serverLevel();
         if (eval.finaleTriggered()) {
-            applyGrandFinaleRewards(player, target, eval, nowTick, params);
+            applyGrandFinaleRewards(player, target, cls.style(), eval, nowTick, params, soundEnabled);
         } else {
-            tryFlipActiveFinaleMask(player, target, cls.style(), nowTick, params);
+            tryFlipActiveFinaleMask(player, target, cls.style(), nowTick, params, soundEnabled);
             if (eval.variationTriggered()) {
-                applyVariationRewards(player, target, data, cls.style(), eval, nowTick, params);
-            } else if (eval.fatigued() && data.sameStyleActs() > prevSameActs) {
+                applyVariationRewards(player, target, data, cls.style(), eval, nowTick, params, soundEnabled);
+            } else if (eval.fatigued() && data.sameStyleActs() > prevSameActs && soundEnabled) {
                 serverLevel.playSound(null, player.getX(), player.getY(), player.getZ(),
                         SoundEvents.NOTE_BLOCK_BASS.get(), SoundSource.PLAYERS, 0.55F, 0.60F);
             }
@@ -447,7 +546,8 @@ public class PlaybookEventHandler {
                                               CombatStyle style,
                                               PlaybookState.HitEvaluation eval,
                                               long nowTick,
-                                              PlaybookState.Params params) {
+                                              PlaybookState.Params params,
+                                              boolean soundEnabled) {
         PlaybookState.Tier tier = eval.tierAfterHit();
         if (tier == PlaybookState.Tier.S && params.variationSpeedTicks() > 0) {
             data.armSpeedBoost(nowTick + params.variationSpeedTicks(), params.variationSpeedSBonus());
@@ -457,24 +557,29 @@ public class PlaybookEventHandler {
             updateVariationSpeedModifier(player, data.activeSpeedBoost(nowTick));
         }
 
-        if (tier == PlaybookState.Tier.SS && params.variationSsMissingHealRatio() > 0.0D && player.isAlive()) {
+        if ((tier == PlaybookState.Tier.SS || tier == PlaybookState.Tier.SSS)
+                && params.variationSsMissingHealRatio() > 0.0D && player.isAlive()) {
             float missing = Math.max(0.0F, player.getMaxHealth() - player.getHealth());
             if (missing > 0.1F) {
                 player.heal((float) (missing * params.variationSsMissingHealRatio()));
             }
         }
 
-        float pitch = 0.90F + 0.14F * tier.ordinal();
-        ServerLevel level = player.serverLevel();
-        level.playSound(null, player.getX(), player.getY(), player.getZ(),
-                SoundEvents.AMETHYST_BLOCK_CHIME, SoundSource.PLAYERS, 0.75F, pitch);
+        if (soundEnabled) {
+            float pitch = 0.90F + 0.14F * tier.ordinal();
+            ServerLevel level = player.serverLevel();
+            level.playSound(null, player.getX(), player.getY(), player.getZ(),
+                    SoundEvents.AMETHYST_BLOCK_CHIME, SoundSource.PLAYERS, 0.75F, pitch);
+        }
     }
 
     private static void applyGrandFinaleRewards(ServerPlayer player,
                                                 LivingEntity target,
+                                                CombatStyle triggerStyle,
                                                 PlaybookState.HitEvaluation eval,
                                                 long nowTick,
-                                                PlaybookState.Params params) {
+                                                PlaybookState.Params params,
+                                                boolean soundEnabled) {
         int durationTicks = Math.max(20, params.encoreDurationTicks());
         // 成就：终幕谢礼触发
         GooseAdvancements.trigger(player, GooseAdvancements.PLAYBOOK_OVATION);
@@ -507,26 +612,40 @@ public class PlaybookEventHandler {
                 targetLevel,
                 target,
                 nowTick + durationTicks,
-                params
+                params,
+                triggerStyle != null ? triggerStyle.ordinal() : -1
         ));
 
-        targetLevel.playSound(null, target.getX(), target.getY(), target.getZ(),
-                SoundEvents.BELL_BLOCK, SoundSource.PLAYERS, 0.90F, 0.60F);
-        targetLevel.playSound(null, target.getX(), target.getY(), target.getZ(),
-                SoundEvents.ILLUSIONER_MIRROR_MOVE, SoundSource.PLAYERS, 0.90F, 0.92F);
-        targetLevel.playSound(null, target.getX(), target.getY(), target.getZ(),
-                SoundEvents.AMETHYST_BLOCK_RESONATE, SoundSource.PLAYERS, 0.75F, 0.82F);
+        if (soundEnabled) {
+            targetLevel.playSound(null, target.getX(), target.getY(), target.getZ(),
+                    SoundEvents.BELL_BLOCK, SoundSource.PLAYERS, 0.90F, 0.60F);
+            targetLevel.playSound(null, target.getX(), target.getY(), target.getZ(),
+                    SoundEvents.ILLUSIONER_MIRROR_MOVE, SoundSource.PLAYERS, 0.90F, 0.92F);
+            targetLevel.playSound(null, target.getX(), target.getY(), target.getZ(),
+                    SoundEvents.AMETHYST_BLOCK_RESONATE, SoundSource.PLAYERS, 0.75F, 0.82F);
+        }
         ModNetwork.CHANNEL.send(PacketDistributor.TRACKING_ENTITY_AND_SELF.with(() -> target),
                 new PlaybookFxPacket(PlaybookFxPacket.Kind.GRAND_FINALE,
                         target.getX(), target.getY(0.5D), target.getZ(),
                         0xFFD966, PlaybookState.Tier.SSS.ordinal(), target.getId(), durationTicks, player.getId()));
     }
 
+    /**
+     * 空白面具翻开判定：禁止同一流派连续翻开（不允许 A→A→A→A），允许不同流派交替翻开（如 A→B→A→B）；首张面具不限流派。
+     */
+    static boolean canFlipFinaleMask(int lastFlippedStyleOrdinal, CombatStyle incomingStyle) {
+        if (incomingStyle == null) {
+            return false;
+        }
+        return lastFlippedStyleOrdinal < 0 || incomingStyle.ordinal() != lastFlippedStyleOrdinal;
+    }
+
     private static void tryFlipActiveFinaleMask(ServerPlayer player,
                                                 LivingEntity target,
                                                 CombatStyle style,
                                                 long nowTick,
-                                                PlaybookState.Params params) {
+                                                PlaybookState.Params params,
+                                                boolean soundEnabled) {
         if (style == null) {
             return;
         }
@@ -537,11 +656,10 @@ public class PlaybookEventHandler {
         if (stage.flippedCount >= FINALE_MASK_COUNT || nowTick >= stage.endTick - FINALE_RETRACT_WINDOW_TICKS) {
             return;
         }
-        int styleOrd = style.ordinal();
-        boolean differentStyle = styleOrd != stage.lastFlippedStyle;
-        if (!differentStyle && (nowTick - stage.lastFlipTick) < params.minSwitchTicks()) {
+        if (!canFlipFinaleMask(stage.lastFlippedStyle, style)) {
             return;
         }
+        int styleOrd = style.ordinal();
 
         int slot = FLIP_ORDER[stage.flippedCount++];
         stage.maskStyles[slot] = styleOrd;
@@ -552,12 +670,14 @@ public class PlaybookEventHandler {
             GooseAdvancements.trigger(player, GooseAdvancements.PLAYBOOK_ALL_MASKS);
         }
 
-        float potPitch = 1.18F + 0.045F * stage.flippedCount;
-        float chimePitch = 0.95F + 0.075F * stage.flippedCount;
-        stage.level.playSound(null, target.getX(), target.getY(), target.getZ(),
-                SoundEvents.DECORATED_POT_PLACE, SoundSource.PLAYERS, 0.95F, potPitch);
-        stage.level.playSound(null, target.getX(), target.getY(), target.getZ(),
-                SoundEvents.AMETHYST_BLOCK_CHIME, SoundSource.PLAYERS, 0.72F, chimePitch);
+        if (soundEnabled) {
+            float potPitch = 1.18F + 0.045F * stage.flippedCount;
+            float chimePitch = 0.95F + 0.075F * stage.flippedCount;
+            stage.level.playSound(null, target.getX(), target.getY(), target.getZ(),
+                    SoundEvents.DECORATED_POT_PLACE, SoundSource.PLAYERS, 0.95F, potPitch);
+            stage.level.playSound(null, target.getX(), target.getY(), target.getZ(),
+                    SoundEvents.AMETHYST_BLOCK_CHIME, SoundSource.PLAYERS, 0.72F, chimePitch);
+        }
         ModNetwork.CHANNEL.send(PacketDistributor.TRACKING_ENTITY_AND_SELF.with(() -> target),
                 new PlaybookFxPacket(PlaybookFxPacket.Kind.FINALE_MASK_FLIP,
                         target.getX(), target.getY(0.5D), target.getZ(),
@@ -609,10 +729,12 @@ public class PlaybookEventHandler {
             }
         }
 
-        stage.level.playSound(null, player.getX(), player.getY(), player.getZ(),
-                SoundEvents.BEACON_POWER_SELECT, SoundSource.PLAYERS, 0.80F, 1.25F);
-        stage.level.playSound(null, player.getX(), player.getY(), player.getZ(),
-                SoundEvents.BELL_RESONATE, SoundSource.PLAYERS, 0.65F, 1.15F);
+        if (PlaybookSettings.isSoundEffectsEnabled(getEquippedSettingsMask(player))) {
+            stage.level.playSound(null, player.getX(), player.getY(), player.getZ(),
+                    SoundEvents.BEACON_POWER_SELECT, SoundSource.PLAYERS, 0.80F, 1.25F);
+            stage.level.playSound(null, player.getX(), player.getY(), player.getZ(),
+                    SoundEvents.BELL_RESONATE, SoundSource.PLAYERS, 0.65F, 1.15F);
+        }
     }
 
     private static void broadcastFinaleRetract(ActiveFinaleStage stage, int remainTicks) {
@@ -653,9 +775,11 @@ public class PlaybookEventHandler {
                         10,
                         0.32D, 0.42D, 0.32D, 0.12D
                 );
-                strike.level().playSound(null, target.getX(), target.getY(), target.getZ(),
-                        SoundEvents.AMETHYST_CLUSTER_BREAK, SoundSource.PLAYERS, 0.55F, 1.55F);
-                ModNetwork.CHANNEL.send(PacketDistributor.PLAYER.with(() -> attacker),
+                if (PlaybookSettings.isSoundEffectsEnabled(getEquippedSettingsMask(attacker))) {
+                    strike.level().playSound(null, target.getX(), target.getY(), target.getZ(),
+                            SoundEvents.AMETHYST_CLUSTER_BREAK, SoundSource.PLAYERS, 0.55F, 1.55F);
+                }
+                ModNetwork.sendToPlayer(attacker,
                         new PlaybookFxPacket(PlaybookFxPacket.Kind.SPOTLIGHT_ECHO,
                                 target.getX(), target.getY(0.55D), target.getZ(),
                                 strike.colorRgb(), strike.tierOrdinal(), target.getId(), 0, attacker.getId()));
@@ -665,8 +789,13 @@ public class PlaybookEventHandler {
         }
     }
 
-    private static void refreshEquipment(ServerPlayer player) {
+    private static void refreshEquipment(ServerPlayer player, boolean silent) {
         UUID uuid = player.getUUID();
+        boolean wasEquipped = PlaybookState.isServerEquipped(uuid);
+        PlaybookState.PlayerData prevData = PlaybookState.getIfPresent(uuid);
+        int prevWornMask = prevData != null ? prevData.wornMaskStyleOrdinal() : -1;
+        int prevSettingsMask = prevData != null ? prevData.equippedSettingsMask() : PlaybookSettings.DEFAULT_MASK;
+
         boolean equipped = isPlaybookEquipped(player);
         PlaybookState.setServerEquipped(uuid, equipped);
         if (!equipped) {
@@ -677,11 +806,86 @@ public class PlaybookEventHandler {
             removeVariationSpeedModifier(player);
             PlaybookStyleResolver.clearPlayerModState(uuid);
             sendSyncIfChanged(player, PlaybookSyncPacket.empty(), true);
+            PlaybookMaskSyncPacket.Action action = (!silent && wasEquipped)
+                    ? PlaybookMaskSyncPacket.Action.UNEQUIP
+                    : PlaybookMaskSyncPacket.Action.SYNC;
+            broadcastMaskState(player, false, -1, prevWornMask, action, prevSettingsMask);
+            if (action == PlaybookMaskSyncPacket.Action.UNEQUIP
+                    && PlaybookSettings.isSoundEffectsEnabled(prevSettingsMask)) {
+                player.serverLevel().playSound(null, player.getX(), player.getY(), player.getZ(),
+                        SoundEvents.ILLUSIONER_MIRROR_MOVE, SoundSource.PLAYERS, 0.85F, 0.78F);
+                player.serverLevel().playSound(null, player.getX(), player.getY(), player.getZ(),
+                        SoundEvents.AMETHYST_BLOCK_CHIME, SoundSource.PLAYERS, 0.55F, 0.72F);
+            }
         } else {
             PlaybookState.Params params = currentParams();
             PlaybookState.PlayerData data = PlaybookState.getOrCreate(uuid);
+            int curSettingsMask = getEquippedSettingsMask(player);
+            data.setEquippedSettingsMask(curSettingsMask);
             syncToClient(player, data, player.level().getGameTime(), params, true);
+            PlaybookMaskSyncPacket.Action action = (!silent && !wasEquipped)
+                    ? PlaybookMaskSyncPacket.Action.EQUIP
+                    : PlaybookMaskSyncPacket.Action.SYNC;
+            int curMask = data.wornMaskStyleOrdinal();
+            broadcastMaskState(player, true, curMask, curMask, action, curSettingsMask);
+            if (action == PlaybookMaskSyncPacket.Action.EQUIP
+                    && PlaybookSettings.isSoundEffectsEnabled(curSettingsMask)) {
+                player.serverLevel().playSound(null, player.getX(), player.getY(), player.getZ(),
+                        SoundEvents.ARMOR_EQUIP_GENERIC, SoundSource.PLAYERS, 0.80F, 1.05F);
+                player.serverLevel().playSound(null, player.getX(), player.getY(), player.getZ(),
+                        SoundEvents.ILLUSIONER_MIRROR_MOVE, SoundSource.PLAYERS, 0.90F, 0.96F);
+                player.serverLevel().playSound(null, player.getX(), player.getY(), player.getZ(),
+                        SoundEvents.BEACON_ACTIVATE, SoundSource.PLAYERS, 0.45F, 1.45F);
+            }
         }
+    }
+
+    public static void syncEquippedSettings(ServerPlayer player) {
+        UUID uuid = player.getUUID();
+        if (!PlaybookState.isServerEquipped(uuid)) {
+            return;
+        }
+        PlaybookState.Params params = currentParams();
+        PlaybookState.PlayerData data = PlaybookState.getOrCreate(uuid);
+        int settingsMask = getEquippedSettingsMask(player);
+        data.setEquippedSettingsMask(settingsMask);
+        syncToClient(player, data, player.level().getGameTime(), params, true);
+        int curMask = data.wornMaskStyleOrdinal();
+        broadcastMaskState(player, true, curMask, curMask, PlaybookMaskSyncPacket.Action.SYNC, settingsMask);
+    }
+
+    static void forceSyncQuickSwap(ServerPlayer player) {
+        if (player == null || !PlaybookState.isServerEquipped(player.getUUID())) {
+            return;
+        }
+        PlaybookState.PlayerData data = PlaybookState.getIfPresent(player.getUUID());
+        if (data == null) {
+            return;
+        }
+        syncToClient(player, data, player.level().getGameTime(), currentParams(), true);
+    }
+
+    private static int getEquippedSettingsMask(ServerPlayer player) {
+        if (player == null || !ModItems.THOUSAND_MASKS_PLAYBOOK.isPresent()) {
+            return PlaybookSettings.DEFAULT_MASK;
+        }
+        return CuriosApi.getCuriosInventory(player)
+                .resolve()
+                .flatMap(inv -> inv.findCurios(ModItems.THOUSAND_MASKS_PLAYBOOK.get()).stream().findFirst())
+                .map(res -> PlaybookSettings.maskOf(res.stack()))
+                .orElse(PlaybookSettings.DEFAULT_MASK);
+    }
+
+    private static void broadcastMaskState(ServerPlayer player,
+                                           boolean equipped,
+                                           int styleOrdinal,
+                                           int previousStyleOrdinal,
+                                           PlaybookMaskSyncPacket.Action action,
+                                           int settingsMask) {
+        ModNetwork.CHANNEL.send(
+                PacketDistributor.TRACKING_ENTITY_AND_SELF.with(() -> player),
+                new PlaybookMaskSyncPacket(player.getUUID(), equipped, styleOrdinal, previousStyleOrdinal, action, settingsMask)
+        );
     }
 
     private static boolean isPlaybookEquipped(LivingEntity entity) {
@@ -745,6 +949,8 @@ public class PlaybookEventHandler {
         CombatStyle curStyle = data.currentStyle();
         int packedMasks = PlaybookSyncPacket.packLitStyles(data.litCount(), data::litStyleOrdinalAt);
         float mult = PlaybookState.currentPassiveMultiplier(data, nowTick, params);
+        int settingsMask = getEquippedSettingsMask(player);
+        data.setEquippedSettingsMask(settingsMask);
 
         PlaybookSyncPacket packet = new PlaybookSyncPacket(
                 true,
@@ -759,18 +965,24 @@ public class PlaybookEventHandler {
                 maxPatience,
                 encoreTicks,
                 maxEncore,
-                mult
+                mult,
+                settingsMask,
+                data.isQuickSwapReady(nowTick),
+                data.remainingQuickSwapTicks(nowTick)
         );
         sendSyncIfChanged(player, packet, forceCheck);
     }
 
     private static void sendSyncIfChanged(ServerPlayer player, PlaybookSyncPacket packet, boolean force) {
+        if (!ModNetwork.isRealClientPlayer(player)) {
+            return;
+        }
         UUID uuid = player.getUUID();
         PlaybookSyncPacket prev = LAST_SENT_SYNC.get(uuid);
         if (!force && packet.equals(prev)) {
             return;
         }
         LAST_SENT_SYNC.put(uuid, packet);
-        ModNetwork.CHANNEL.send(PacketDistributor.PLAYER.with(() -> player), packet);
+        ModNetwork.sendToPlayer(player, packet);
     }
 }

@@ -13,6 +13,11 @@
     "IaijutsuPlayerAttackMixin",
     "LivingEntityLastHurtAccessor",
     "LivingEntityPenetrationAccessor",
+    "PlaybookLivingEntityAccessor",
+    "PlaybookPlayerMeleeSwapMixin",
+    "PlaybookBowQuickSwapMixin",
+    "PlaybookTridentQuickSwapMixin",
+    "PlaybookCrossbowQuickSwapMixin",
     "IaijutsuServerPlayerAccessor",
     "MobEffectInstanceHiddenAccessor",
     "LovinsWrathArmorSlotMixin",
@@ -32,12 +37,17 @@
     "malum.MalumSpiritHarvestMixin",
     "malum.MalumIronsSpellsCompatMixin",
     "goety.GoetyApostlePenetrationMixin",
+    "goety.GoetyDarkWandQuickSwapMixin",
+    "goety.GoetyWandUtilOverrideMixin",
     "goety.GoetySpellTargetingMixin",
     "goety.GoetyMobUtilMixin",
     "slashblade.SlashBladeAttackHelperMixin",
     "slashblade.SlashBladeAttackManagerMixin",
     "slashblade.SlashBladeDrivePenetrationMixin",
     "slashblade.SlashBladeSummonedSwordPenetrationMixin",
+    "slashblade.SlashBladeQuickSaMixin",
+    "tacz.TaczLivingEntityDrawGunMixin",
+    "tacz.TaczLivingEntityShootMixin",
     "SlimeAccessor"
   ],
   "client": [
@@ -62,7 +72,6 @@
     "client.PostChainAccessor",
     "client.GameRendererPostEffectAccessor",
     "client.EnderDragonAccessor",
-    "client.SlimeClientAccessor",
     "client.WalkAnimationStateAccessor",
     "client.AnimationStateAccessor",
     "client.WardenClientAccessor",
@@ -70,7 +79,13 @@
     "client.BondWillClientLevelEntityTickMixin",
     "client.BondWillEntityRenderDispatcherFreezeMixin",
     "client.BondWillLivingEntityRendererFreezeMixin",
-    "client.BondWillEnderDragonRendererFreezeMixin"
+    "client.BondWillEnderDragonRendererFreezeMixin",
+    "client.PlaybookContainerScreenRightClickMixin",
+    "client.PlaybookGameRendererFxMixin",
+    "client.PlaybookItemInHandInvoker",
+    "client.PlaybookItemInHandQuickSwapMixin",
+    "tacz.TaczLocalPlayerDrawMixin",
+    "tacz.TaczLocalPlayerShootMixin"
   ],
   "minVersion": "0.8"
 }

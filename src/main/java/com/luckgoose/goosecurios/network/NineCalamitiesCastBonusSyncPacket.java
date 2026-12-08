@@ -65,12 +65,12 @@ public class NineCalamitiesCastBonusSyncPacket {
     public static NineCalamitiesCastBonusSyncPacket decode(FriendlyByteBuf buf) {
         long until = buf.readLong();
         int size = buf.readVarInt();
-        List<String> types = new ArrayList<>(Math.min(size, MAX_TYPES));
+        if (size < 0 || size > MAX_TYPES) {
+            throw new io.netty.handler.codec.DecoderException("Invalid NineCalamities cast bonus type count: " + size);
+        }
+        List<String> types = new ArrayList<>(size);
         for (int i = 0; i < size; i++) {
-            String type = buf.readUtf(MAX_TYPE_LENGTH);
-            if (i < MAX_TYPES) {
-                types.add(type);
-            }
+            types.add(buf.readUtf(MAX_TYPE_LENGTH));
         }
         long version = buf.readLong();
         return new NineCalamitiesCastBonusSyncPacket(until, types, version);

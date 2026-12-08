@@ -1,0 +1,625 @@
+package com.luckgoose.goosecurios.client;
+
+import com.luckgoose.goosecurios.config.GooseClientConfig;
+import com.luckgoose.goosecurios.event.NineCalamitiesFormationMath;
+import com.luckgoose.goosecurios.event.NineCalamitiesVolleyManager;
+import com.luckgoose.goosecurios.network.NineCalamitiesFloatingWandsSyncPacket;
+import com.luckgoose.goosecurios.network.NineCalamitiesFloatingWandsSyncPacket.FloatingWandEntry;
+import com.mojang.blaze3d.platform.GlStateManager;
+import com.mojang.blaze3d.systems.RenderSystem;
+import com.mojang.blaze3d.vertex.BufferBuilder;
+import com.mojang.blaze3d.vertex.DefaultVertexFormat;
+import com.mojang.blaze3d.vertex.PoseStack;
+import com.mojang.blaze3d.vertex.Tesselator;
+import com.mojang.blaze3d.vertex.VertexFormat;
+import com.mojang.math.Axis;
+import net.minecraft.client.Camera;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.renderer.GameRenderer;
+import net.minecraft.client.renderer.MultiBufferSource;
+import net.minecraft.client.renderer.texture.OverlayTexture;
+import net.minecraft.core.particles.DustParticleOptions;
+import net.minecraft.util.Mth;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.ItemDisplayContext;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.phys.Vec3;
+import net.minecraftforge.api.distmarker.Dist;
+import net.minecraftforge.api.distmarker.OnlyIn;
+import net.minecraftforge.client.event.RenderLevelStageEvent;
+import net.minecraftforge.client.event.RenderPlayerEvent;
+import org.joml.Matrix4f;
+import org.joml.Vector3f;
+
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+
+/**
+ * 九魔·九厄：玩家背后悬浮魔杖 3D 扇翼阵列与魔法光环/粒子动效渲染器（支持第三人称与多人可见）。
+ */
+@OnlyIn(Dist.CLIENT)
+public final class NineCalamitiesFloatingWandRenderer {
+
+    private static final Map<UUID, PlayerFloatingState> STATES = new ConcurrentHashMap<>();
+
+    private NineCalamitiesFloatingWandRenderer() {
+    }
+
+    private static final class WandAnimSlot {
+        ItemStack wandStack;
+        int spellColorRgb;
+        boolean present;
+        float presence;
+        float currentIndex;
+        float targetIndex;
+        float recoil;
+        float spinAngle;
+
+        WandAnimSlot(ItemStack wandStack, int spellColorRgb, int initialIndex) {
+            this.wandStack = wandStack;
+            this.spellColorRgb = spellColorRgb;
+            this.present = true;
+            this.presence = 0.01F;
+            this.currentIndex = initialIndex;
+            this.targetIndex = initialIndex;
+        }
+    }
+
+    private static final class PlayerFloatingState {
+        boolean active;
+        final Map<Integer, WandAnimSlot> slots = new LinkedHashMap<>();
+        float smoothTotalCount = 1.0F;
+        float smoothBodyYaw;
+        boolean yawInitialized;
+        boolean chanting;
+        boolean channeling;
+        int chantTotalTicks;
+        float chantElapsedSmooth;
+        float smoothChantProgress;
+        float animTime;
+        long lastFrameNanos;
+        int idleParticleCounter;
+        int missingTicks;
+    }
+
+    public static void acceptSync(NineCalamitiesFloatingWandsSyncPacket packet) {
+        if (packet == null) {
+            return;
+        }
+        Minecraft mc = Minecraft.getInstance();
+        boolean isLocal = mc.player != null && mc.player.getUUID().equals(packet.playerUuid());
+
+        PlayerFloatingState state = STATES.computeIfAbsent(packet.playerUuid(), k -> new PlayerFloatingState());
+        state.active = packet.active();
+
+        for (WandAnimSlot slot : state.slots.values()) {
+            slot.present = false;
+        }
+
+        List<FloatingWandEntry> incoming = packet.wands() == null ? List.of() : packet.wands();
+        if (packet.active()) {
+            for (int i = 0; i < incoming.size(); i++) {
+                FloatingWandEntry entry = incoming.get(i);
+                WandAnimSlot existing = state.slots.get(entry.hotbarSlot());
+                if (existing == null) {
+                    WandAnimSlot created = new WandAnimSlot(entry.wandStack(), entry.spellColorRgb(), i);
+                    state.slots.put(entry.hotbarSlot(), created);
+                } else {
+                    existing.wandStack = entry.wandStack();
+                    existing.spellColorRgb = entry.spellColorRgb();
+                    existing.present = true;
+                    existing.targetIndex = i;
+                }
+            }
+        }
+
+        state.chanting = packet.active() && packet.chanting();
+        state.channeling = packet.active() && packet.channeling();
+        state.chantTotalTicks = Math.max(0, packet.chantTotalTicks());
+        if (state.chanting) {
+            state.chantElapsedSmooth = Math.max(0, packet.chantElapsedTicks());
+        } else {
+            state.chantElapsedSmooth = 0.0F;
+        }
+
+        if (packet.burstTriggered()) {
+            for (WandAnimSlot slot : state.slots.values()) {
+                slot.recoil = 1.0F;
+            }
+            if (isLocal) {
+                NineCalamitiesClientDisplay.notifyLocalVolleyBurst(packet.burstCount());
+            }
+        }
+
+        if (isLocal) {
+            NineCalamitiesVolleyManager.setClientLocalChantState(
+                    state.chanting && !state.channeling && state.chantTotalTicks > 0,
+                    state.chantTotalTicks
+            );
+            NineCalamitiesClientDisplay.acceptLocalChantSync(
+                    state.active,
+                    state.chanting,
+                    state.channeling,
+                    state.chantTotalTicks,
+                    packet.chantElapsedTicks(),
+                    incoming.size()
+            );
+        }
+    }
+
+    public static void removePlayer(UUID uuid) {
+        if (uuid != null) {
+            STATES.remove(uuid);
+        }
+    }
+
+    public static void clear() {
+        STATES.clear();
+        NineCalamitiesVolleyManager.clearClientState();
+    }
+
+    /**
+     * 每客户端 tick 推进吟唱计时与流派环境微粒（低开销）。
+     */
+    public static void tick() {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.level == null || mc.isPaused()) {
+            return;
+        }
+        boolean vfxEnabled = GooseClientConfig.NINE_CALAMITIES_VFX_ENABLED.get();
+
+        Iterator<Map.Entry<UUID, PlayerFloatingState>> it = STATES.entrySet().iterator();
+        while (it.hasNext()) {
+            Map.Entry<UUID, PlayerFloatingState> mapEntry = it.next();
+            UUID uuid = mapEntry.getKey();
+            PlayerFloatingState state = mapEntry.getValue();
+            Player player = mc.level.getPlayerByUUID(uuid);
+            if (player == null || !player.isAlive()) {
+                state.missingTicks++;
+                if ((!state.active && state.slots.isEmpty()) || state.missingTicks > 40) {
+                    it.remove();
+                }
+                continue;
+            }
+            state.missingTicks = 0;
+            if (state.chanting) {
+                state.chantElapsedSmooth = Math.min(Math.max(1, state.chantTotalTicks) + 40.0F, state.chantElapsedSmooth + 1.0F);
+                if (!player.isUsingItem() && state.chantElapsedSmooth > 3.0F) {
+                    state.chanting = false;
+                    state.channeling = false;
+                }
+            }
+
+            if (!vfxEnabled || !state.active || state.slots.isEmpty()
+                    || player.isInvisible() || BondWillCloakRenderState.shouldCloak(player)) {
+                continue;
+            }
+            // 第一人称自己不刷背后粒子以免挡镜，F5 与他人视角正常可见
+            if (player == mc.player && mc.options.getCameraType().isFirstPerson()) {
+                continue;
+            }
+
+            state.idleParticleCounter++;
+            int interval = state.chanting ? 2 : 7;
+            if (state.idleParticleCounter % interval != 0) {
+                continue;
+            }
+
+            int presentCount = countPresent(state);
+            if (presentCount <= 0) {
+                continue;
+            }
+            for (WandAnimSlot slot : state.slots.values()) {
+                if (!slot.present || slot.presence < 0.35F) {
+                    continue;
+                }
+                if (!state.chanting && mc.level.random.nextFloat() > 0.35F) {
+                    continue;
+                }
+                NineCalamitiesFormationMath.FloatingSlotPose pose = NineCalamitiesFormationMath.computeFloatingPose(
+                        player.position(),
+                        state.yawInitialized ? state.smoothBodyYaw : player.yBodyRot,
+                        player.isCrouching(),
+                        Math.round(slot.currentIndex),
+                        presentCount,
+                        state.animTime,
+                        state.smoothChantProgress,
+                        slot.recoil,
+                        player.getLookAngle()
+                );
+                float r = ((slot.spellColorRgb >> 16) & 0xFF) / 255.0F;
+                float g = ((slot.spellColorRgb >> 8) & 0xFF) / 255.0F;
+                float b = (slot.spellColorRgb & 0xFF) / 255.0F;
+                float scale = state.chanting ? 0.72F : 0.52F;
+                mc.level.addParticle(
+                        new DustParticleOptions(new Vector3f(r, g, b), scale),
+                        pose.worldPos().x + (mc.level.random.nextDouble() - 0.5D) * 0.16D,
+                        pose.worldPos().y + 0.18D + (mc.level.random.nextDouble() - 0.5D) * 0.18D,
+                        pose.worldPos().z + (mc.level.random.nextDouble() - 0.5D) * 0.16D,
+                        0.0D, 0.015D, 0.0D
+                );
+            }
+        }
+    }
+
+    /**
+     * 在玩家本体渲染完成后，渲染背后悬浮的 3D 魔杖扇阵。
+     */
+    public static void onRenderPlayerPost(RenderPlayerEvent.Post event) {
+        if (!GooseClientConfig.NINE_CALAMITIES_VFX_ENABLED.get()
+                || PlaybookPlayerTransformRenderer.isSlicing()) {
+            return;
+        }
+        Player player = event.getEntity();
+        if (player == null || !player.isAlive() || player.isInvisible()
+                || BondWillCloakRenderState.shouldCloak(player)) {
+            return;
+        }
+        PlayerFloatingState state = STATES.get(player.getUUID());
+        if (state == null || state.slots.isEmpty()) {
+            return;
+        }
+
+        float partialTick = event.getPartialTick();
+        stepFrameAnimation(state, player, partialTick);
+        if (state.slots.isEmpty()) {
+            return;
+        }
+
+        Vec3 interpPos = player.getPosition(partialTick);
+        Vec3 lookDir = player.getViewVector(partialTick);
+        float playerPitch = player.getViewXRot(partialTick);
+        int totalDrawCount = Math.max(1, Math.round(state.smoothTotalCount));
+
+        PoseStack poseStack = event.getPoseStack();
+        MultiBufferSource bufferSource = event.getMultiBufferSource();
+        int packedLight = event.getPackedLight();
+        Minecraft mc = Minecraft.getInstance();
+
+        for (WandAnimSlot slot : state.slots.values()) {
+            if (slot.presence <= 0.01F || slot.wandStack == null || slot.wandStack.isEmpty()) {
+                continue;
+            }
+            float easePresence = easeOutBack(slot.presence);
+            NineCalamitiesFormationMath.FloatingSlotPose fPose = NineCalamitiesFormationMath.computeFloatingPose(
+                    interpPos,
+                    state.smoothBodyYaw,
+                    player.isCrouching(),
+                    Math.round(slot.currentIndex),
+                    totalDrawCount,
+                    state.animTime,
+                    state.smoothChantProgress,
+                    slot.recoil,
+                    lookDir
+            );
+
+            // 使用连续索引重新插值平滑槽位，使增减魔杖时零跳变
+            Vec3 rel = computeSmoothRelativeOffset(
+                    state.smoothBodyYaw,
+                    player.isCrouching(),
+                    slot.currentIndex,
+                    state.smoothTotalCount,
+                    state.animTime,
+                    state.smoothChantProgress,
+                    slot.recoil,
+                    lookDir
+            );
+
+            poseStack.pushPose();
+            try {
+                poseStack.translate(rel.x, rel.y, rel.z);
+
+                // 对齐玩家身体平滑滞后朝向：本地 +Z = 玩家前方，-X = 玩家右侧
+                poseStack.mulPose(Axis.YP.rotationDegrees(-state.smoothBodyYaw));
+
+                // 扇形径向倾角（吟唱时向准星收敛，待机时如光翼放射展开）
+                float radialTilt = Mth.lerp(state.smoothChantProgress, fPose.fanAngleDeg() * 0.54F, fPose.fanAngleDeg() * 0.14F);
+                float idleSway = Mth.sin(state.animTime * 2.1F + slot.currentIndex * 1.3F) * 3.8F * (1.0F - state.smoothChantProgress);
+                poseStack.mulPose(Axis.ZP.rotationDegrees(radialTilt + idleSway));
+
+                // 吟唱/引导时杖尖平滑前倾对准玩家准星方向（+90° 使 +Y 杖尖指向 +Z 前方）
+                float aimPitch = 84.0F + Mth.clamp(playerPitch, -65.0F, 65.0F);
+                float idlePitch = -10.0F + Mth.cos(state.animTime * 1.8F + slot.currentIndex) * 2.8F;
+                float pitchDeg = Mth.lerp(easeInOutCubic(state.smoothChantProgress), idlePitch, aimPitch);
+                // 齐射后坐微微上扬回弹
+                pitchDeg -= Mth.sin(slot.recoil * Mth.PI) * 14.0F;
+                poseStack.mulPose(Axis.XP.rotationDegrees(pitchDeg));
+
+                // 自身绕杖轴轻缓旋转（蓄力越满旋转越快，并伴随轻微高能震颤）
+                poseStack.mulPose(Axis.YP.rotationDegrees(slot.spinAngle));
+                if (state.smoothChantProgress > 0.25F) {
+                    float vib = (state.smoothChantProgress - 0.25F) * 0.018F;
+                    poseStack.translate(
+                            Mth.sin(state.animTime * 58.0F + slot.currentIndex * 3.1F) * vib,
+                            0.0F,
+                            Mth.cos(state.animTime * 52.0F + slot.currentIndex * 2.3F) * vib
+                    );
+                }
+
+                // GROUND 展示模式下所有 Goety 魔杖/法杖/无名法杖均为竖直 +Y，基础缩放 0.5，此处放大至 ~1.45 倍视觉比例
+                float scale = (1.42F + 0.14F * state.smoothChantProgress + 0.18F * slot.recoil) * easePresence;
+                poseStack.scale(scale, scale, scale);
+                poseStack.translate(0.0F, -0.18F, 0.0F);
+
+                mc.getItemRenderer().renderStatic(
+                        slot.wandStack,
+                        ItemDisplayContext.GROUND,
+                        packedLight,
+                        OverlayTexture.NO_OVERLAY,
+                        poseStack,
+                        bufferSource,
+                        player.level(),
+                        player.getId() * 31 + Math.round(slot.currentIndex)
+                );
+            } finally {
+                poseStack.popPose();
+            }
+        }
+    }
+
+    /**
+     * 在世界粒子之后绘制每根悬浮魔杖背后的微光符文能量环（与 BookburnerClientDisplay 同风格加法混合）。
+     */
+    public static void renderWorldHalos(RenderLevelStageEvent event) {
+        if (event.getStage() != RenderLevelStageEvent.Stage.AFTER_PARTICLES
+                || !GooseClientConfig.NINE_CALAMITIES_VFX_ENABLED.get()
+                || STATES.isEmpty()) {
+            return;
+        }
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.level == null) {
+            return;
+        }
+        Camera camera = event.getCamera();
+        Vec3 camPos = camera.getPosition();
+        float partialTick = event.getPartialTick();
+        boolean firstPerson = mc.options.getCameraType().isFirstPerson();
+
+        boolean anyVisible = false;
+        for (Map.Entry<UUID, PlayerFloatingState> e : STATES.entrySet()) {
+            PlayerFloatingState st = e.getValue();
+            if (st.slots.isEmpty()) {
+                continue;
+            }
+            Player p = mc.level.getPlayerByUUID(e.getKey());
+            if (p != null && p.isAlive() && !p.isInvisible() && !BondWillCloakRenderState.shouldCloak(p)
+                    && !(firstPerson && p == mc.player)) {
+                anyVisible = true;
+                break;
+            }
+        }
+        if (!anyVisible) {
+            return;
+        }
+
+        PoseStack poseStack = event.getPoseStack();
+        poseStack.pushPose();
+        try {
+            Matrix4f matrix = poseStack.last().pose();
+            RenderSystem.disableCull();
+            RenderSystem.enableDepthTest();
+            RenderSystem.depthMask(false);
+            RenderSystem.enableBlend();
+            RenderSystem.blendFunc(GlStateManager.SourceFactor.SRC_ALPHA, GlStateManager.DestFactor.ONE);
+            RenderSystem.setShader(GameRenderer::getPositionColorShader);
+
+            Tesselator tess = Tesselator.getInstance();
+            BufferBuilder buf = tess.getBuilder();
+            buf.begin(VertexFormat.Mode.QUADS, DefaultVertexFormat.POSITION_COLOR);
+
+            for (Map.Entry<UUID, PlayerFloatingState> e : STATES.entrySet()) {
+                PlayerFloatingState st = e.getValue();
+                if (st.slots.isEmpty()) {
+                    continue;
+                }
+                Player p = mc.level.getPlayerByUUID(e.getKey());
+                if (p == null || !p.isAlive() || p.isInvisible() || BondWillCloakRenderState.shouldCloak(p)) {
+                    continue;
+                }
+                if (firstPerson && p == mc.player) {
+                    continue;
+                }
+                if (mc.cameraEntity != null && mc.cameraEntity.distanceToSqr(p) > 64.0D * 64.0D) {
+                    continue;
+                }
+                Vec3 interpPos = p.getPosition(partialTick);
+                Vec3 lookDir = p.getViewVector(partialTick);
+                float bodyYaw = st.yawInitialized ? st.smoothBodyYaw : Mth.rotLerp(partialTick, p.yBodyRotO, p.yBodyRot);
+
+                double yawRad = Math.toRadians(bodyYaw);
+                Vec3 right = new Vec3(-Math.cos(yawRad), 0.0D, -Math.sin(yawRad));
+                Vec3 up = new Vec3(0.0D, 1.0D, 0.0D);
+
+                for (WandAnimSlot slot : st.slots.values()) {
+                    if (slot.presence <= 0.03F) {
+                        continue;
+                    }
+                    Vec3 rel = computeSmoothRelativeOffset(
+                            bodyYaw, p.isCrouching(), slot.currentIndex, st.smoothTotalCount,
+                            st.animTime, st.smoothChantProgress, slot.recoil, lookDir
+                    );
+                    Vec3 worldCenter = interpPos.add(rel);
+                    float radius = (0.14F + 0.09F * st.smoothChantProgress + 0.14F * slot.recoil) * slot.presence;
+                    float width = 0.022F + 0.015F * st.smoothChantProgress;
+                    float alphaF = (0.28F + 0.42F * st.smoothChantProgress + 0.30F * slot.recoil) * slot.presence;
+                    int alpha = Mth.clamp(Math.round(alphaF * 255.0F), 0, 255);
+                    if (alpha <= 4) {
+                        continue;
+                    }
+                    int r = (slot.spellColorRgb >> 16) & 0xFF;
+                    int g = (slot.spellColorRgb >> 8) & 0xFF;
+                    int b = slot.spellColorRgb & 0xFF;
+                    emitArcaneRing(matrix, buf, worldCenter.subtract(camPos), right, up,
+                            radius, width, r, g, b, alpha, st.animTime * (1.8F + 4.5F * st.smoothChantProgress) + slot.currentIndex);
+                }
+            }
+            tess.end();
+        } finally {
+            RenderSystem.depthMask(true);
+            RenderSystem.enableCull();
+            RenderSystem.defaultBlendFunc();
+            RenderSystem.disableBlend();
+            poseStack.popPose();
+        }
+    }
+
+    private static void emitArcaneRing(Matrix4f matrix, BufferBuilder buf, Vec3 center,
+                                       Vec3 basisU, Vec3 basisV,
+                                       float radius, float width,
+                                       int r, int g, int b, int alpha, float rotOffset) {
+        final int segments = 16;
+        float rIn = Math.max(0.02F, radius - width);
+        float rOut = radius + width;
+        float cx = (float) center.x;
+        float cy = (float) center.y;
+        float cz = (float) center.z;
+
+        for (int i = 0; i < segments; i++) {
+            float a0 = rotOffset + Mth.TWO_PI * i / segments;
+            float a1 = rotOffset + Mth.TWO_PI * (i + 1) / segments;
+            float c0 = Mth.cos(a0), s0 = Mth.sin(a0);
+            float c1 = Mth.cos(a1), s1 = Mth.sin(a1);
+
+            float ux0 = (float) (basisU.x * c0 + basisV.x * s0);
+            float uy0 = (float) (basisU.y * c0 + basisV.y * s0);
+            float uz0 = (float) (basisU.z * c0 + basisV.z * s0);
+            float ux1 = (float) (basisU.x * c1 + basisV.x * s1);
+            float uy1 = (float) (basisU.y * c1 + basisV.y * s1);
+            float uz1 = (float) (basisU.z * c1 + basisV.z * s1);
+
+            int innerAlpha = alpha;
+            int outerAlpha = alpha / 4;
+            buf.vertex(matrix, cx + ux0 * rIn, cy + uy0 * rIn, cz + uz0 * rIn).color(255, 248, 255, innerAlpha).endVertex();
+            buf.vertex(matrix, cx + ux0 * rOut, cy + uy0 * rOut, cz + uz0 * rOut).color(r, g, b, outerAlpha).endVertex();
+            buf.vertex(matrix, cx + ux1 * rOut, cy + uy1 * rOut, cz + uz1 * rOut).color(r, g, b, outerAlpha).endVertex();
+            buf.vertex(matrix, cx + ux1 * rIn, cy + uy1 * rIn, cz + uz1 * rIn).color(255, 248, 255, innerAlpha).endVertex();
+        }
+    }
+
+    private static void stepFrameAnimation(PlayerFloatingState state, Player player, float partialTick) {
+        long now = System.nanoTime();
+        float dt = state.lastFrameNanos == 0L
+                ? 0.016F
+                : Mth.clamp((now - state.lastFrameNanos) / 1_000_000_000.0F, 0.001F, 0.05F);
+        state.lastFrameNanos = now;
+        state.animTime += dt;
+
+        float targetYaw = Mth.rotLerp(partialTick, player.yBodyRotO, player.yBodyRot);
+        if (!state.yawInitialized) {
+            state.smoothBodyYaw = targetYaw;
+            state.yawInitialized = true;
+        } else {
+            // 弹簧阻尼式惯性滞后跟随转身
+            float diff = Mth.wrapDegrees(targetYaw - state.smoothBodyYaw);
+            float follow = 1.0F - (float) Math.exp(-dt * 9.5D);
+            state.smoothBodyYaw += diff * follow;
+        }
+
+        float targetChant = 0.0F;
+        if (state.chanting) {
+            if (state.channeling || state.chantTotalTicks <= 0) {
+                targetChant = 1.0F;
+            } else {
+                targetChant = Mth.clamp((state.chantElapsedSmooth + partialTick) / state.chantTotalTicks, 0.0F, 1.0F);
+            }
+        }
+        float chantLerp = 1.0F - (float) Math.exp(-dt * (state.chanting ? 14.0D : 11.0D));
+        state.smoothChantProgress = Mth.lerp(chantLerp, state.smoothChantProgress, targetChant);
+
+        int presentCount = countPresent(state);
+        if (presentCount > 0) {
+            float countLerp = 1.0F - (float) Math.exp(-dt * 10.0D);
+            state.smoothTotalCount = Mth.lerp(countLerp, state.smoothTotalCount, presentCount);
+        }
+
+        Iterator<WandAnimSlot> it = state.slots.values().iterator();
+        while (it.hasNext()) {
+            WandAnimSlot slot = it.next();
+            if (slot.present) {
+                slot.presence = Math.min(1.0F, slot.presence + dt * 5.2F);
+            } else {
+                slot.presence = Math.max(0.0F, slot.presence - dt * 4.4F);
+                if (slot.presence <= 0.005F) {
+                    it.remove();
+                    continue;
+                }
+            }
+            float idxLerp = 1.0F - (float) Math.exp(-dt * 11.0D);
+            slot.currentIndex = Mth.lerp(idxLerp, slot.currentIndex, slot.targetIndex);
+            slot.recoil = Math.max(0.0F, slot.recoil - dt * 3.8F);
+            float spinSpeed = 34.0F + 260.0F * state.smoothChantProgress + 380.0F * slot.recoil;
+            slot.spinAngle = (slot.spinAngle + spinSpeed * dt) % 360.0F;
+        }
+    }
+
+    private static Vec3 computeSmoothRelativeOffset(
+            float bodyYawDeg,
+            boolean crouching,
+            float continuousIndex,
+            float continuousTotal,
+            float animTimeSec,
+            float chantProgress,
+            float recoilProgress,
+            Vec3 lookDir
+    ) {
+        double yawRad = Math.toRadians(bodyYawDeg);
+        Vec3 forward = new Vec3(-Math.sin(yawRad), 0.0D, Math.cos(yawRad));
+        Vec3 back = new Vec3(Math.sin(yawRad), 0.0D, -Math.cos(yawRad));
+        Vec3 right = new Vec3(-Math.cos(yawRad), 0.0D, -Math.sin(yawRad));
+
+        float safeTotal = Math.max(1.0F, continuousTotal);
+        float fanAngleDeg;
+        if (safeTotal <= 1.05F) {
+            fanAngleDeg = 0.0F;
+        } else {
+            float maxSpread = Math.min(74.0F, 20.0F * (safeTotal - 1.0F));
+            float norm = Mth.clamp((2.0F * continuousIndex / (safeTotal - 1.0F)) - 1.0F, -1.0F, 1.0F);
+            fanAngleDeg = norm * maxSpread;
+        }
+        double angleRad = Math.toRadians(fanAngleDeg);
+
+        double arcRadius = 0.72D + 0.038D * Math.min(NineCalamitiesFormationMath.MAX_FLOATING_SLOTS, safeTotal) + 0.14D * chantProgress;
+        double backDist = 0.78D - 0.20D * (1.0D - Math.cos(angleRad)) - 0.14D * chantProgress;
+        double baseY = crouching ? 1.04D : 1.32D;
+
+        double lateral = Math.sin(angleRad) * arcRadius;
+        double vertical = Math.cos(angleRad) * (arcRadius * 0.58D) - 0.06D;
+        double bobAmp = 0.052D * (1.0D - 0.45D * chantProgress);
+        double bobY = Math.sin(animTimeSec * 2.7D + continuousIndex * 1.05D) * bobAmp;
+
+        Vec3 aim = lookDir.lengthSqr() > 1.0E-5D ? lookDir.normalize() : forward;
+        double thrust = Math.sin(Mth.clamp(recoilProgress, 0.0F, 1.0F) * Math.PI) * 0.34D;
+
+        return new Vec3(
+                back.x * backDist + right.x * lateral + aim.x * thrust,
+                baseY + vertical + bobY + aim.y * thrust,
+                back.z * backDist + right.z * lateral + aim.z * thrust
+        );
+    }
+
+    private static int countPresent(PlayerFloatingState state) {
+        int count = 0;
+        for (WandAnimSlot slot : state.slots.values()) {
+            if (slot.present) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    private static float easeOutBack(float t) {
+        float c1 = 1.55F;
+        float c3 = c1 + 1.0F;
+        float u = Mth.clamp(t, 0.0F, 1.0F) - 1.0F;
+        return 1.0F + c3 * u * u * u + c1 * u * u;
+    }
+
+    private static float easeInOutCubic(float t) {
+        float x = Mth.clamp(t, 0.0F, 1.0F);
+        return x < 0.5F ? 4.0F * x * x * x : 1.0F - (float) Math.pow(-2.0F * x + 2.0F, 3.0D) / 2.0F;
+    }
+}

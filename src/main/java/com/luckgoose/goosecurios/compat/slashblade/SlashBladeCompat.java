@@ -13,6 +13,7 @@ import org.jetbrains.annotations.Nullable;
 import org.slf4j.Logger;
 
 import java.util.UUID;
+import java.util.function.BiFunction;
 
 /**
  * 拔刀剑软依赖安全门面：未安装 {@code slashblade} 或遇到不兼容改版时安全降级，绝不触发类加载崩溃。
@@ -63,16 +64,16 @@ public final class SlashBladeCompat {
         return !isLoaded() || SlashBladeIaijutsuBridge.isBladeCurrentlySheathed(entity, stack);
     }
 
-    public static boolean isSlashBladeAttack(ServerPlayer attacker, DamageSource source) {
+    public static boolean isSlashBladeAttack(LivingEntity attacker, DamageSource source) {
         return isLoaded() && SlashBladeIaijutsuBridge.isAuthorizedSlashBladeMeleeSource(attacker, source);
     }
 
-    public static boolean isBladeOnClick(ServerPlayer player) {
-        return isLoaded() && SlashBladeIaijutsuBridge.isBladeOnClick(player);
+    public static boolean isBladeOnClick(LivingEntity entity) {
+        return isLoaded() && SlashBladeIaijutsuBridge.isBladeOnClick(entity);
     }
 
-    public static boolean isAuthorizedCounterAttack(ServerPlayer player, boolean saAuthorized) {
-        return isLoaded() && SlashBladeIaijutsuBridge.isAuthorizedCounterAttack(player, saAuthorized);
+    public static boolean isAuthorizedCounterAttack(LivingEntity entity, boolean saAuthorized) {
+        return isLoaded() && SlashBladeIaijutsuBridge.isAuthorizedCounterAttack(entity, saAuthorized);
     }
 
     public static boolean isCounterSaEntity(DamageSource source) {
@@ -105,25 +106,25 @@ public final class SlashBladeCompat {
         SSS
     }
 
-    public static boolean maintainConcentrationRank(ServerPlayer player, boolean wasFrozen, int pointsToAdd,
+    public static boolean maintainConcentrationRank(LivingEntity entity, boolean wasFrozen, int pointsToAdd,
                                                     boolean holdActive, boolean heartbeatSync) {
         return isLoaded() && SlashBladeIaijutsuBridge.maintainConcentrationRank(
-                player, wasFrozen, pointsToAdd, holdActive, heartbeatSync);
+                entity, wasFrozen, pointsToAdd, holdActive, heartbeatSync);
     }
 
-    public static void elevateConcentrationToTier(ServerPlayer player, RankTarget tier, boolean wasFrozen) {
+    public static void elevateConcentrationToTier(LivingEntity entity, RankTarget tier, boolean wasFrozen) {
         if (isLoaded()) {
-            SlashBladeIaijutsuBridge.elevateConcentrationToTier(player, tier, wasFrozen);
+            SlashBladeIaijutsuBridge.elevateConcentrationToTier(entity, tier, wasFrozen);
         }
     }
 
-    public static long snapshotConcentrationBase(ServerPlayer player, boolean wasFrozen) {
-        return isLoaded() ? SlashBladeIaijutsuBridge.snapshotConcentrationBase(player, wasFrozen) : -1L;
+    public static long snapshotConcentrationBase(LivingEntity entity, boolean wasFrozen) {
+        return isLoaded() ? SlashBladeIaijutsuBridge.snapshotConcentrationBase(entity, wasFrozen) : -1L;
     }
 
-    public static void restoreAndElevateConcentration(ServerPlayer player, long basePoints, RankTarget tier) {
+    public static void restoreAndElevateConcentration(LivingEntity entity, long basePoints, RankTarget tier) {
         if (isLoaded()) {
-            SlashBladeIaijutsuBridge.restoreAndElevateConcentration(player, basePoints, tier);
+            SlashBladeIaijutsuBridge.restoreAndElevateConcentration(entity, basePoints, tier);
         }
     }
 
@@ -133,17 +134,22 @@ public final class SlashBladeCompat {
                 player, shouldFreeze, wasClientFrozen, holdActive);
     }
 
-    public static boolean advanceCounterSaTick(ServerPlayer player, int extraSteps) {
-        return isLoaded() && SlashBladeIaijutsuBridge.advanceCounterSaTick(player, extraSteps);
+    public static boolean advanceCounterSaTick(LivingEntity entity, int extraSteps) {
+        return isLoaded() && SlashBladeIaijutsuBridge.advanceCounterSaTick(entity, extraSteps);
     }
 
-    public static String triggerCounterSlashArt(ServerPlayer player, boolean perfectSa, @Nullable Entity fallbackTarget) {
-        return isLoaded() ? SlashBladeIaijutsuBridge.triggerCounterSlashArt(player, perfectSa, fallbackTarget) : "";
+    public static String triggerCounterSlashArt(LivingEntity entity, boolean perfectSa, @Nullable Entity fallbackTarget) {
+        return triggerCounterSlashArt(entity, perfectSa, fallbackTarget, null);
     }
 
-    public static void playPiercingSound(ServerPlayer player) {
+    public static String triggerCounterSlashArt(LivingEntity entity, boolean perfectSa, @Nullable Entity fallbackTarget,
+                                                @Nullable BiFunction<LivingEntity, Boolean, String> customSaLauncher) {
+        return isLoaded() ? SlashBladeIaijutsuBridge.triggerCounterSlashArt(entity, perfectSa, fallbackTarget, customSaLauncher) : "";
+    }
+
+    public static void playPiercingSound(LivingEntity entity) {
         if (isLoaded()) {
-            SlashBladeIaijutsuBridge.playPiercingSound(player);
+            SlashBladeIaijutsuBridge.playPiercingSound(entity);
         }
     }
 
@@ -175,8 +181,8 @@ public final class SlashBladeCompat {
         }
     }
 
-    public static boolean interruptComboForGuard(ServerPlayer player) {
-        return isLoaded() && SlashBladeIaijutsuBridge.interruptComboForGuard(player);
+    public static boolean interruptComboForGuard(LivingEntity entity) {
+        return isLoaded() && SlashBladeIaijutsuBridge.interruptComboForGuard(entity);
     }
 
     public static void interruptClientComboForGuard(Entity entity) {

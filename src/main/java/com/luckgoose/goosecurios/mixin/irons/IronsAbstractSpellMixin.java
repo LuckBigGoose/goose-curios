@@ -1,7 +1,9 @@
 package com.luckgoose.goosecurios.mixin.irons;
 
+import com.luckgoose.goosecurios.combat.CombatStyle;
 import com.luckgoose.goosecurios.compat.irons.BookburnerHooks;
 import com.luckgoose.goosecurios.compat.irons.IronsCompat;
+import com.luckgoose.goosecurios.compat.playbook.PlaybookQuickSwapHooks;
 import io.redspace.ironsspellbooks.api.magic.MagicData;
 import io.redspace.ironsspellbooks.api.spells.AbstractSpell;
 import io.redspace.ironsspellbooks.api.spells.CastResult;
@@ -11,6 +13,7 @@ import io.redspace.ironsspellbooks.capabilities.magic.PlayerCooldowns;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Pseudo;
@@ -38,8 +41,13 @@ public abstract class IronsAbstractSpellMixin {
 
     @Inject(method = "getEffectiveCastTime", at = @At("HEAD"), cancellable = true, require = 0)
     private void goose_curios$forceInstantCast(int spellLevel, LivingEntity entity, CallbackInfoReturnable<Integer> cir) {
-        if (this.getCastType() == CastType.LONG && BookburnerHooks.isInstantCastActive(entity)) {
-            cir.setReturnValue(0);
+        if (this.getCastType() == CastType.LONG) {
+            if (BookburnerHooks.isInstantCastActive(entity)) {
+                cir.setReturnValue(0);
+            } else if (!PlaybookQuickSwapHooks.isMeasuringIronsOriginalCastTime()
+                    && PlaybookQuickSwapHooks.isQuickSwapReady(entity, CombatStyle.IRONS_SPELLS)) {
+                cir.setReturnValue(0);
+            }
         }
     }
 
@@ -52,17 +60,38 @@ public abstract class IronsAbstractSpellMixin {
             require = 0
     )
     private int goose_curios$redirectSubclassEffectiveCastTime(AbstractSpell spell, int spellLevel, LivingEntity entity) {
-        if (spell.getCastType() == CastType.LONG && BookburnerHooks.isInstantCastActive(entity)) {
-            return 0;
+        if (spell.getCastType() == CastType.LONG) {
+            if (BookburnerHooks.isInstantCastActive(entity)) {
+                return 0;
+            }
+            if (PlaybookQuickSwapHooks.isQuickSwapReady(entity, CombatStyle.IRONS_SPELLS)) {
+                int originalCastTime = PlaybookQuickSwapHooks.measureIronsOriginalCastTime(
+                        () -> spell.getEffectiveCastTime(spellLevel, entity));
+                if (originalCastTime > 0) {
+                    PlaybookQuickSwapHooks.markIronsCastTimeSkipped(entity);
+                    return 0;
+                }
+                return originalCastTime;
+            }
         }
         return spell.getEffectiveCastTime(spellLevel, entity);
     }
 
-    @Inject(method = "canBeCastedBy", at = @At("HEAD"), cancellable = true, require = 0)
+    @Inject(method = "attemptInitiateCast", at = @At("RETURN"), require = 0)
+    private void goose_curios$clearSkippedCastTimeFlag(ItemStack stack, int spellLevel, Level level, Player player,
+                                                       CastSource castSource, boolean triggerCooldown,
+                                                       String castingEquipmentSlot,
+                                                       CallbackInfoReturnable<Boolean> cir) {
+        PlaybookQuickSwapHooks.clearIronsCastTimeSkipped();
+    }
+
+    @Inject(method = "canBeCastedBy", at = @At("RETURN"), cancellable = true, require = 0)
     private void goose_curios$rejectInsufficientHpCooldownBorrow(int spellLevel, CastSource castSource,
                                                                  MagicData playerMagicData, Player player,
                                                                  CallbackInfoReturnable<CastResult> cir) {
-        if (IronsCompat.shouldRejectInsufficientHpBorrow(this, castSource, playerMagicData, player)) {
+        CastResult result = cir.getReturnValue();
+        if (result != null && result.isSuccess()
+                && IronsCompat.shouldRejectInsufficientHpBorrow(this, castSource, playerMagicData, player)) {
             cir.setReturnValue(new CastResult(CastResult.Type.FAILURE));
         }
     }
@@ -98,6 +127,12 @@ public abstract class IronsAbstractSpellMixin {
                                                            CallbackInfo ci) {
         if (IronsCompat.shouldRejectCastForInsufficientHp(this, serverPlayer, castSource)) {
             IronsCompat.cancelCastWithoutCooldown(serverPlayer);
+            ci.cancel();
+            return;
+        }
+        MagicData magicData = MagicData.getPlayerMagicData(serverPlayer);
+        if (IronsCompat.shouldCancelOutOfRangeTargetCast(this, level, serverPlayer, magicData)) {
+            IronsCompat.cancelOutOfRangeCast(this, serverPlayer);
             ci.cancel();
         }
     }

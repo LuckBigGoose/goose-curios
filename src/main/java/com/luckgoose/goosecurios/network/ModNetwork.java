@@ -2,9 +2,13 @@ package com.luckgoose.goosecurios.network;
 
 import com.luckgoose.goosecurios.GooseCuriosMod;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraftforge.common.util.FakePlayer;
 import net.minecraftforge.network.NetworkDirection;
 import net.minecraftforge.network.NetworkRegistry;
+import net.minecraftforge.network.PacketDistributor;
 import net.minecraftforge.network.simple.SimpleChannel;
+import org.jetbrains.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -17,7 +21,7 @@ import java.util.Optional;
  */
 public class ModNetwork {
 
-    private static final String PROTOCOL_VERSION = "25";
+    private static final String PROTOCOL_VERSION = "30";
     private static final Logger LOGGER = LoggerFactory.getLogger(ModNetwork.class);
 
     public static final SimpleChannel CHANNEL = NetworkRegistry.newSimpleChannel(
@@ -119,10 +123,34 @@ public class ModNetwork {
             CHANNEL.registerMessage(id++, BondWillCloakSyncPacket.class,
                     BondWillCloakSyncPacket::encode, BondWillCloakSyncPacket::decode,
                     BondWillCloakSyncPacket::handle, Optional.of(NetworkDirection.PLAY_TO_CLIENT));
+            CHANNEL.registerMessage(id++, PlaybookMaskSyncPacket.class,
+                    PlaybookMaskSyncPacket::encode, PlaybookMaskSyncPacket::decode,
+                    PlaybookMaskSyncPacket::handle, Optional.of(NetworkDirection.PLAY_TO_CLIENT));
+            CHANNEL.registerMessage(id++, PlaybookSettingsUpdatePacket.class,
+                    PlaybookSettingsUpdatePacket::encode, PlaybookSettingsUpdatePacket::decode,
+                    PlaybookSettingsUpdatePacket::handle, Optional.of(NetworkDirection.PLAY_TO_SERVER));
+            CHANNEL.registerMessage(id++, NineCalamitiesFloatingWandsSyncPacket.class,
+                    NineCalamitiesFloatingWandsSyncPacket::encode, NineCalamitiesFloatingWandsSyncPacket::decode,
+                    NineCalamitiesFloatingWandsSyncPacket::handle, Optional.of(NetworkDirection.PLAY_TO_CLIENT));
             LOGGER.info("Successfully registered {} network packets", id);
         } catch (Exception e) {
             LOGGER.error("Failed to register network packets", e);
             throw new RuntimeException("Network packet registration failed", e);
         }
+    }
+
+    public static boolean isRealClientPlayer(@Nullable ServerPlayer player) {
+        return PlayerNetworkGuard.isRealClientPlayer(player);
+    }
+
+    public static void sendToPlayer(@Nullable ServerPlayer player, Object packet) {
+        if (packet == null || !PlayerNetworkGuard.isRealClientPlayer(player)) {
+            return;
+        }
+        sendToRealPlayer(player, packet);
+    }
+
+    static void sendToRealPlayer(ServerPlayer player, Object packet) {
+        CHANNEL.send(PacketDistributor.PLAYER.with(() -> player), packet);
     }
 }

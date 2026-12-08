@@ -4,6 +4,8 @@ import com.luckgoose.goosecurios.client.ClientPacketHandlers;
 import com.luckgoose.goosecurios.combat.CombatStyleAvailability;
 import com.luckgoose.goosecurios.compat.playbook.PlaybookState;
 import com.luckgoose.goosecurios.compat.slashblade.IaijutsuIroncladState;
+import com.luckgoose.goosecurios.config.BondWillConfig;
+import com.luckgoose.goosecurios.config.CyberPsychosisConfig;
 import com.luckgoose.goosecurios.config.NineCalamitiesConfig;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.server.level.ServerPlayer;
@@ -12,34 +14,75 @@ import net.minecraftforge.fml.DistExecutor;
 import net.minecraftforge.network.NetworkEvent;
 import net.minecraftforge.network.PacketDistributor;
 
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
 import java.util.function.Supplier;
 
 /**
- * 寸鞘·明镜见切与倦怠剧场的千面戏谱服务端配置同步包（S → C），确保联机客户端悬浮提示与服务端 TOML 一致。
+ * 服务端配置同步包（S → C），确保联机客户端悬浮提示及客户端判定与服务端 TOML 一致。
  */
 public record CurioConfigSyncPacket(
         IaijutsuIroncladState.Params iaijutsuParams,
         PlaybookState.Params playbookParams,
-        NineCalamitiesConfig.Params nineCalamitiesParams
+        NineCalamitiesConfig.Params nineCalamitiesParams,
+        BondWillConfig.Params bondWillParams,
+        CyberPsychosisConfig.Params cyberPsychosisParams
 ) {
+    /** 记录每个玩家最近一次下发配置同步包的服务端 tick，避免登录/切维时多处理器同刻重复发送。 */
+    private static final ConcurrentMap<UUID, Integer> LAST_SYNC_TICK = new ConcurrentHashMap<>();
 
     public CurioConfigSyncPacket(IaijutsuIroncladState.Params iaijutsuParams, PlaybookState.Params playbookParams) {
-        this(iaijutsuParams, playbookParams, NineCalamitiesConfig.Params.defaults());
+        this(iaijutsuParams, playbookParams, NineCalamitiesConfig.Params.defaults(),
+                BondWillConfig.Params.defaults(), CyberPsychosisConfig.Params.defaults());
+    }
+
+    public CurioConfigSyncPacket(
+            IaijutsuIroncladState.Params iaijutsuParams,
+            PlaybookState.Params playbookParams,
+            NineCalamitiesConfig.Params nineCalamitiesParams) {
+        this(iaijutsuParams, playbookParams, nineCalamitiesParams,
+                BondWillConfig.Params.defaults(), CyberPsychosisConfig.Params.defaults());
     }
 
     public static CurioConfigSyncPacket fromServerConfig() {
         return new CurioConfigSyncPacket(
                 IaijutsuIroncladState.Params.fromConfig(),
                 PlaybookState.Params.fromConfig(CombatStyleAvailability.activeCount()),
-                NineCalamitiesConfig.Params.fromConfig()
+                NineCalamitiesConfig.Params.fromConfig(),
+                BondWillConfig.Params.fromConfig(),
+                CyberPsychosisConfig.Params.fromConfig()
         );
     }
 
     public static void sendTo(ServerPlayer player) {
-        if (player == null) {
+        sendTo(player, false);
+    }
+
+    public static void sendTo(ServerPlayer player, boolean force) {
+        if (!ModNetwork.isRealClientPlayer(player)) {
             return;
         }
-        ModNetwork.CHANNEL.send(PacketDistributor.PLAYER.with(() -> player), fromServerConfig());
+        int tick = player.server != null ? player.server.getTickCount() : -1;
+        if (!force && tick >= 0) {
+            Integer last = LAST_SYNC_TICK.put(player.getUUID(), tick);
+            if (last != null && last == tick) {
+                return;
+            }
+        } else if (tick >= 0) {
+            LAST_SYNC_TICK.put(player.getUUID(), tick);
+        }
+        ModNetwork.sendToPlayer(player, fromServerConfig());
+    }
+
+    public static void clearSyncCache(UUID uuid) {
+        LAST_SYNC_TICK.remove(uuid);
+    }
+
+    public static void clearAllSyncCache() {
+        LAST_SYNC_TICK.clear();
     }
 
     public static void encode(CurioConfigSyncPacket packet, FriendlyByteBuf buf) {
@@ -112,6 +155,9 @@ public record CurioConfigSyncPacket(
         buf.writeVarInt(pp.finaleSoulRestoreAmount());
         buf.writeDouble(pp.minMeleeAttackStrength());
         buf.writeDouble(pp.minArrowSpeed());
+        buf.writeBoolean(pp.quickSwapNoWindupEnabled());
+        buf.writeVarInt(pp.quickSwapMinTier().ordinal());
+        buf.writeVarInt(pp.quickSwapWindowTicks());
 
         NineCalamitiesConfig.Params np = packet.nineCalamitiesParams != null
                 ? packet.nineCalamitiesParams : NineCalamitiesConfig.Params.defaults();
@@ -121,6 +167,34 @@ public record CurioConfigSyncPacket(
         buf.writeDouble(np.minWandBonusPercent());
         buf.writeDouble(np.castBonusPerWandPercent());
         buf.writeVarInt(np.castBonusDurationTicks());
+        buf.writeDouble(np.primaryDamageMultiplier());
+        buf.writeDouble(np.secondaryDamageMultiplier());
+        buf.writeDouble(np.secondarySoulCostMultiplier());
+        List<String> blacklist = new ArrayList<>(np.focusBlacklist());
+        int blCount = Math.min(256, blacklist.size());
+        buf.writeVarInt(blCount);
+        for (int i = 0; i < blCount; i++) {
+            buf.writeUtf(blacklist.get(i), 128);
+        }
+
+        BondWillConfig.Params bp = packet.bondWillParams != null
+                ? packet.bondWillParams : BondWillConfig.Params.defaults();
+        buf.writeDouble(bp.bonusPerSecond());
+        buf.writeDouble(bp.maxBonus());
+        buf.writeVarInt(bp.outOfCombatTicks());
+        buf.writeDouble(bp.aimingProgressThreshold());
+        buf.writeDouble(bp.cooldownDamageReduction());
+        buf.writeDouble(bp.timeStopRadius());
+        buf.writeVarInt(bp.timeStopDuration());
+
+        CyberPsychosisConfig.Params cp = packet.cyberPsychosisParams != null
+                ? packet.cyberPsychosisParams : CyberPsychosisConfig.Params.defaults();
+        buf.writeDouble(cp.initialChance());
+        buf.writeDouble(cp.chanceIncrement());
+        buf.writeDouble(cp.maxChance());
+        buf.writeDouble(cp.luckPerPenaltyStep());
+        buf.writeDouble(cp.initialChanceReductionPerStep());
+        buf.writeVarInt(cp.resetAfterTicks());
     }
 
     public static CurioConfigSyncPacket decode(FriendlyByteBuf buf) {
@@ -190,17 +264,63 @@ public record CurioConfigSyncPacket(
                 buf.readDouble(),
                 buf.readVarInt(),
                 buf.readDouble(),
-                buf.readDouble()
+                buf.readDouble(),
+                buf.readBoolean(),
+                decodePlaybookTier(buf.readVarInt()),
+                buf.readVarInt()
         );
+        int maxWands = buf.readVarInt();
+        double firstWandBonus = buf.readDouble();
+        double bonusDecay = buf.readDouble();
+        double minWandBonus = buf.readDouble();
+        double castBonusPerWand = buf.readDouble();
+        int castBonusDuration = buf.readVarInt();
+        double primaryDmgMult = buf.readDouble();
+        double secondaryDmgMult = buf.readDouble();
+        double secondarySoulMult = buf.readDouble();
+        int blCount = Math.max(0, Math.min(256, buf.readVarInt()));
+        List<String> blacklist = new ArrayList<>(blCount);
+        for (int i = 0; i < blCount; i++) {
+            blacklist.add(buf.readUtf(128));
+        }
         NineCalamitiesConfig.Params np = new NineCalamitiesConfig.Params(
+                maxWands,
+                firstWandBonus,
+                bonusDecay,
+                minWandBonus,
+                castBonusPerWand,
+                castBonusDuration,
+                primaryDmgMult,
+                secondaryDmgMult,
+                secondarySoulMult,
+                NineCalamitiesConfig.Params.normalizeBlacklist(blacklist)
+        );
+        BondWillConfig.Params bp = new BondWillConfig.Params(
+                buf.readDouble(),
+                buf.readDouble(),
                 buf.readVarInt(),
+                buf.readDouble(),
+                buf.readDouble(),
+                buf.readDouble(),
+                buf.readVarInt()
+        );
+        CyberPsychosisConfig.Params cp = new CyberPsychosisConfig.Params(
+                buf.readDouble(),
                 buf.readDouble(),
                 buf.readDouble(),
                 buf.readDouble(),
                 buf.readDouble(),
                 buf.readVarInt()
         );
-        return new CurioConfigSyncPacket(ip, pp, np);
+        return new CurioConfigSyncPacket(ip, pp, np, bp, cp);
+    }
+
+    private static PlaybookState.Tier decodePlaybookTier(int ordinal) {
+        PlaybookState.Tier[] values = PlaybookState.Tier.VALUES;
+        if (ordinal < 0 || ordinal >= values.length) {
+            return PlaybookState.Tier.A;
+        }
+        return values[ordinal];
     }
 
     public static void handle(CurioConfigSyncPacket packet, Supplier<NetworkEvent.Context> ctxSupplier) {

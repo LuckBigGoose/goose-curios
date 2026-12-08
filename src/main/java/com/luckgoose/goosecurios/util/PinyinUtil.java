@@ -13,7 +13,7 @@ import java.util.Map;
  */
 public final class PinyinUtil {
 
-    static final int CACHE_LIMIT = 512;
+    static final int CACHE_LIMIT = 4096;
 
     private static final ThreadLocal<Transliterator> HAN_TO_LATIN =
             ThreadLocal.withInitial(() -> Transliterator.getInstance("Han-Latin"));

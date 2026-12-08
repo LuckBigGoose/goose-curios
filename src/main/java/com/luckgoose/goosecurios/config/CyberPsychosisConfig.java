@@ -51,4 +51,47 @@ public class CyberPsychosisConfig extends BaseGooseConfig {
         
         SPEC = build(builder);
     }
+
+    /** 服务端向客户端同步的赛博精神病关键配置参数（用于联机提示与服务端 TOML 一致）。 */
+    public record Params(
+            double initialChance,
+            double chanceIncrement,
+            double maxChance,
+            double luckPerPenaltyStep,
+            double initialChanceReductionPerStep,
+            int resetAfterTicks
+    ) {
+        public static Params defaults() {
+            return new Params(0.50D, 0.10D, 0.80D, 1.00D, 0.10D, 200);
+        }
+
+        public static Params fromConfig() {
+            if (!SPEC.isLoaded()) {
+                return defaults();
+            }
+            return new Params(
+                    INITIAL_CHANCE.get(),
+                    CHANCE_INCREMENT.get(),
+                    MAX_CHANCE.get(),
+                    LUCK_PER_PENALTY_STEP.get(),
+                    INITIAL_CHANCE_REDUCTION_PER_STEP.get(),
+                    RESET_AFTER_TICKS.get()
+            );
+        }
+    }
+
+    private static volatile Params clientSyncedParams;
+
+    public static void setClientSyncedParams(Params params) {
+        clientSyncedParams = params;
+    }
+
+    public static void clearClientSyncedParams() {
+        clientSyncedParams = null;
+    }
+
+    public static Params effective() {
+        Params synced = clientSyncedParams;
+        return synced != null ? synced : Params.fromConfig();
+    }
 }

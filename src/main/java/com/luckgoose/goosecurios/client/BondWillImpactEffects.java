@@ -74,20 +74,27 @@ public class BondWillImpactEffects {
     }
 
     /**
-     * 播放射击冲击特效与音效（视觉与音效独立开关，仅对开火者本人施加镜头冲击着色器）。
+     * 播放射击冲击特效与音效（视觉与音效独立开关，仅对开火者本人施加镜头冲击着色器；
+     * 多人模式下未佩戴邦德的意志的旁观客户端默认仍可看到 3D 冲击波并听到空间音效）。
      *
      * @param targetEntityId  被命中的实体ID（-1表示本地玩家）
      * @param shooterEntityId 开火者实体ID（-1表示本地/旧调用）
      * @param progress        蓄力进度（0.0-1.0）
      */
     public static void play(int targetEntityId, int shooterEntityId, float progress) {
-        boolean effectEnabled = BondWillClientDisplay.isShotEffectEnabled();
-        boolean soundEnabled = BondWillClientDisplay.isShotSoundEnabled();
-        if (!effectEnabled && !soundEnabled) {
-            return;
-        }
         Minecraft minecraft = Minecraft.getInstance();
         if (minecraft.player == null || minecraft.level == null) {
+            return;
+        }
+        boolean isLocalShooter = shooterEntityId == minecraft.player.getId()
+                || (shooterEntityId < 0 && (targetEntityId < 0 || targetEntityId == minecraft.player.getId()));
+        boolean effectEnabled = isLocalShooter
+                ? BondWillClientDisplay.isShotEffectEnabled()
+                : shouldAllowWorldImpactEffect();
+        boolean soundEnabled = isLocalShooter
+                ? BondWillClientDisplay.isShotSoundEnabled()
+                : shouldAllowImpactSound();
+        if (!effectEnabled && !soundEnabled) {
             return;
         }
         Entity entity = targetEntityId >= 0 ? minecraft.level.getEntity(targetEntityId) : minecraft.player;
@@ -102,8 +109,6 @@ public class BondWillImpactEffects {
         duplicateCooldownTicks = 2;
         if (effectEnabled) {
             INSTANCES.add(new PunchInstance(entity.getId(), 20));
-            boolean isLocalShooter = shooterEntityId == minecraft.player.getId()
-                    || (shooterEntityId < 0 && (targetEntityId < 0 || targetEntityId == minecraft.player.getId()));
             if (isLocalShooter) {
                 localTicks = 20;
                 BondWillPostEffectCoordinator.request(minecraft, BondWillPostEffectCoordinator.Effect.PUNCH);
@@ -115,6 +120,14 @@ public class BondWillImpactEffects {
             float pitch = 1.04F;
             minecraft.level.playLocalSound(entity.getX(), entity.getY(), entity.getZ(), ModSounds.BOND_WILL_BOOM.get(), SoundSource.MASTER, volume, pitch, false);
         }
+    }
+
+    private static boolean shouldAllowWorldImpactEffect() {
+        return !BondWillClientDisplay.isEquipped() || BondWillClientDisplay.isShotEffectEnabled();
+    }
+
+    private static boolean shouldAllowImpactSound() {
+        return !BondWillClientDisplay.isEquipped() || BondWillClientDisplay.isShotSoundEnabled();
     }
 
     public static void clear() {
@@ -138,7 +151,7 @@ public class BondWillImpactEffects {
         if (duplicateCooldownTicks > 0) {
             duplicateCooldownTicks--;
         }
-        if (!BondWillClientDisplay.isShotEffectEnabled()) {
+        if (!shouldAllowWorldImpactEffect()) {
             clearVisuals(minecraft);
             return;
         }
@@ -169,7 +182,7 @@ public class BondWillImpactEffects {
     }
 
     public static void renderWorld(RenderLevelStageEvent event) {
-        if (!BondWillClientDisplay.isShotEffectEnabled() || INSTANCES.isEmpty() || event.getStage() != RenderLevelStageEvent.Stage.AFTER_PARTICLES) {
+        if (!shouldAllowWorldImpactEffect() || INSTANCES.isEmpty() || event.getStage() != RenderLevelStageEvent.Stage.AFTER_PARTICLES) {
             return;
         }
         Minecraft minecraft = Minecraft.getInstance();

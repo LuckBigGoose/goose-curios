@@ -4,7 +4,7 @@
   ],
   "passes": [
     {
-      "name": "bond_will_punch",
+      "name": "goose_curios:bond_will_punch",
       "intarget": "minecraft:main",
       "outtarget": "swap",
       "uniforms": [

@@ -2,6 +2,7 @@ package com.luckgoose.goosecurios.event;
 
 import com.luckgoose.goosecurios.advancement.GooseAdvancements;
 import com.luckgoose.goosecurios.command.LovinsWrathCommands;
+import com.luckgoose.goosecurios.compat.irons.IronsCompat;
 import com.luckgoose.goosecurios.config.LovinsWrathConfig;
 import com.luckgoose.goosecurios.data.LovinsWrathProgressSync;
 import com.luckgoose.goosecurios.data.LovinsWrathSavedData;
@@ -66,6 +67,14 @@ public class LovinsWrathEventHandler {
     private static final long DAMAGE_LOCK_MESSAGE_COOLDOWN_TICKS = 20L * 3L;
     private static final int DAMAGE_LOCK_MESSAGE_DURATION_TICKS = 30;
     private final Set<LivingEntity> pendingRefresh = new HashSet<>();
+    /** 延后 1 tick 执行生命上限钳制，等待 Curios 完成 MAX_HEALTH 属性同步后再裁剪溢出生命值。 */
+    private static final Set<LivingEntity> PENDING_HEALTH_CLAMP = ConcurrentHashMap.newKeySet();
+
+    public static void scheduleHealthClamp(LivingEntity entity) {
+        if (entity != null && entity.level() != null && !entity.level().isClientSide()) {
+            PENDING_HEALTH_CLAMP.add(entity);
+        }
+    }
     /** 仅追踪佩戴者生成的弹射物发射时武器是否合法（内存态，离开世界/停服即清理）。 */
     private final Map<UUID, Boolean> trackedProjectiles = new ConcurrentHashMap<>();
     /** 记录佩戴者当 tick 右键使用的物品是否合法，用于识别副手弩/瞬发道具等非蓄力弹射物。 */
@@ -83,7 +92,7 @@ public class LovinsWrathEventHandler {
     public void onLogin(PlayerEvent.PlayerLoggedInEvent event) {
         if (event.getEntity() instanceof ServerPlayer player) {
             pendingRefresh.add(player);
-            ModNetwork.CHANNEL.send(PacketDistributor.PLAYER.with(() -> player),
+            ModNetwork.sendToPlayer(player,
                     new LovinsWrathConfigPacket(LovinsWrathConfig.serverJson()));
             LovinsWrathProgressSync.sendSummary(player);
             // 成就补发：已有里程碑进度（例如通过指令完成）时登录即授予
@@ -106,12 +115,26 @@ public class LovinsWrathEventHandler {
     @SubscribeEvent
     public void onServerTick(TickEvent.ServerTickEvent event) {
         if (event.phase == TickEvent.Phase.START) {
+            flushPendingHealthClamps();
             refreshPendingWearers();
             return;
         }
         var server = ServerLifecycleHooks.getCurrentServer();
         if (server != null) {
             LovinsWrathProgressSync.tick(server);
+        }
+    }
+
+    private static void flushPendingHealthClamps() {
+        if (PENDING_HEALTH_CLAMP.isEmpty()) {
+            return;
+        }
+        List<LivingEntity> toClamp = List.copyOf(PENDING_HEALTH_CLAMP);
+        PENDING_HEALTH_CLAMP.clear();
+        for (LivingEntity entity : toClamp) {
+            if (!entity.isRemoved()) {
+                LovinsWrathItem.clampHealth(entity);
+            }
         }
     }
 
@@ -128,6 +151,7 @@ public class LovinsWrathEventHandler {
             var equipped = LovinsWrathRules.getLovinsWrath(entity);
             if (equipped.isEmpty()) {
                 LovinsWrathItem.clampHealth(entity);
+                scheduleHealthClamp(entity);
                 continue;
             }
             var result = equipped.get();
@@ -139,14 +163,17 @@ public class LovinsWrathEventHandler {
             LovinsWrathRules.dropOtherCurios(entity, result.slotContext().identifier(), result.slotContext().index());
             LovinsWrathRules.dropInvalidArmor(entity);
             LovinsWrathItem.clampHealth(entity);
+            scheduleHealthClamp(entity);
         }
     }
 
     @SubscribeEvent
     public void onLogout(PlayerEvent.PlayerLoggedOutEvent event) {
         pendingRefresh.remove(event.getEntity());
+        PENDING_HEALTH_CLAMP.remove(event.getEntity());
         lastRightClick.remove(event.getEntity().getUUID());
         LovinsWrathProgressSync.remove(event.getEntity().getUUID());
+        LovinsWrathRules.clearStripBudget(event.getEntity().getUUID());
     }
 
     @SubscribeEvent
@@ -162,9 +189,11 @@ public class LovinsWrathEventHandler {
     @SubscribeEvent
     public void onServerStopped(ServerStoppedEvent event) {
         pendingRefresh.clear();
+        PENDING_HEALTH_CLAMP.clear();
         trackedProjectiles.clear();
         lastRightClick.clear();
         LovinsWrathProgressSync.clear();
+        LovinsWrathRules.clearStripBudgets();
     }
 
     @SubscribeEvent(priority = EventPriority.HIGH)
@@ -331,6 +360,7 @@ public class LovinsWrathEventHandler {
                             LovinsWrathProgressSync.sendSummary(player);
                         }
                         LovinsWrathItem.clampHealth(player);
+                        scheduleHealthClamp(player);
                         player.sendSystemMessage(Component.translatable(
                                 "message.goose_curios.lovins_wrath.milestone", killed.getType().getDescription(), result.reward()));
                         // 成就：首个里程碑 / 全部里程碑
@@ -415,6 +445,9 @@ public class LovinsWrathEventHandler {
     }
 
     private static boolean isIronsSpellsDamage(DamageSource source) {
+        if (IronsCompat.isLoaded() && IronsCompat.isIronsSpellDamage(source)) {
+            return true;
+        }
         ResourceLocation damageTypeLocation = source.typeHolder() == null ? null
                 : source.typeHolder().unwrapKey()
                 .map(key -> key.location())
@@ -447,15 +480,10 @@ public class LovinsWrathEventHandler {
         }
 
         player.getPersistentData().putLong(DAMAGE_LOCK_MESSAGE_COOLDOWN, gameTime + DAMAGE_LOCK_MESSAGE_COOLDOWN_TICKS);
-        if (player instanceof ServerPlayer serverPlayer
-                && serverPlayer.connection != null
-                && serverPlayer.connection.connection != null) {
+        if (player instanceof ServerPlayer serverPlayer && com.luckgoose.goosecurios.network.PlayerNetworkGuard.isRealClientPlayer(serverPlayer)) {
             Component message = Component.translatable("message.goose_curios.lovins_wrath.damage_lock").withStyle(ChatFormatting.RED);
-            ModNetwork.CHANNEL.sendTo(
-                    new ShortStatusMessagePacket(message, DAMAGE_LOCK_MESSAGE_DURATION_TICKS),
-                    serverPlayer.connection.connection,
-                    net.minecraftforge.network.NetworkDirection.PLAY_TO_CLIENT
-            );
+            com.luckgoose.goosecurios.network.PlayerNetworkGuard.sendToPlayer(serverPlayer,
+                    new ShortStatusMessagePacket(message, DAMAGE_LOCK_MESSAGE_DURATION_TICKS));
         }
     }
 

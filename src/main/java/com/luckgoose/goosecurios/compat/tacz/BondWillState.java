@@ -61,6 +61,42 @@ public class BondWillState {
     /** 射击上下文保留30秒，覆盖远距离弹道和延迟爆炸。 */
     private static final int SHOT_CONTEXT_TTL_TICKS = 600;
 
+    /** 已向客户端同步为隐匿状态的玩家集合，避免外部移除药水效果后多人端永久隐身。 */
+    private static final Set<UUID> CLOAKED_SYNCED = ConcurrentHashMap.newKeySet();
+
+    /** 延后 1 tick 结算的“破绽/暴露”成就判定，避免穿甲多段拆伤首段误判目标存活。 */
+    private static final ConcurrentMap<UUID, PendingExposed> PENDING_EXPOSED = new ConcurrentHashMap<>();
+
+    private record PendingExposed(long combatVersion, int triggerTick) {}
+
+    public static void markCloakSynced(UUID uuid) {
+        CLOAKED_SYNCED.add(uuid);
+    }
+
+    public static boolean clearCloakSynced(UUID uuid) {
+        return CLOAKED_SYNCED.remove(uuid);
+    }
+
+    public static boolean isCloakSynced(UUID uuid) {
+        return CLOAKED_SYNCED.contains(uuid);
+    }
+
+    public static void schedulePendingExposed(UUID uuid, long combatVersion, int triggerTick) {
+        PENDING_EXPOSED.put(uuid, new PendingExposed(combatVersion, triggerTick));
+    }
+
+    public static boolean consumeDuePendingExposed(UUID uuid, int currentTick) {
+        PendingExposed pending = PENDING_EXPOSED.get(uuid);
+        if (pending == null || currentTick < pending.triggerTick()) {
+            return false;
+        }
+        if (!PENDING_EXPOSED.remove(uuid, pending)) {
+            return false;
+        }
+        return COMBAT_VERSIONS.getOrDefault(uuid, 0L) == pending.combatVersion()
+                && LAST_DAMAGE_DEALT_TICKS.containsKey(uuid);
+    }
+
     /** 一次扳机内全部弹丸共享的加成快照。 */
     static final class ShotContext {
         private final double bonus;
@@ -347,6 +383,8 @@ public class BondWillState {
 
     /** 仅清除该射击建立的战斗状态。 */
     public static void clearCombatHistory(UUID uuid, long combatVersion) {
+        PENDING_EXPOSED.computeIfPresent(uuid, (id, pending) ->
+                pending.combatVersion() == combatVersion ? null : pending);
         if (COMBAT_VERSIONS.getOrDefault(uuid, 0L) == combatVersion) {
             LAST_DAMAGE_DEALT_TICKS.remove(uuid);
         }
@@ -370,6 +408,21 @@ public class BondWillState {
         EQUIPMENT_REFRESHES.remove(uuid);
         COMBAT_VERSIONS.remove(uuid);
         SHOT_CONTEXTS.remove(uuid);
+        CLOAKED_SYNCED.remove(uuid);
+        PENDING_EXPOSED.remove(uuid);
+    }
+
+    /** 服务端停止时清空全部静态状态，避免单人/局域网切换存档残留。 */
+    public static void clearAll() {
+        EQUIPPED_COUNTS.clear();
+        EQUIPMENT_REFRESHES.clear();
+        BONUSES.clear();
+        LAST_BONUS_TICKS.clear();
+        LAST_DAMAGE_DEALT_TICKS.clear();
+        COMBAT_VERSIONS.clear();
+        SHOT_CONTEXTS.clear();
+        CLOAKED_SYNCED.clear();
+        PENDING_EXPOSED.clear();
     }
     
     /**

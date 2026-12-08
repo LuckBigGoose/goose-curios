@@ -971,4 +971,58 @@ class IaijutsuIroncladTest {
             return in.readAllBytes();
         }
     }
+
+    @Test
+    void deadZoneAutoDeflectsWithoutRewardUnequipPreservesStaggerAndDeathResetsInputId() {
+        // 1. [followUpSafetyTicks=5, sameSourceParryMinIntervalTicks=8) 区间离散快招：自动偏折（0 伤害、无续防奖励），不漏全伤
+        PlayerData data = new PlayerData();
+        String boss = "owner:fast-combo";
+        assertTrue(IaijutsuIroncladState.tryStartGuard(data, 10L, params));
+        boolean cs1 = IaijutsuIroncladState.recordIncomingSourceHit(data, boss, 100L, params);
+        assertFalse(cs1);
+        var h1 = IaijutsuIroncladState.evaluateIncomingHit(data, true, true, boss, 100L, cs1, params);
+        assertEquals(GuardGrade.PERFECT_GUARD, h1.grade());
+        assertEquals(0, data.activeChainBonusCount());
+
+        // 推进 6 tick（超过 followUpSafetyTicks=5 但 < sameSourceParryMinIntervalTicks=8）后新起手格挡
+        for (int i = 0; i < 6; i++) {
+            IaijutsuIroncladState.tick(data, true, params);
+        }
+        assertTrue(IaijutsuIroncladState.tryStartGuard(data, 11L, params));
+        // 仅 1 次命中 + 1 次 t=106 命中，不是持续流（continuousStreamSuppressed == false）
+        boolean cs2 = IaijutsuIroncladState.recordIncomingSourceHit(data, boss, 106L, params);
+        assertFalse(cs2);
+        var h2 = IaijutsuIroncladState.evaluateIncomingHit(data, true, true, boss, 106L, cs2, params);
+        assertTrue(h2.followUpAutoParry(), "Discrete rapid hit inside [5, 8) dead zone must auto-deflect cleanly");
+        assertEquals(0.0D, h2.incomingDamageMultiplier(), 1.0E-6D);
+        assertEquals(0, data.activeChainBonusCount(), "Dead-zone auto-deflect must not farm chain stacks");
+
+        // 2. 破防失衡期间摘下饰品保留失衡易伤倒计时，防止切饰品逃避破防惩罚
+        java.util.UUID wearer = java.util.UUID.randomUUID();
+        IaijutsuIroncladState.setEquippedCount(wearer, 1);
+        PlayerData vData = IaijutsuIroncladState.getOrCreate(wearer);
+        // 打满普通格挡破防进入 VULNERABLE
+        assertTrue(IaijutsuIroncladState.tryStartGuard(vData, 1L, params));
+        for (int t = 0; t < params.preciseWindowTicks(); t++) {
+            IaijutsuIroncladState.tick(vData, true, params);
+        }
+        IaijutsuIroncladState.evaluateIncomingHit(vData, true, true, params);
+        IaijutsuIroncladState.evaluateIncomingHit(vData, true, true, params);
+        assertEquals(Phase.VULNERABLE, vData.phase());
+        int remainTicks = vData.vulnerableTicksRemaining();
+        assertTrue(remainTicks > 0);
+
+        IaijutsuIroncladState.setEquippedCount(wearer, 0);
+        assertFalse(IaijutsuIroncladState.isEquipped(wearer));
+        assertTrue(IaijutsuIroncladState.isUnequippedVulnerable(wearer));
+        for (int i = 0; i < remainTicks; i++) {
+            IaijutsuIroncladState.tickUnequippedVulnerable(wearer);
+        }
+        assertFalse(IaijutsuIroncladState.isUnequippedVulnerable(wearer));
+
+        // 3. 死亡重置将 activeInputId 归零，避免客户端重连/重生后 inputId 错位被静默丢弃
+        vData.setActiveInputId(999L);
+        IaijutsuIroncladState.resetTransientOnDeath(vData);
+        assertEquals(0L, vData.activeInputId());
+    }
 }

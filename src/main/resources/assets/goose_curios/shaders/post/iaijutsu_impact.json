@@ -4,7 +4,7 @@
   ],
   "passes": [
     {
-      "name": "iaijutsu_impact",
+      "name": "goose_curios:iaijutsu_impact",
       "intarget": "minecraft:main",
       "outtarget": "swap",
       "uniforms": [

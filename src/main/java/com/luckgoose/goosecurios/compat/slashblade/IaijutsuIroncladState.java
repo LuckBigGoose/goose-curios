@@ -228,6 +228,7 @@ public final class IaijutsuIroncladState {
         public boolean isRankFrozen() { return rankFrozen; }
         public void setRankFrozen(boolean rankFrozen) { this.rankFrozen = rankFrozen; }
         public long activeInputId() { return activeInputId; }
+        public void setActiveInputId(long inputId) { this.activeInputId = inputId; }
         public int lastBlockedAttackerId() { return lastBlockedAttackerId; }
         public void setLastBlockedAttackerId(int id) { this.lastBlockedAttackerId = id; }
         public GuardGrade primedCounterGrade() { return primedCounterGrade; }
@@ -368,10 +369,50 @@ public final class IaijutsuIroncladState {
     public static void setEquippedCount(UUID uuid, int count) {
         if (count <= 0) {
             EQUIPPED_COUNTS.remove(uuid);
-            STATES.remove(uuid);
+            PlayerData existing = STATES.get(uuid);
+            // 若玩家正处于破防失衡（VULNERABLE）惩罚期，摘下饰品绝不抹除失衡计时，防止切饰品逃避 +200% 易伤惩罚
+            if (existing != null && existing.phase == Phase.VULNERABLE && existing.vulnerableTicksRemaining > 0) {
+                existing.guardInputHeld = false;
+                existing.guardElapsedTicks = 0;
+                existing.normalBlockHitsThisStance = 0;
+                existing.pressure = 0.0D;
+                existing.rankFrozen = false;
+                existing.rankHoldTicksRemaining = 0;
+                existing.followUpSafetyTicksRemaining = 0;
+                existing.activeSaBuffTicksRemaining = 0;
+                clearPrimedCounterAndChain(existing);
+                clearExecutingSaModifiers(existing);
+            } else {
+                STATES.remove(uuid);
+            }
         } else {
             EQUIPPED_COUNTS.put(uuid, count);
         }
+    }
+
+    /** 玩家摘下饰品后仍残留破防失衡计时时，每 tick 递减直至到期自动清除。 */
+    public static void tickUnequippedVulnerable(UUID uuid) {
+        PlayerData data = STATES.get(uuid);
+        if (data == null) {
+            return;
+        }
+        if (data.phase == Phase.VULNERABLE && data.vulnerableTicksRemaining > 0) {
+            data.vulnerableTicksRemaining--;
+            if (data.vulnerableTicksRemaining <= 0) {
+                STATES.remove(uuid, data);
+            }
+        } else {
+            STATES.remove(uuid, data);
+        }
+    }
+
+    /** 查询指定玩家当前是否处于未佩戴但仍在生效的破防失衡期。 */
+    public static boolean isUnequippedVulnerable(UUID uuid) {
+        if (isEquipped(uuid)) {
+            return false;
+        }
+        PlayerData data = STATES.get(uuid);
+        return data != null && data.phase == Phase.VULNERABLE && data.vulnerableTicksRemaining > 0;
     }
 
     public static boolean isEquipped(UUID uuid) {
@@ -660,6 +701,7 @@ public final class IaijutsuIroncladState {
         data.lastParrySuccessTick = Long.MIN_VALUE;
         data.sourceHitHistories.clear();
         data.advPerfectNoDamageStreak = 0;
+        data.activeInputId = 0L;
         clearPrimedCounterAndChain(data);
         clearExecutingSaModifiers(data);
     }
@@ -895,15 +937,16 @@ public final class IaijutsuIroncladState {
                     && (gameTime - data.lastParrySuccessTick) < params.sameSourceParryMinIntervalTicks();
 
             if (continuousStreamSuppressed || sameSourceTooFast) {
-                // 仍在首击 0.25s 保护窗口内：仅做无收益自动偏折，给玩家留出瞬步撤离空间
-                if (data.followUpSafetyTicksRemaining > 0) {
+                // 1) 仍在首击保护窗口内，或属于离散快速二连击（未触发高频持续流）落入 [followUpSafetyTicks, sameSourceParryMinIntervalTicks) 间隙：
+                //    仅做无收益自动偏折，既杜绝刷剑势/续防倍率，也消除 5t~8t 死区误判破防。
+                if (data.followUpSafetyTicksRemaining > 0 || (!continuousStreamSuppressed && sameSourceTooFast)) {
                     double preview = computeCounterMultiplier(
                             data.primedCounterGrade, data.stacks(params.maxPressureStacks()), data.activeChainBonusCount, params);
                     return new GuardOutcome(
                             GuardGrade.PERFECT_GUARD, true, 0, 0, data.activeChainBonusCount, preview, 0.0D, false
                     );
                 }
-                // 超出首击保护期仍硬顶同源高频持续伤害：强制落入普通格挡，杜绝无限完美与刷续防倍率
+                // 2) 已判定为同源高频持续伤害流且超出首击保护期仍硬顶：强制落入普通格挡，杜绝无限完美与刷续防倍率
                 data.guardElapsedTicks = Math.max(data.guardElapsedTicks, params.preciseWindowTicks());
             }
 
@@ -1012,8 +1055,11 @@ public final class IaijutsuIroncladState {
                     && data.lastParrySuccessTick != Long.MIN_VALUE
                     && gameTime >= data.lastParrySuccessTick
                     && (gameTime - data.lastParrySuccessTick) < params.sameSourceParryMinIntervalTicks();
-            if (continuousStreamSuppressed || sameSourceTooFast) {
+            if (continuousStreamSuppressed) {
                 return data.followUpSafetyTicksRemaining > 0;
+            }
+            if (sameSourceTooFast) {
+                return true;
             }
             return data.guardElapsedTicks < params.perfectWindowTicks();
         }

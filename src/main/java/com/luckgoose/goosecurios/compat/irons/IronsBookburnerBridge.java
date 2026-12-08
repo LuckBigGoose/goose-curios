@@ -71,14 +71,17 @@ final class IronsBookburnerBridge {
     private record TrackedSpellEntity(UUID ownerId, ServerLevel level, int entityId, long expireTick) {
     }
 
-    private record OnCastScope(UUID casterId, String spellId, int spellLevel) {
+    private record OnCastScope(UUID casterId, String spellId, int spellLevel, double castTimeReduction) {
+    }
+
+    private record EntityOriginSnapshot(String spellId, int spellLevel, double castTimeReduction) {
     }
 
     private record HandledDamageEntry(int targetId, long gameTime) {
     }
 
     private static final ConcurrentLinkedQueue<TrackedSpellEntity> TRACKED_ENTITIES = new ConcurrentLinkedQueue<>();
-    private static final Map<Integer, String> ENTITY_ORIGIN_SPELL = new ConcurrentHashMap<>();
+    private static final Map<Integer, EntityOriginSnapshot> ENTITY_ORIGIN_SPELL = new ConcurrentHashMap<>();
     private static final Map<Class<?>, Optional<Method>> OWNER_METHOD_CACHE = new ConcurrentHashMap<>();
     private static final Map<Class<?>, Optional<Field>> OWNER_FIELD_CACHE = new ConcurrentHashMap<>();
     private static final Map<Class<?>, Optional<Field>> OWNER_UUID_FIELD_CACHE = new ConcurrentHashMap<>();
@@ -124,7 +127,8 @@ final class IronsBookburnerBridge {
             stack = new ArrayDeque<>();
             ON_CAST_SCOPES.set(stack);
         }
-        stack.push(new OnCastScope(player.getUUID(), spell.getSpellId(), Math.max(1, spellLevel)));
+        stack.push(new OnCastScope(player.getUUID(), spell.getSpellId(),
+                Math.max(1, spellLevel), readCastTimeReduction(player)));
         return true;
     }
 
@@ -149,6 +153,21 @@ final class IronsBookburnerBridge {
         if (magicData != null && magicData.isCasting()) {
             Utils.serverSideCancelCast(player, false);
         }
+    }
+
+    static void cancelOutOfRangeCast(Object spellObj, ServerPlayer player) {
+        if (player == null) {
+            return;
+        }
+        MagicData magicData = MagicData.getPlayerMagicData(player);
+        if (magicData == null || !magicData.isCasting()) {
+            return;
+        }
+        boolean alreadyChanneling = spellObj instanceof AbstractSpell spell
+                && spell.getCastType() == CastType.CONTINUOUS
+                && magicData.getCastDuration() > 0
+                && magicData.getCastDurationRemaining() < magicData.getCastDuration() - 10;
+        Utils.serverSideCancelCast(player, alreadyChanneling);
     }
 
     static void clearPlayerState(UUID uuid) {
@@ -246,6 +265,9 @@ final class IronsBookburnerBridge {
                 ? data.consumeCarriedCooldown(spellId, player.level().getGameTime())
                 : 0;
         if (carried <= 0) {
+            if (!BookburnerState.isServerEquipped(player.getUUID())) {
+                return baseEffectiveCooldown;
+            }
             MagicData magicData = MagicData.getPlayerMagicData(player);
             int existingRemaining = magicData != null
                     ? getRemainingCooldownTicks(magicData.getPlayerCooldowns(), spellId)
@@ -521,18 +543,50 @@ final class IronsBookburnerBridge {
         return 1.0D;
     }
 
-    private static int computeEffectiveCastTicksForBonus(AbstractSpell spell, LivingEntity caster,
-                                                         BookburnerState.PlayerData data,
-                                                         BookburnerState.Params params) {
+    private static int computeEffectiveCastTicksForBonus(AbstractSpell spell, int spellLevel,
+                                                         double castTimeReduction, BookburnerState.Params params) {
+        if (spell == null || !isChantedLongSpell(spell, spellLevel)) {
+            return 0;
+        }
+        int rawBaseTicks = Math.max(0, spell.getCastTime(Math.max(1, spellLevel)));
+        return BookburnerState.computeInvertedCastTimeTicks(rawBaseTicks, castTimeReduction, params);
+    }
+
+    private static BookburnerState.CastSnapshot resolveCastSnapshot(DamageSource source,
+                                                                    AbstractSpell spell,
+                                                                    LivingEntity caster,
+                                                                    BookburnerState.PlayerData data) {
         if (spell == null) {
-            return 0;
+            return null;
         }
-        int lvl = data.getRecordedSpellLevel(spell.getSpellId());
-        if (!isChantedLongSpell(spell, lvl)) {
-            return 0;
+        String spellId = spell.getSpellId();
+        EntityOriginSnapshot entitySnapshot = lookupEntityOriginSnapshot(source);
+        if (entitySnapshot != null && spellId.equals(entitySnapshot.spellId())) {
+            return new BookburnerState.CastSnapshot(entitySnapshot.spellLevel(), entitySnapshot.castTimeReduction());
         }
-        int rawBaseTicks = Math.max(0, spell.getCastTime(lvl));
-        return BookburnerState.computeInvertedCastTimeTicks(rawBaseTicks, readCastTimeReduction(caster), params);
+        BookburnerState.CastSnapshot recorded = data.getRecordedCastSnapshot(spellId);
+        if (recorded != null) {
+            return recorded;
+        }
+        return new BookburnerState.CastSnapshot(1, readCastTimeReduction(caster));
+    }
+
+    private static EntityOriginSnapshot lookupEntityOriginSnapshot(DamageSource source) {
+        if (source == null) {
+            return null;
+        }
+        Entity direct = source.getDirectEntity();
+        if (direct != null) {
+            EntityOriginSnapshot snap = ENTITY_ORIGIN_SPELL.get(direct.getId());
+            if (snap != null) {
+                return snap;
+            }
+        }
+        Entity causing = source.getEntity();
+        if (causing != null && !(causing instanceof Player)) {
+            return ENTITY_ORIGIN_SPELL.get(causing.getId());
+        }
+        return null;
     }
 
     private static int getRemainingCooldownTicks(MagicData magicData, String spellId) {
@@ -565,7 +619,7 @@ final class IronsBookburnerBridge {
         AbstractSpell spell = SpellRegistry.getSpell(spellId);
         int spellLevel = event.getSpellLevel();
         BookburnerState.PlayerData data = BookburnerState.getOrCreate(player.getUUID());
-        data.recordSpellLevel(spellId, spellLevel);
+        data.recordSpellCast(spellId, spellLevel, readCastTimeReduction(player));
         // 成就：无声渎神 —— 佩戴舌钉时需吟唱的 LONG 型法术被瞬发施放
         if (isChantedLongSpell(spell, spellLevel)) {
             com.luckgoose.goosecurios.advancement.GooseAdvancements.trigger(player,
@@ -619,8 +673,11 @@ final class IronsBookburnerBridge {
         BookburnerState.Params params = BookburnerState.Params.fromConfig();
         BookburnerState.PlayerData data = BookburnerState.getOrCreate(caster.getUUID());
         AbstractSpell spell = source.spell();
-        boolean isChantedLong = spell != null && isChantedLongSpell(spell, data.getRecordedSpellLevel(spell.getSpellId()));
-        int effectiveCastTicks = isChantedLong ? computeEffectiveCastTicksForBonus(spell, caster, data, params) : 0;
+        BookburnerState.CastSnapshot snapshot = resolveCastSnapshot(source, spell, caster, data);
+        boolean isChantedLong = spell != null && snapshot != null && isChantedLongSpell(spell, snapshot.spellLevel());
+        int effectiveCastTicks = isChantedLong
+                ? computeEffectiveCastTicksForBonus(spell, snapshot.spellLevel(), snapshot.castTimeReduction(), params)
+                : 0;
 
         long now = target.level().getGameTime();
         IdentityHashMap<DamageSource, HandledDamageEntry> handledMap = HANDLED_SPELL_DAMAGES.get();
@@ -678,9 +735,12 @@ final class IronsBookburnerBridge {
         BookburnerState.Params params = BookburnerState.Params.fromConfig();
         BookburnerState.PlayerData data = BookburnerState.getOrCreate(caster.getUUID());
         AbstractSpell originSpell = resolveOriginSpell(source);
-        boolean isChantedLong = originSpell != null
-                && isChantedLongSpell(originSpell, data.getRecordedSpellLevel(originSpell.getSpellId()));
-        int effectiveCastTicks = isChantedLong ? computeEffectiveCastTicksForBonus(originSpell, caster, data, params) : 0;
+        BookburnerState.CastSnapshot snapshot = resolveCastSnapshot(source, originSpell, caster, data);
+        boolean isChantedLong = originSpell != null && snapshot != null
+                && isChantedLongSpell(originSpell, snapshot.spellLevel());
+        int effectiveCastTicks = isChantedLong
+                ? computeEffectiveCastTicksForBonus(originSpell, snapshot.spellLevel(), snapshot.castTimeReduction(), params)
+                : 0;
 
         float updated = BookburnerEventHandler.applyRangeAndCastScaling(
                 caster, target, event.getAmount(), effectiveCastTicks, isChantedLong);
@@ -736,13 +796,33 @@ final class IronsBookburnerBridge {
             return;
         }
 
-        String originSpellId = null;
+        String originSpellId;
+        int originSpellLevel;
+        double originCastTimeReduction;
         if (activeScope != null && activeScope.casterId().equals(caster.getUUID())) {
             // 优先使用实体自身可精确推断的法术 ID（避免延迟火海等被外层其他法术误盖），推不出时采用当前同步 onCast 栈帧的法术 ID
             String inferred = inferSpellIdFromEntity(entity);
-            originSpellId = inferred != null ? inferred : activeScope.spellId();
+            if (inferred != null && !inferred.equals(activeScope.spellId())) {
+                originSpellId = inferred;
+                BookburnerState.PlayerData casterData = BookburnerState.getIfPresent(caster.getUUID());
+                BookburnerState.CastSnapshot recorded = casterData != null
+                        ? casterData.getRecordedCastSnapshot(inferred)
+                        : null;
+                originSpellLevel = recorded != null ? recorded.spellLevel() : 1;
+                originCastTimeReduction = recorded != null ? recorded.castTimeReduction() : readCastTimeReduction(caster);
+            } else {
+                originSpellId = activeScope.spellId();
+                originSpellLevel = activeScope.spellLevel();
+                originCastTimeReduction = activeScope.castTimeReduction();
+            }
         } else {
             originSpellId = inferSpellIdFromEntity(entity);
+            BookburnerState.PlayerData casterData = BookburnerState.getIfPresent(caster.getUUID());
+            BookburnerState.CastSnapshot recorded = casterData != null
+                    ? casterData.getRecordedCastSnapshot(originSpellId)
+                    : null;
+            originSpellLevel = recorded != null ? recorded.spellLevel() : 1;
+            originCastTimeReduction = recorded != null ? recorded.castTimeReduction() : readCastTimeReduction(caster);
         }
 
         if (originSpellId != null && !originSpellId.isEmpty()) {
@@ -755,7 +835,8 @@ final class IronsBookburnerBridge {
                     removed++;
                 }
             }
-            ENTITY_ORIGIN_SPELL.put(entity.getId(), originSpellId);
+            ENTITY_ORIGIN_SPELL.put(entity.getId(),
+                    new EntityOriginSnapshot(originSpellId, originSpellLevel, originCastTimeReduction));
         }
 
         // 召唤随从/坐骑与纯视觉光效/传送门实体不作为弹体销毁（随从超距伤害在 onLivingHurt 中统一拦截）
@@ -845,11 +926,11 @@ final class IronsBookburnerBridge {
     }
 
     private static double computeSpellEntityRangeDistance(ServerPlayer caster, Entity ent) {
-        // 星落/万箭齐发/霜降等天降类弹体生成于目标上方高空向下坠落，飞行阶段按水平距离判定，命中伤害仍严格按三维表面距离结算
+        // 星落/万箭齐发/霜降等天降类弹体生成于目标上方高空向下坠落，飞行阶段按水平表面距离判定，命中伤害仍严格按三维表面距离结算
         if (ent.getY() - caster.getEyeY() > 6.0D && ent.getDeltaMovement().y < -0.05D) {
-            return BookburnerEventHandler.computeHorizontalDistanceToCaster(caster, ent.position());
+            return BookburnerEventHandler.computeHorizontalSurfaceDistance(caster, ent);
         }
-        return BookburnerEventHandler.computeDistanceToCaster(caster, ent.position());
+        return BookburnerEventHandler.computeSurfaceDistance(caster, ent);
     }
 
     /**
@@ -996,6 +1077,11 @@ final class IronsBookburnerBridge {
         return Optional.empty();
     }
 
+    /** 供外部模组兼容判断伤害是否属于 Iron's Spells（覆盖 refined_mod / ias_spellbooks 等附属 SpellDamageSource）。 */
+    static boolean isIronsSpellDamage(DamageSource source) {
+        return source != null && isIronsSpellOrSummonDamage(source);
+    }
+
     private static boolean isIronsSpellOrSummonDamage(DamageSource source) {
         if (source instanceof SpellDamageSource) {
             return true;
@@ -1024,22 +1110,18 @@ final class IronsBookburnerBridge {
         }
         Entity direct = source.getDirectEntity();
         if (direct != null) {
-            String tracked = ENTITY_ORIGIN_SPELL.get(direct.getId());
-            if (tracked == null) {
-                tracked = inferSpellIdFromEntity(direct);
-            }
-            AbstractSpell spell = lookupValidSpell(tracked);
+            EntityOriginSnapshot tracked = ENTITY_ORIGIN_SPELL.get(direct.getId());
+            String trackedId = tracked != null ? tracked.spellId() : inferSpellIdFromEntity(direct);
+            AbstractSpell spell = lookupValidSpell(trackedId);
             if (spell != null) {
                 return spell;
             }
         }
         Entity causing = source.getEntity();
         if (causing != null && !(causing instanceof Player)) {
-            String tracked = ENTITY_ORIGIN_SPELL.get(causing.getId());
-            if (tracked == null) {
-                tracked = inferSpellIdFromEntity(causing);
-            }
-            AbstractSpell spell = lookupValidSpell(tracked);
+            EntityOriginSnapshot tracked = ENTITY_ORIGIN_SPELL.get(causing.getId());
+            String trackedId = tracked != null ? tracked.spellId() : inferSpellIdFromEntity(causing);
+            AbstractSpell spell = lookupValidSpell(trackedId);
             if (spell != null) {
                 return spell;
             }

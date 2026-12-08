@@ -104,6 +104,7 @@ public class NineDemonsNineCalamitiesRingItem extends Item implements ICurioItem
             // 简略版本 - 只显示能力名称
             tooltip.add(Component.translatable("tooltip.goose_curios.nine_calamities.ability.1"));
             tooltip.add(Component.translatable("tooltip.goose_curios.nine_calamities.ability.2"));
+            tooltip.add(Component.translatable("tooltip.goose_curios.nine_calamities.ability.3"));
             tooltip.add(Component.empty());
             // 提示信息 - 仅在未按 Shift 时显示
             tooltip.add(Component.translatable("tooltip.goose_curios.nine_calamities.hold_shift"));
@@ -154,5 +155,16 @@ public class NineDemonsNineCalamitiesRingItem extends Item implements ICurioItem
         tooltip.add(Component.translatable("tooltip.goose_curios.nine_calamities.ability.2.detail2"));
         tooltip.add(Component.translatable("tooltip.goose_curios.nine_calamities.ability.2.detail3",
                 percentPoint(params.castBonusPerWandPercent())));
+        tooltip.add(Component.empty());
+
+        // 能力3：浮杖共释
+        tooltip.add(Component.translatable("tooltip.goose_curios.nine_calamities.ability.3"));
+        tooltip.add(Component.translatable("tooltip.goose_curios.nine_calamities.ability.3.detail1",
+                ComponentUtils.gold(Math.max(0, maxWands - 1))));
+        tooltip.add(Component.translatable("tooltip.goose_curios.nine_calamities.ability.3.detail2"));
+        tooltip.add(Component.translatable("tooltip.goose_curios.nine_calamities.ability.3.detail3",
+                percentPoint(params.primaryDamageMultiplier() * 100.0D),
+                percentPoint(params.secondaryDamageMultiplier() * 100.0D),
+                percentPoint(params.secondarySoulCostMultiplier() * 100.0D)));
     }
 }

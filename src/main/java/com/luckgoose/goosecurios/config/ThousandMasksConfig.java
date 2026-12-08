@@ -1,5 +1,6 @@
 package com.luckgoose.goosecurios.config;
 
+import com.luckgoose.goosecurios.compat.playbook.PlaybookState;
 import net.minecraftforge.common.ForgeConfigSpec;
 
 /**
@@ -21,6 +22,9 @@ public final class ThousandMasksConfig extends BaseGooseConfig {
     public static final ForgeConfigSpec.IntValue DECAY_STEP_TICKS;
     public static final ForgeConfigSpec.IntValue FINALE_REQUIRED_STYLES;
     public static final ForgeConfigSpec.IntValue ENCORE_DURATION_TICKS;
+    public static final ForgeConfigSpec.BooleanValue QUICK_SWAP_NO_WINDUP_ENABLED;
+    public static final ForgeConfigSpec.EnumValue<PlaybookState.Tier> QUICK_SWAP_MIN_TIER;
+    public static final ForgeConfigSpec.IntValue QUICK_SWAP_WINDOW_TICKS;
 
     // 喝彩阶位与倦怠惩罚
     public static final ForgeConfigSpec.DoubleValue TIER_B_BONUS;
@@ -73,6 +77,15 @@ public final class ThousandMasksConfig extends BaseGooseConfig {
 
         addComment(builder, "SSS【返场独奏】持续时间（tick），期间锁定 SSS 增伤并暂时免疫审美疲劳。");
         ENCORE_DURATION_TICKS = builder.defineInRange("encore_duration_ticks", 120, 20, 600);
+
+        addComment(builder, "是否启用切招无攻击前摇机制：达到最低喝彩阶位起，命中后时间窗内切换至其他流派首招免除攻击/蓄力/拔枪/吟唱前摇。");
+        QUICK_SWAP_NO_WINDUP_ENABLED = builder.define("quick_swap_no_windup_enabled", true);
+
+        addComment(builder, "激活切招无攻击前摇所需的最低喝彩阶位（默认 A，即至少完成一次切招升至 A 阶起生效；可选 NONE / B / A / S / SS / SSS）。");
+        QUICK_SWAP_MIN_TIER = builder.defineEnum("quick_swap_min_tier", PlaybookState.Tier.A);
+
+        addComment(builder, "命中后保留【切招无攻击前摇】资格的有效时间窗（tick，20 tick = 1 秒，默认 120 tick = 6 秒）。");
+        QUICK_SWAP_WINDOW_TICKS = builder.defineInRange("quick_swap_window_ticks", 120, 10, 1200);
 
         builder.pop();
         builder.push(SECTION_APPLAUSE);

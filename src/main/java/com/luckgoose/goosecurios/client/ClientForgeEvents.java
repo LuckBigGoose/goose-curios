@@ -1,16 +1,21 @@
 package com.luckgoose.goosecurios.client;
 
 import com.luckgoose.goosecurios.GooseCuriosMod;
+import com.luckgoose.goosecurios.combat.CombatStyle;
+import com.luckgoose.goosecurios.compat.playbook.PlaybookQuickSwapHooks;
 import com.luckgoose.goosecurios.config.NineCalamitiesConfig;
 import net.minecraft.client.Minecraft;
 import net.minecraftforge.api.distmarker.Dist;
 import net.minecraftforge.client.event.ClientPlayerNetworkEvent;
 import net.minecraftforge.client.event.ComputeFovModifierEvent;
 import net.minecraftforge.client.event.RenderGuiEvent;
+import net.minecraftforge.client.event.RenderHandEvent;
 import net.minecraftforge.client.event.RenderLevelStageEvent;
+import net.minecraftforge.client.event.RenderPlayerEvent;
 import net.minecraftforge.client.event.ViewportEvent;
 import net.minecraftforge.event.TickEvent;
 import net.minecraftforge.event.entity.EntityLeaveLevelEvent;
+import net.minecraftforge.event.entity.player.AttackEntityEvent;
 import net.minecraftforge.event.entity.player.ItemTooltipEvent;
 import net.minecraftforge.event.entity.player.PlayerInteractEvent;
 import net.minecraftforge.event.level.LevelEvent;
@@ -40,8 +45,11 @@ public class ClientForgeEvents {
     public static void onClientLogout(ClientPlayerNetworkEvent.LoggingOut event) {
         clearWorldTransientState();
         com.luckgoose.goosecurios.compat.slashblade.IaijutsuIroncladState.clearClientParams();
+        com.luckgoose.goosecurios.compat.irons.BookburnerState.clearClientSyncedParams();
         com.luckgoose.goosecurios.compat.playbook.PlaybookState.clearClientParams();
         NineCalamitiesConfig.clearClientSyncedParams();
+        com.luckgoose.goosecurios.config.BondWillConfig.clearClientSyncedParams();
+        com.luckgoose.goosecurios.config.CyberPsychosisConfig.clearClientSyncedParams();
     }
 
     private static void clearWorldTransientState() {
@@ -57,6 +65,9 @@ public class ClientForgeEvents {
         // UndertakerClientDisplay.clear();
         // GunWitchsReceiverClientDisplay.clear();
         PlaybookClientDisplay.clear();
+        PlaybookMaskTransformClient.clear();
+        NineCalamitiesFloatingWandRenderer.clear();
+        NineCalamitiesClientDisplay.clear();
     }
 
     @SubscribeEvent
@@ -68,6 +79,10 @@ public class ClientForgeEvents {
             IaijutsuPoseController.removeEntity(entityId);
             IaijutsuParryEchoRenderer.removeEntity(entityId);
             com.luckgoose.goosecurios.compat.slashblade.SlashBladeCompat.removeClientSaSpeed(entityId);
+            if (event.getEntity() instanceof net.minecraft.world.entity.player.Player leftPlayer) {
+                PlaybookMaskTransformClient.removePlayer(leftPlayer.getUUID());
+                NineCalamitiesFloatingWandRenderer.removePlayer(leftPlayer.getUUID());
+            }
         }
     }
 
@@ -95,12 +110,38 @@ public class ClientForgeEvents {
         // UndertakerClientDisplay.tick();
         // GunWitchsReceiverClientDisplay.tick();
         PlaybookClientDisplay.tick();
+        NineCalamitiesFloatingWandRenderer.tick();
+        NineCalamitiesClientDisplay.tick();
     }
 
     @SubscribeEvent(priority = EventPriority.HIGHEST)
     public static void onClientRightClickItem(PlayerInteractEvent.RightClickItem event) {
         if (event.getLevel().isClientSide()) {
             IaijutsuClientDisplay.onClientRightClickItem(event);
+        }
+    }
+
+    @SubscribeEvent(priority = EventPriority.HIGHEST)
+    public static void onClientRightClickBlock(PlayerInteractEvent.RightClickBlock event) {
+        if (event.getLevel().isClientSide()) {
+            IaijutsuClientDisplay.onClientRightClickBlock(event);
+        }
+    }
+
+    @SubscribeEvent(priority = EventPriority.HIGHEST)
+    public static void onClientEntityInteract(PlayerInteractEvent.EntityInteract event) {
+        if (event.getLevel().isClientSide()) {
+            IaijutsuClientDisplay.onClientEntityInteract(event);
+        }
+    }
+
+    @SubscribeEvent(priority = EventPriority.HIGHEST)
+    public static void onClientAttackEntity(AttackEntityEvent event) {
+        if (event.getEntity() != null
+                && event.getEntity().level().isClientSide()
+                && event.getEntity().isLocalPlayer()
+                && PlaybookQuickSwapHooks.isValidMeleeQuickSwapItem(event.getEntity().getMainHandItem())) {
+            PlaybookQuickSwapHooks.consumePrimedMeleeIfActive(event.getEntity());
         }
     }
 
@@ -113,8 +154,6 @@ public class ClientForgeEvents {
     public static void onRenderGui(RenderGuiEvent.Post event) {
         CrosshairHudLayout.beginFrame();
         BottomRightHudLayout.beginFrame();
-        BondWillImpactEffects.updateFrame(event.getPartialTick());
-        BondWillGrayPostEffect.updateFrame(event.getPartialTick());
         IaijutsuVfxRenderer.renderHudOverlay(event);
         ShortStatusMessageClient.render(event.getGuiGraphics());
         NineCalamitiesClientDisplay.renderHud(event);
@@ -123,11 +162,17 @@ public class ClientForgeEvents {
         // GunWitchsReceiverClientDisplay.renderHud(event);
         PlaybookClientDisplay.renderHud(event);
         PlaybookFinaleFeedback.renderFallbackOverlay(event.getGuiGraphics());
+        PlaybookMaskTransformClient.renderHudEffects(event);
         // UndertakerClientDisplay.renderHud(event);
     }
 
     @SubscribeEvent
     public static void onRenderLevel(RenderLevelStageEvent event) {
+        if (event.getStage() == RenderLevelStageEvent.Stage.AFTER_LEVEL) {
+            // 在 GameRenderer.postEffect.process() 执行前同步当帧 Uniform，消除 1 帧滞后且 F1 隐藏 HUD 时仍平滑推进
+            BondWillImpactEffects.updateFrame(event.getPartialTick());
+            BondWillGrayPostEffect.updateFrame(event.getPartialTick());
+        }
         BondWillImpactEffects.renderWorld(event);
         IaijutsuVfxRenderer.renderWorld(event);
         IaijutsuHitlagManager.onRenderLevel(event);
@@ -136,6 +181,8 @@ public class ClientForgeEvents {
         // GunWitchsReceiverClientDisplay.renderWorld(event);
         PlaybookClientDisplay.renderWorld(event);
         PlaybookFinaleFeedback.onRenderLevel(event);
+        PlaybookFxOverlay.onRenderStage(event);
+        NineCalamitiesFloatingWandRenderer.renderWorldHalos(event);
         TaczClientCompat.renderHeadshot(event);
     }
 
@@ -149,6 +196,33 @@ public class ClientForgeEvents {
     public static void onComputeCameraAngles(ViewportEvent.ComputeCameraAngles event) {
         IaijutsuVfxRenderer.onComputeCameraAngles(event);
         PlaybookFinaleFeedback.applyCameraAngles(event);
+        PlaybookMaskTransformClient.applyCameraAngles(event);
+    }
+
+    @SubscribeEvent(priority = EventPriority.HIGHEST)
+    public static void onRenderPlayerPreHighest(RenderPlayerEvent.Pre event) {
+        PlaybookPlayerTransformRenderer.onRenderPlayerPreHighest(event);
+    }
+
+    @SubscribeEvent(priority = EventPriority.LOW)
+    public static void onRenderPlayerPreLow(RenderPlayerEvent.Pre event) {
+        PlaybookPlayerTransformRenderer.onRenderPlayerPreLow(event);
+    }
+
+    @SubscribeEvent(priority = EventPriority.HIGH)
+    public static void onRenderPlayerPost(RenderPlayerEvent.Post event) {
+        PlaybookPlayerTransformRenderer.onRenderPlayerPost(event);
+        NineCalamitiesFloatingWandRenderer.onRenderPlayerPost(event);
+    }
+
+    @SubscribeEvent(priority = EventPriority.HIGH)
+    public static void onRenderHandHigh(RenderHandEvent event) {
+        PlaybookPlayerTransformRenderer.onRenderHandHigh(event);
+    }
+
+    @SubscribeEvent(priority = EventPriority.LOWEST)
+    public static void onRenderHandLowest(RenderHandEvent event) {
+        PlaybookPlayerTransformRenderer.onRenderHandLowest(event);
     }
 
     @SubscribeEvent

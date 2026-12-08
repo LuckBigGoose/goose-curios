@@ -4,8 +4,8 @@
     "srcrgb": "one",
     "dstrgb": "zero"
   },
-  "vertex": "sobel",
-  "fragment": "bond_will_punch",
+  "vertex": "blit",
+  "fragment": "goose_curios:bond_will_punch",
   "attributes": [
     "Position"
   ],
@@ -25,4 +25,3 @@
     { "name": "Time", "type": "float", "count": 1, "values": [ 0.0 ] }
   ]
 }
-

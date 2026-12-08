@@ -254,6 +254,14 @@ public class BookburnerEventHandler {
         return Math.sqrt(dx * dx + dy * dy + dz * dz);
     }
 
+    public static double computeHorizontalSurfaceDistance(Entity caster, Entity target) {
+        AABB a = caster.getBoundingBox();
+        AABB b = target.getBoundingBox();
+        double dx = Math.max(0.0D, Math.max(a.minX - b.maxX, b.minX - a.maxX));
+        double dz = Math.max(0.0D, Math.max(a.minZ - b.maxZ, b.minZ - a.maxZ));
+        return Math.hypot(dx, dz);
+    }
+
     public static double computeDistanceToCaster(Entity caster, Vec3 point) {
         AABB box = caster.getBoundingBox();
         double cx = Mth.clamp(point.x, box.minX, box.maxX);
@@ -276,11 +284,11 @@ public class BookburnerEventHandler {
                 .orElse(0);
         if (count <= 0) {
             BookburnerState.setServerEquippedCount(player.getUUID(), 0);
-            ModNetwork.CHANNEL.send(PacketDistributor.PLAYER.with(() -> player), BookburnerSyncPacket.inactive(params));
+            ModNetwork.sendToPlayer(player, BookburnerSyncPacket.inactive(params));
         } else {
             BookburnerState.setServerEquippedCount(player.getUUID(), count);
             BookburnerState.getOrCreate(player.getUUID());
-            ModNetwork.CHANNEL.send(PacketDistributor.PLAYER.with(() -> player), BookburnerSyncPacket.of(true, params));
+            ModNetwork.sendToPlayer(player, BookburnerSyncPacket.of(true, params));
         }
     }
 }

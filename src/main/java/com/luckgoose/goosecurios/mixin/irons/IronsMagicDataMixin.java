@@ -1,6 +1,8 @@
 package com.luckgoose.goosecurios.mixin.irons;
 
+import com.luckgoose.goosecurios.combat.CombatStyle;
 import com.luckgoose.goosecurios.compat.irons.BookburnerHooks;
+import com.luckgoose.goosecurios.compat.playbook.PlaybookQuickSwapHooks;
 import io.redspace.ironsspellbooks.api.magic.MagicData;
 import io.redspace.ironsspellbooks.api.spells.AbstractSpell;
 import io.redspace.ironsspellbooks.api.spells.CastSource;
@@ -37,10 +39,16 @@ public abstract class IronsMagicDataMixin {
     private void goose_curios$clampLongCastDurationToZero(AbstractSpell spell, int spellLevel, int requestedDuration,
                                                           CastSource castSource, String castingEquipmentSlot,
                                                           CallbackInfo ci) {
-        if (!this.isMob && spell != null && spell.getCastType() == CastType.LONG
-                && BookburnerHooks.isInstantCastActive(this.serverPlayer)) {
-            this.castDuration = 0;
-            this.castDurationRemaining = 0;
+        boolean skippedInAttempt = PlaybookQuickSwapHooks.consumeIronsCastTimeSkipped(this.serverPlayer);
+        if (!this.isMob && spell != null && spell.getCastType() == CastType.LONG) {
+            if (BookburnerHooks.isInstantCastActive(this.serverPlayer)) {
+                this.castDuration = 0;
+                this.castDurationRemaining = 0;
+            } else if ((skippedInAttempt || requestedDuration > 0)
+                    && PlaybookQuickSwapHooks.consumeQuickSwap(this.serverPlayer, CombatStyle.IRONS_SPELLS)) {
+                this.castDuration = 0;
+                this.castDurationRemaining = 0;
+            }
         }
     }
 }

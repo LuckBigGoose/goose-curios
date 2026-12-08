@@ -5,7 +5,7 @@
     "dstrgb": "zero"
   },
   "vertex": "sobel",
-  "fragment": "iaijutsu_impact",
+  "fragment": "goose_curios:iaijutsu_impact",
   "attributes": [ "Position" ],
   "samplers": [
     { "name": "DiffuseSampler" }

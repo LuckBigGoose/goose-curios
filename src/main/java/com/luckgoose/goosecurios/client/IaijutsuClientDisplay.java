@@ -155,9 +155,35 @@ public final class IaijutsuClientDisplay {
 
     public static void onClientRightClickItem(PlayerInteractEvent.RightClickItem event) {
         Minecraft mc = Minecraft.getInstance();
+        if (!equipped || mc.player == null || event.getEntity() != mc.player) {
+            return;
+        }
+        if (event.getHand() == InteractionHand.MAIN_HAND && SlashBladeCompat.isSlashBlade(event.getItemStack())) {
+            event.setCancellationResult(InteractionResult.CONSUME);
+            event.setCanceled(true);
+            return;
+        }
+        if (event.getHand() == InteractionHand.OFF_HAND && SlashBladeCompat.isSlashBlade(mc.player.getMainHandItem())) {
+            event.setCancellationResult(InteractionResult.CONSUME);
+            event.setCanceled(true);
+        }
+    }
+
+    public static void onClientRightClickBlock(PlayerInteractEvent.RightClickBlock event) {
+        Minecraft mc = Minecraft.getInstance();
         if (equipped && mc.player != null && event.getEntity() == mc.player
-                && event.getHand() == InteractionHand.MAIN_HAND
-                && SlashBladeCompat.isSlashBlade(event.getItemStack())) {
+                && !mc.player.isShiftKeyDown()
+                && SlashBladeCompat.isSlashBlade(mc.player.getMainHandItem())) {
+            event.setCancellationResult(InteractionResult.CONSUME);
+            event.setCanceled(true);
+        }
+    }
+
+    public static void onClientEntityInteract(PlayerInteractEvent.EntityInteract event) {
+        Minecraft mc = Minecraft.getInstance();
+        if (equipped && mc.player != null && event.getEntity() == mc.player
+                && !mc.player.isShiftKeyDown()
+                && SlashBladeCompat.isSlashBlade(mc.player.getMainHandItem())) {
             event.setCancellationResult(InteractionResult.CONSUME);
             event.setCanceled(true);
         }

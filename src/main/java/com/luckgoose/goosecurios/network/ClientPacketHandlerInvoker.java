@@ -1,5 +1,7 @@
 package com.luckgoose.goosecurios.network;
 
+import net.minecraftforge.fml.loading.FMLEnvironment;
+
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.util.Arrays;
@@ -29,6 +31,9 @@ public final class ClientPacketHandlerInvoker {
     }
 
     public static void invoke(String methodName, Class<?>[] parameterTypes, Object... args) {
+        if (!FMLEnvironment.dist.isClient()) {
+            return;
+        }
         try {
             Method method = METHOD_CACHE.computeIfAbsent(new MethodKey(methodName, parameterTypes), key -> {
                 try {

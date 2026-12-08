@@ -6,13 +6,18 @@ import com.luckgoose.goosecurios.item.LovinsWrathItem;
 import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.item.ItemStack;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import top.theillusivec4.curios.api.CuriosApi;
 import top.theillusivec4.curios.api.SlotResult;
 import top.theillusivec4.curios.api.type.capability.ICuriosItemHandler;
 import top.theillusivec4.curios.api.type.inventory.ICurioStacksHandler;
 import top.theillusivec4.curios.api.type.inventory.IDynamicStackHandler;
 
+import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * lovin的愤怒的通用规则。
@@ -20,6 +25,57 @@ import java.util.Optional;
  * <p>物品、事件和Mixin统一调用此类，避免契约规则分散。
  */
 public class LovinsWrathRules {
+    private static final Logger LOGGER = LoggerFactory.getLogger(LovinsWrathRules.class);
+    /** 单个实体同一游戏刻内允许强拆装备/饰品的上限，防止第三方模组强制回装引发死循环刷物品或栈溢出。 */
+    private static final int MAX_STRIPS_PER_TICK = 64;
+    private static final ThreadLocal<Boolean> STRIPPING = ThreadLocal.withInitial(() -> Boolean.FALSE);
+    private static final Map<UUID, StripBudget> STRIP_BUDGETS = new ConcurrentHashMap<>();
+
+    private static final class StripBudget {
+        long gameTime;
+        int count;
+
+        StripBudget(long gameTime, int count) {
+            this.gameTime = gameTime;
+            this.count = count;
+        }
+    }
+
+    public static void clearStripBudgets() {
+        STRIP_BUDGETS.clear();
+    }
+
+    public static void clearStripBudget(UUID entityId) {
+        if (entityId != null) {
+            STRIP_BUDGETS.remove(entityId);
+        }
+    }
+
+    private static boolean tryConsumeStripBudget(LivingEntity entity) {
+        if (entity == null || entity.level() == null) {
+            return false;
+        }
+        UUID id = entity.getUUID();
+        long tick = entity.level().getGameTime();
+        if (STRIP_BUDGETS.size() > 1024) {
+            STRIP_BUDGETS.entrySet().removeIf(e -> tick - e.getValue().gameTime > 20L);
+        }
+        StripBudget budget = STRIP_BUDGETS.compute(id, (k, existing) -> {
+            if (existing == null || existing.gameTime != tick) {
+                return new StripBudget(tick, 1);
+            }
+            existing.count++;
+            return existing;
+        });
+        if (budget.count > MAX_STRIPS_PER_TICK) {
+            if (budget.count == MAX_STRIPS_PER_TICK + 1) {
+                LOGGER.warn("Lovin's Wrath hit per-tick strip cap ({}) for entity {}; aborting further strips this tick to prevent re-equip loop.",
+                        MAX_STRIPS_PER_TICK, id);
+            }
+            return false;
+        }
+        return true;
+    }
     public static boolean hasLovinsWrath(LivingEntity entity) {
         return getLovinsWrath(entity).isPresent();
     }
@@ -55,57 +111,80 @@ public class LovinsWrathRules {
 
     /** @return 是否有饰品被卸下并掉落 */
     public static boolean dropOtherCurios(LivingEntity entity, String currentIdentifier, int currentIndex) {
-        if (entity.level().isClientSide()) {
+        if (entity.level().isClientSide() || STRIPPING.get()) {
             return false;
         }
-        return CuriosApi.getCuriosInventory(entity).resolve()
-                .map(handler -> dropOtherCurios(handler, currentIdentifier, currentIndex))
-                .orElse(false);
+        STRIPPING.set(Boolean.TRUE);
+        try {
+            return CuriosApi.getCuriosInventory(entity).resolve()
+                    .map(handler -> dropOtherCurios(handler, currentIdentifier, currentIndex))
+                    .orElse(false);
+        } finally {
+            STRIPPING.set(Boolean.FALSE);
+        }
     }
 
     public static void dropInvalidCurioSlot(LivingEntity entity, String identifier, int index) {
-        if (entity.level().isClientSide()) {
+        if (entity.level().isClientSide() || STRIPPING.get()) {
             return;
         }
-        CuriosApi.getCuriosInventory(entity).resolve()
-                .flatMap(handler -> handler.getStacksHandler(identifier))
-                .ifPresent(stacksHandler -> dropCurioSlot(entity, stacksHandler, index));
+        STRIPPING.set(Boolean.TRUE);
+        try {
+            CuriosApi.getCuriosInventory(entity).resolve()
+                    .flatMap(handler -> handler.getStacksHandler(identifier))
+                    .ifPresent(stacksHandler -> dropCurioSlot(entity, stacksHandler, index));
+        } finally {
+            STRIPPING.set(Boolean.FALSE);
+        }
     }
 
     /** @return 是否有护甲被卸下并掉落 */
     public static boolean dropInvalidArmor(LivingEntity entity) {
-        if (entity.level().isClientSide()) {
+        if (entity.level().isClientSide() || STRIPPING.get()) {
             return false;
         }
-        boolean dropped = false;
-        for (EquipmentSlot slot : EquipmentSlot.values()) {
-            if (!isArmorSlot(slot)) {
-                continue;
+        STRIPPING.set(Boolean.TRUE);
+        try {
+            boolean dropped = false;
+            for (EquipmentSlot slot : EquipmentSlot.values()) {
+                if (!isArmorSlot(slot)) {
+                    continue;
+                }
+                ItemStack stack = entity.getItemBySlot(slot);
+                if (stack.isEmpty()) {
+                    continue;
+                }
+                if (isAllowedArmor(stack)) {
+                    continue;
+                }
+                if (!tryConsumeStripBudget(entity)) {
+                    break;
+                }
+                entity.setItemSlot(slot, ItemStack.EMPTY);
+                drop(entity, stack);
+                dropped = true;
             }
-            ItemStack stack = entity.getItemBySlot(slot);
-            if (stack.isEmpty()) {
-                continue;
-            }
-            if (isAllowedArmor(stack)) {
-                continue;
-            }
-            entity.setItemSlot(slot, ItemStack.EMPTY);
-            drop(entity, stack);
-            dropped = true;
+            return dropped;
+        } finally {
+            STRIPPING.set(Boolean.FALSE);
         }
-        return dropped;
     }
 
     public static void dropArmorSlot(LivingEntity entity, EquipmentSlot slot) {
-        if (entity.level().isClientSide() || !isArmorSlot(slot)) {
+        if (entity.level().isClientSide() || !isArmorSlot(slot) || STRIPPING.get()) {
             return;
         }
         ItemStack stack = entity.getItemBySlot(slot);
-        if (stack.isEmpty() || isAllowedArmor(stack)) {
+        if (stack.isEmpty() || isAllowedArmor(stack) || !tryConsumeStripBudget(entity)) {
             return;
         }
-        entity.setItemSlot(slot, ItemStack.EMPTY);
-        drop(entity, stack);
+        STRIPPING.set(Boolean.TRUE);
+        try {
+            entity.setItemSlot(slot, ItemStack.EMPTY);
+            drop(entity, stack);
+        } finally {
+            STRIPPING.set(Boolean.FALSE);
+        }
     }
 
     public static void drop(LivingEntity entity, ItemStack stack) {
@@ -140,7 +219,7 @@ public class LovinsWrathRules {
         }
 
         ItemStack stack = stacks.getStackInSlot(slot);
-        if (stack.isEmpty()) {
+        if (stack.isEmpty() || !tryConsumeStripBudget(wearer)) {
             return false;
         }
 

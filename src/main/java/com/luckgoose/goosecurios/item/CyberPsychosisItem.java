@@ -117,19 +117,28 @@ public class CyberPsychosisItem extends Item implements ICurioItem {
      * 添加详细效果描述（按住Shift时显示）
      */
     private void addDetailedEffects(List<Component> tooltip) {
+        CyberPsychosisConfig.Params params = CyberPsychosisConfig.effective();
         tooltip.add(Component.translatable("tooltip.goose_curios.cyber_psychosis.effect.2", 
-                percentValue(CyberPsychosisConfig.INITIAL_CHANCE.get())));
+                percentValue(params.initialChance())));
         tooltip.add(Component.translatable("tooltip.goose_curios.cyber_psychosis.effect.2.detail1", 
-                percentValue(CyberPsychosisConfig.CHANCE_INCREMENT.get()),
-                percentValue(CyberPsychosisConfig.MAX_CHANCE.get())));
+                percentValue(params.chanceIncrement()),
+                percentValue(params.maxChance())));
         tooltip.add(Component.translatable("tooltip.goose_curios.cyber_psychosis.effect.2.detail2", 
-                percentValue(CyberPsychosisConfig.INITIAL_CHANCE.get())));
+                percentValue(params.initialChance())));
         tooltip.add(Component.translatable("tooltip.goose_curios.cyber_psychosis.effect.3", 
-                ComponentUtils.seconds(CyberPsychosisConfig.RESET_AFTER_TICKS.get())));
-        tooltip.add(Component.translatable("tooltip.goose_curios.cyber_psychosis.effect.4",
-                decimalValue(CyberPsychosisConfig.LUCK_PER_PENALTY_STEP.get()),
-                precisePercentValue(CyberPsychosisConfig.INITIAL_CHANCE_REDUCTION_PER_STEP.get()),
-                precisePercentValue(CyberPsychosisState.getLuckReduction(ClientUtils.getCyberPsychosisLuck()))));
+                ComponentUtils.seconds(params.resetAfterTicks())));
+        double luckReduction = CyberPsychosisState.getLuckReduction(ClientUtils.getCyberPsychosisLuck(), params);
+        if (luckReduction < -1.0E-6D) {
+            tooltip.add(Component.translatable("tooltip.goose_curios.cyber_psychosis.effect.4.bonus",
+                    decimalValue(params.luckPerPenaltyStep()),
+                    precisePercentValue(params.initialChanceReductionPerStep()),
+                    precisePercentValue(-luckReduction)));
+        } else {
+            tooltip.add(Component.translatable("tooltip.goose_curios.cyber_psychosis.effect.4",
+                    decimalValue(params.luckPerPenaltyStep()),
+                    precisePercentValue(params.initialChanceReductionPerStep()),
+                    precisePercentValue(Math.max(0.0D, luckReduction))));
+        }
     }
 
     private static Component percentValue(double value) {

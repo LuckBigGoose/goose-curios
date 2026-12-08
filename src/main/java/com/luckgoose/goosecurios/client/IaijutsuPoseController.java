@@ -280,6 +280,26 @@ public final class IaijutsuPoseController {
         chestSpaceValid = true;
     }
 
+    /**
+     * 供外部非人形/女仆拔刀剑渲染层直接传入已归一化至 Y-UP 脚底原点 × 0.125 动作空间的胸腔基准矩阵，
+     * 使第三方渲染层也能零跳变复用弹簧横刀架势与三段式居合弹刀动画。
+     */
+    public static void captureDirectYUpMotionSpace(Matrix4f motionSpace) {
+        if (currentRenderEntity == null || motionSpace == null) {
+            return;
+        }
+        CURRENT_CHEST_SPACE.set(motionSpace);
+        chestSpaceValid = true;
+    }
+
+    /**
+     * 外部第三人称拔刀剑渲染层便捷入口：一次完成实体绑定与胸腔动作空间捕获（成对调用 {@link #endBladeLayerRender()}）。
+     */
+    public static void beginExternalBladeLayerRender(LivingEntity entity, Matrix4f motionSpace) {
+        beginBladeLayerRenderContext(entity, false);
+        captureDirectYUpMotionSpace(motionSpace);
+    }
+
     public static void endBladeLayerRender() {
         currentRenderEntity = null;
         chestSpaceValid = false;
@@ -304,6 +324,11 @@ public final class IaijutsuPoseController {
         if (tracker == null) {
             return false;
         }
+        // 仅对主手拔刀剑应用横刀架势，防止副手或装饰槽拔刀剑被误变形
+        ItemStack mainHand = entity.getMainHandItem();
+        if (mainHand != null && !mainHand.isEmpty() && stack != null && stack != mainHand) {
+            return false;
+        }
         // 一旦进入 SA 等真实拔刀动作（comboSeq != NONE / STANDBY），立即 100% 交还拔刀剑原生 MMD 骨骼动画
         if (!SlashBladeCompat.isBladeSheathed(entity, stack)) {
             return false;
@@ -313,12 +338,13 @@ public final class IaijutsuPoseController {
             return false;
         }
 
+        boolean leftHanded = entity.getMainArm() == HumanoidArm.LEFT;
         poseStack.pushPose();
         Matrix4f sheathedMat = new Matrix4f(poseStack.last().pose());
-        Matrix4f guardMat = buildGuardMatrix(currentFirstPerson, sample.blockRecoil);
+        Matrix4f guardMat = buildGuardMatrix(currentFirstPerson, sample.blockRecoil, leftHanded);
         Matrix4f targetMat = guardMat;
         if (sample.deflectFactor > 0.002F) {
-            Matrix4f deflectMat = buildDeflectMatrix(currentFirstPerson, sample.deflectPerfect);
+            Matrix4f deflectMat = buildDeflectMatrix(currentFirstPerson, sample.deflectPerfect, leftHanded);
             targetMat = blendRigidTransform(guardMat, deflectMat, Mth.clamp(sample.deflectFactor, 0.0F, 1.0F));
         }
 
@@ -368,45 +394,47 @@ public final class IaijutsuPoseController {
         return out;
     }
 
-    private static Matrix4f buildGuardMatrix(boolean firstPerson, float blockRecoil) {
+    private static Matrix4f buildGuardMatrix(boolean firstPerson, float blockRecoil, boolean leftHanded) {
+        float side = leftHanded ? -1.0F : 1.0F;
         Matrix4f m = new Matrix4f();
         if (firstPerson) {
-            // 第一人称：刀镡位于右下方，刀锋斜向左上 29° 横亘视野正前方；普通格挡受击时向后沉刀卸震
+            // 第一人称：刀镡位于主手侧下方，刀锋斜向对侧上方 29° 横亘视野正前方；普通格挡受击时向后沉刀卸震
             m.identity()
-                    .translate(0.42F + 0.035F * blockRecoil, -0.22F - 0.055F * blockRecoil, -0.72F + 0.125F * blockRecoil)
-                    .rotateY((float) Math.toRadians(23.0F - 6.0F * blockRecoil))
-                    .rotateZ((float) Math.toRadians(-29.0F - 7.5F * blockRecoil))
+                    .translate(side * (0.42F + 0.035F * blockRecoil), -0.22F - 0.055F * blockRecoil, -0.72F + 0.125F * blockRecoil)
+                    .rotateY((float) Math.toRadians(side * (23.0F - 6.0F * blockRecoil)))
+                    .rotateZ((float) Math.toRadians(side * (-29.0F - 7.5F * blockRecoil)))
                     .rotateX((float) Math.toRadians(-66.0F + 14.0F * blockRecoil))
                     .scale(0.0052F);
         } else {
-            // 第三人称：右手持刀镡斜护胸前
+            // 第三人称：主手持刀镡斜护胸前
             m.set(CURRENT_CHEST_SPACE)
-                    .translate(2.15F + 0.25F * blockRecoil, 9.25F - 0.35F * blockRecoil, -2.95F + 0.72F * blockRecoil)
-                    .rotateY((float) Math.toRadians(20.0F - 5.0F * blockRecoil))
-                    .rotateZ((float) Math.toRadians(-30.0F - 6.5F * blockRecoil))
+                    .translate(side * (2.15F + 0.25F * blockRecoil), 9.25F - 0.35F * blockRecoil, -2.95F + 0.72F * blockRecoil)
+                    .rotateY((float) Math.toRadians(side * (20.0F - 5.0F * blockRecoil)))
+                    .rotateZ((float) Math.toRadians(side * (-30.0F - 6.5F * blockRecoil)))
                     .rotateX((float) Math.toRadians(-56.0F + 12.0F * blockRecoil))
                     .scale(0.0625F);
         }
         return m;
     }
 
-    private static Matrix4f buildDeflectMatrix(boolean firstPerson, boolean perfect) {
+    private static Matrix4f buildDeflectMatrix(boolean firstPerson, boolean perfect, boolean leftHanded) {
+        float side = leftHanded ? -1.0F : 1.0F;
         float amp = perfect ? 1.0F : 0.80F;
         Matrix4f m = new Matrix4f();
         if (firstPerson) {
-            // 第一人称居合弹刀极限位：手腕爆发向右外侧挑开敌刃，刀锋大幅敞开呈残心之势
+            // 第一人称居合弹刀极限位：手腕爆发向主手外侧挑开敌刃，刀锋大幅敞开呈残心之势
             m.identity()
-                    .translate(0.42F + 0.27F * amp, -0.22F + 0.18F * amp, -0.72F + 0.10F * amp)
-                    .rotateY((float) Math.toRadians(23.0F - 64.0F * amp))
-                    .rotateZ((float) Math.toRadians(-29.0F - 52.0F * amp))
+                    .translate(side * (0.42F + 0.27F * amp), -0.22F + 0.18F * amp, -0.72F + 0.10F * amp)
+                    .rotateY((float) Math.toRadians(side * (23.0F - 64.0F * amp)))
+                    .rotateZ((float) Math.toRadians(side * (-29.0F - 52.0F * amp)))
                     .rotateX((float) Math.toRadians(-66.0F + 40.0F * amp))
                     .scale(0.0052F);
         } else {
-            // 第三人称居合弹刀极限位：刀身连同右手果断向右上方甩开，极具弹刀威势
+            // 第三人称居合弹刀极限位：刀身连同主手果断向外上方甩开，极具弹刀威势
             m.set(CURRENT_CHEST_SPACE)
-                    .translate(2.15F + 2.65F * amp, 9.25F + 1.45F * amp, -2.95F + 0.90F * amp)
-                    .rotateY((float) Math.toRadians(20.0F - 58.0F * amp))
-                    .rotateZ((float) Math.toRadians(-30.0F - 44.0F * amp))
+                    .translate(side * (2.15F + 2.65F * amp), 9.25F + 1.45F * amp, -2.95F + 0.90F * amp)
+                    .rotateY((float) Math.toRadians(side * (20.0F - 58.0F * amp)))
+                    .rotateZ((float) Math.toRadians(side * (-30.0F - 44.0F * amp)))
                     .rotateX((float) Math.toRadians(-56.0F + 32.0F * amp))
                     .scale(0.0625F);
         }

@@ -688,4 +688,233 @@ class IaijutsuPenetrationTest {
         assertEquals(500.0F, phaseBossHp[0], 1.0E-4F,
                 "Phase-2 boss revived during hurt() must never be nuked by post-hurt residual");
     }
+
+    @Test
+    void phaseLockAtOneHpOrBossPhaseHealAbortsResidualFallback() {
+        ServerLevel level = mock(ServerLevel.class);
+        when(level.isClientSide()).thenReturn(false);
+        DamageSource perfectSrc = mock(DamageSource.class);
+        Entity counterEnt = mock(Entity.class);
+        CompoundTag tag = new CompoundTag();
+        tag.putBoolean("goose_curios_iaijutsu_sa_counter", true);
+        tag.putBoolean("goose_curios_iaijutsu_sa_crit", true);
+        when(counterEnt.getPersistentData()).thenReturn(tag);
+        when(perfectSrc.getDirectEntity()).thenReturn(counterEnt);
+
+        IaijutsuPenetrationHandler.setTestPolicyOverride(PenetrationPolicy.defaults());
+
+        // Case A: Boss 在 setHealth 时强制锁血 1.0F（如二阶段演出锁 1 血），补伤兜底不得越权击穿 1 血锁！
+        float[] hpLock = {50.0F};
+        Monster lockedBoss = mock(Monster.class);
+        when(lockedBoss.level()).thenReturn(level);
+        when(lockedBoss.isAlive()).thenAnswer(inv -> hpLock[0] > 0.0F);
+        when(lockedBoss.getHealth()).thenAnswer(inv -> hpLock[0]);
+        when(lockedBoss.getAbsorptionAmount()).thenReturn(0.0F);
+        when(lockedBoss.getActiveEffectsMap()).thenReturn(new HashMap<>());
+        doReturn(EntityType.ZOMBIE).when(lockedBoss).getType();
+        doAnswer(inv -> {
+            float requested = inv.getArgument(0);
+            hpLock[0] = Math.max(1.0F, requested);
+            return null;
+        }).when(lockedBoss).setHealth(anyFloat());
+        when(lockedBoss.hurt(eq(perfectSrc), anyFloat())).thenAnswer(inv -> {
+            IaijutsuPenetrationHandler.onLivingHurtHead(lockedBoss, perfectSrc, 300.0F);
+            IaijutsuPenetrationHandler.onActuallyHurtHead(lockedBoss, perfectSrc);
+            IaijutsuPenetrationHandler.onForgeLivingDamageHead(lockedBoss, perfectSrc);
+            IaijutsuPenetrationHandler.onForgeLivingDamageReturn(lockedBoss, perfectSrc, 300.0F);
+            lockedBoss.setHealth(hpLock[0] - 300.0F); // clamped to 1.0F by boss phase lock!
+            IaijutsuPenetrationHandler.onActuallyHurtReturn(lockedBoss, perfectSrc);
+            IaijutsuPenetrationHandler.onLivingHurtReturn(lockedBoss, perfectSrc);
+            return true;
+        });
+
+        assertTrue(IaijutsuPenetrationHandler.dispatchHurt(lockedBoss, perfectSrc, 300.0F));
+        assertEquals(1.0F, hpLock[0], 1.0E-4F,
+                "1 HP phase lock must be respected by residual fallback");
+
+        // Case B: Boss 在 setHealth 期间触发换阶段回血（curHp > preSetHealth），补伤兜底不得倒扣回满的二阶段血量
+        float[] hpHeal = {20.0F};
+        Monster healingBoss = mock(Monster.class);
+        when(healingBoss.level()).thenReturn(level);
+        when(healingBoss.isAlive()).thenReturn(true);
+        when(healingBoss.getHealth()).thenAnswer(inv -> hpHeal[0]);
+        when(healingBoss.getAbsorptionAmount()).thenReturn(0.0F);
+        when(healingBoss.getActiveEffectsMap()).thenReturn(new HashMap<>());
+        doReturn(EntityType.ZOMBIE).when(healingBoss).getType();
+        doAnswer(inv -> {
+            float requested = inv.getArgument(0);
+            if (requested <= 0.0F) {
+                hpHeal[0] = 400.0F; // boss heals for phase 2!
+            } else {
+                hpHeal[0] = requested;
+            }
+            return null;
+        }).when(healingBoss).setHealth(anyFloat());
+        when(healingBoss.hurt(eq(perfectSrc), anyFloat())).thenAnswer(inv -> {
+            IaijutsuPenetrationHandler.onLivingHurtHead(healingBoss, perfectSrc, 200.0F);
+            IaijutsuPenetrationHandler.onActuallyHurtHead(healingBoss, perfectSrc);
+            IaijutsuPenetrationHandler.onForgeLivingDamageHead(healingBoss, perfectSrc);
+            IaijutsuPenetrationHandler.onForgeLivingDamageReturn(healingBoss, perfectSrc, 200.0F);
+            healingBoss.setHealth(hpHeal[0] - 200.0F); // heals to 400.0F!
+            IaijutsuPenetrationHandler.onActuallyHurtReturn(healingBoss, perfectSrc);
+            IaijutsuPenetrationHandler.onLivingHurtReturn(healingBoss, perfectSrc);
+            return true;
+        });
+
+        assertTrue(IaijutsuPenetrationHandler.dispatchHurt(healingBoss, perfectSrc, 200.0F));
+        assertEquals(400.0F, hpHeal[0], 1.0E-4F,
+                "Boss phase transition heal inside setHealth must abort residual fallback");
+    }
+
+    @Test
+    void goetyApostleInvulHooksHandleNormalHitsBypassReentrancyAndLeakCleanupWithoutNpe() {
+        ServerLevel level = mock(ServerLevel.class);
+        when(level.isClientSide()).thenReturn(false);
+
+        Monster apostleA = mock(Monster.class);
+        when(apostleA.level()).thenReturn(level);
+        doReturn(EntityType.ZOMBIE).when(apostleA).getType();
+
+        Monster apostleB = mock(Monster.class);
+        when(apostleB.level()).thenReturn(level);
+        doReturn(EntityType.ZOMBIE).when(apostleB).getType();
+
+        DamageSource normalSrc = mock(DamageSource.class);
+        DamageSource perfectSrc = mock(DamageSource.class);
+
+        IaijutsuPenetrationHandler.setTestPolicyOverride(PenetrationPolicy.defaults());
+        IaijutsuPenetrationHandler.setTestGradeResolver(src -> src == perfectSrc ? GuardGrade.PERFECT_GUARD : GuardGrade.NONE);
+
+        // 1. 普通攻击（如女仆近战/法术攻击使徒）：严禁向 ArrayDeque 压入 null 抛出 NPE，且不得篡改无敌帧
+        assertFalse(IaijutsuPenetrationHandler.onGoetyApostleHurtHead(apostleA, normalSrc, 12, 7));
+        assertDoesNotThrow(() -> IaijutsuPenetrationHandler.onGoetyApostleActuallyHurtHead(apostleA, normalSrc, 12, 7));
+        assertNull(IaijutsuPenetrationHandler.onGoetyApostleActuallyHurtReturn(apostleA));
+        assertNull(IaijutsuPenetrationHandler.onGoetyApostleHurtReturn(apostleA));
+
+        // 2. 完整穿透攻击：hurt 暂存 {moddedInvul, obsidianInvul}，actuallyHurt 防 20t 反噬，返回后逐层精确恢复
+        assertTrue(IaijutsuPenetrationHandler.onGoetyApostleHurtHead(apostleA, perfectSrc, 14, 9));
+        IaijutsuPenetrationHandler.onGoetyApostleActuallyHurtHead(apostleA, perfectSrc, 0, 0);
+        int[] savedActually = IaijutsuPenetrationHandler.onGoetyApostleActuallyHurtReturn(apostleA);
+        assertArrayEquals(new int[]{0, 0}, savedActually);
+        int[] savedHurt = IaijutsuPenetrationHandler.onGoetyApostleHurtReturn(apostleA);
+        assertArrayEquals(new int[]{14, 9}, savedHurt);
+
+        // 3. 重入场景：外层穿透命中使徒 A 期间，内层触发同一使徒 A 与另一使徒 B 的普通伤害，不得提前弹出外层快照
+        assertTrue(IaijutsuPenetrationHandler.onGoetyApostleHurtHead(apostleA, perfectSrc, 18, 6));
+        assertFalse(IaijutsuPenetrationHandler.onGoetyApostleHurtHead(apostleA, normalSrc, 0, 0));
+        assertFalse(IaijutsuPenetrationHandler.onGoetyApostleHurtHead(apostleB, normalSrc, 5, 3));
+        assertNull(IaijutsuPenetrationHandler.onGoetyApostleHurtReturn(apostleB));
+        assertNull(IaijutsuPenetrationHandler.onGoetyApostleHurtReturn(apostleA));
+        assertArrayEquals(new int[]{18, 6}, IaijutsuPenetrationHandler.onGoetyApostleHurtReturn(apostleA));
+        assertNull(IaijutsuPenetrationHandler.onGoetyApostleHurtReturn(apostleA));
+
+        // 4. 外层普通命中 -> 内层穿透命中：内层独立恢复，外层返回不误弹
+        assertFalse(IaijutsuPenetrationHandler.onGoetyApostleHurtHead(apostleA, normalSrc, 10, 4));
+        assertTrue(IaijutsuPenetrationHandler.onGoetyApostleHurtHead(apostleA, perfectSrc, 10, 4));
+        assertArrayEquals(new int[]{10, 4}, IaijutsuPenetrationHandler.onGoetyApostleHurtReturn(apostleA));
+        assertNull(IaijutsuPenetrationHandler.onGoetyApostleHurtReturn(apostleA));
+
+        // 5. 异常中断兜底：cleanupLeakedThreadLocals 必须清理残留使徒栈帧
+        assertTrue(IaijutsuPenetrationHandler.onGoetyApostleHurtHead(apostleA, perfectSrc, 20, 11));
+        IaijutsuPenetrationHandler.onGoetyApostleActuallyHurtHead(apostleA, perfectSrc, 0, 0);
+        IaijutsuPenetrationHandler.cleanupLeakedThreadLocals();
+        assertNull(IaijutsuPenetrationHandler.onGoetyApostleHurtReturn(apostleA));
+        assertNull(IaijutsuPenetrationHandler.onGoetyApostleActuallyHurtReturn(apostleA));
+    }
+
+    @Test
+    void nestedThreadLocalStacksStayBalancedAndProxyWearerProtectsOwnerSelfAndReflection() {
+        ServerLevel level = mock(ServerLevel.class);
+        when(level.isClientSide()).thenReturn(false);
+
+        DamageSource perfectSrc = mock(DamageSource.class);
+        DamageSource normalSrc = mock(DamageSource.class);
+        IaijutsuPenetrationHandler.setTestPolicyOverride(PenetrationPolicy.defaults());
+        IaijutsuPenetrationHandler.setTestGradeResolver(src -> src == perfectSrc ? GuardGrade.PERFECT_GUARD : GuardGrade.NONE);
+
+        // 1. 嵌套 onLivingHurtHead / Return 与 onMagicAbsorbHead / Return 不得提前弹出外层帧或恢复抗性
+        MobEffectInstance tempRes = new MobEffectInstance(MobEffects.DAMAGE_RESISTANCE, 100, 3);
+        Map<MobEffect, MobEffectInstance> effects = new HashMap<>();
+        effects.put(MobEffects.DAMAGE_RESISTANCE, tempRes);
+        Monster boss = mock(Monster.class);
+        when(boss.level()).thenReturn(level);
+        when(boss.isAlive()).thenReturn(true);
+        when(boss.getActiveEffectsMap()).thenReturn(effects);
+        doReturn(EntityType.ZOMBIE).when(boss).getType();
+
+        IaijutsuPenetrationHandler.onLivingHurtHead(boss, perfectSrc, 100.0F);
+        IaijutsuPenetrationHandler.onLivingHurtHead(boss, perfectSrc, 50.0F);
+        IaijutsuPenetrationHandler.onLivingHurtReturn(boss, perfectSrc);
+        assertTrue(IaijutsuPenetrationHandler.shouldInjectDamageTag(perfectSrc, DamageTypeTags.BYPASSES_INVULNERABILITY),
+                "Inner re-entrant hurt return must not pop outer HurtFrame");
+
+        IaijutsuPenetrationHandler.onMagicAbsorbHead(boss, perfectSrc);
+        assertNull(effects.get(MobEffects.DAMAGE_RESISTANCE));
+        IaijutsuPenetrationHandler.onMagicAbsorbHead(boss, normalSrc);
+        IaijutsuPenetrationHandler.onMagicAbsorbReturn(boss);
+        assertNull(effects.get(MobEffects.DAMAGE_RESISTANCE),
+                "Inner nested getDamageAfterMagicAbsorb return must not restore outer stripped resistance prematurely");
+        IaijutsuPenetrationHandler.onMagicAbsorbReturn(boss);
+        assertSame(tempRes, effects.get(MobEffects.DAMAGE_RESISTANCE));
+        IaijutsuPenetrationHandler.onLivingHurtReturn(boss, perfectSrc);
+
+        // 2. 嵌套 Player.hurt：外层受保护 -> 内层非保护返回不得提前解除外层保护
+        ServerPlayer survival = mock(ServerPlayer.class);
+        ServerPlayer pvpAttacker = mock(ServerPlayer.class);
+        when(survival.level()).thenReturn(level);
+        when(survival.getAbilities()).thenReturn(new Abilities());
+        when(survival.canHarmPlayer(pvpAttacker)).thenReturn(false);
+        DamageSource pvpSrc = mock(DamageSource.class);
+        when(pvpSrc.getEntity()).thenReturn(pvpAttacker);
+
+        IaijutsuPenetrationHandler.onLivingHurtHead(boss, perfectSrc, 100.0F);
+        IaijutsuPenetrationHandler.onPlayerHurtHead(survival, pvpSrc);
+        assertFalse(IaijutsuPenetrationHandler.shouldInjectDamageTag(perfectSrc, DamageTypeTags.BYPASSES_INVULNERABILITY));
+        IaijutsuPenetrationHandler.onPlayerHurtHead(survival, normalSrc);
+        IaijutsuPenetrationHandler.onPlayerHurtReturn(survival);
+        assertFalse(IaijutsuPenetrationHandler.shouldInjectDamageTag(perfectSrc, DamageTypeTags.BYPASSES_INVULNERABILITY),
+                "Inner unprotected Player.hurt return must not pop outer protected Player.hurt guard");
+        IaijutsuPenetrationHandler.onPlayerHurtReturn(survival);
+        assertTrue(IaijutsuPenetrationHandler.shouldInjectDamageTag(perfectSrc, DamageTypeTags.BYPASSES_INVULNERABILITY));
+        IaijutsuPenetrationHandler.onLivingHurtReturn(boss, perfectSrc);
+
+        // 3. 女仆 FakePlayer 代理归属穿透保护：保护女仆自身、主人与同主同伴，且反伤保命可识别代理反击帧
+        UUID ownerUuid = UUID.randomUUID();
+        UUID maidUuid = UUID.randomUUID();
+        UUID proxyUuid = UUID.randomUUID();
+        ServerPlayer owner = mock(ServerPlayer.class);
+        when(owner.getUUID()).thenReturn(ownerUuid);
+        when(owner.getAbilities()).thenReturn(new Abilities());
+        when(owner.canHarmPlayer(any())).thenReturn(true);
+
+        Mob maid = mock(Mob.class, withSettings().extraInterfaces(OwnableEntity.class));
+        when(maid.getUUID()).thenReturn(maidUuid);
+        when(maid.level()).thenReturn(level);
+        when(maid.isAlive()).thenReturn(true);
+        doReturn(EntityType.WOLF).when(maid).getType();
+        when(((OwnableEntity) maid).getOwnerUUID()).thenReturn(ownerUuid);
+
+        ServerPlayer proxy = mock(ServerPlayer.class);
+        when(proxy.getUUID()).thenReturn(proxyUuid);
+        when(proxy.level()).thenReturn(level);
+
+        IaijutsuEventHandler.registerProxyEntity(proxy, maid);
+        try {
+            DamageSource proxyPerfectSrc = mock(DamageSource.class);
+            when(proxyPerfectSrc.getEntity()).thenReturn(proxy);
+            IaijutsuPenetrationHandler.setTestGradeResolver(src -> src == proxyPerfectSrc ? GuardGrade.PERFECT_GUARD : GuardGrade.NONE);
+
+            assertTrue(IaijutsuPenetrationHandler.isTargetProtected(maid, proxyPerfectSrc, PenetrationPolicy.defaults()),
+                    "Proxy counter SA must protect canonical wearer (maid)");
+            assertTrue(IaijutsuPenetrationHandler.isTargetProtected(owner, proxyPerfectSrc, PenetrationPolicy.defaults()),
+                    "Proxy counter SA must protect canonical wearer's owner");
+
+            IaijutsuPenetrationHandler.onLivingHurtHead(boss, proxyPerfectSrc, 100.0F);
+            assertTrue(IaijutsuPenetrationHandler.isLivingInReflectionGuard(maid, mock(DamageSource.class)),
+                    "Canonical maid must receive reflection guard during her proxy's counter SA frame");
+            IaijutsuPenetrationHandler.onLivingHurtReturn(boss, proxyPerfectSrc);
+        } finally {
+            IaijutsuEventHandler.clearExternalWearer(maid);
+        }
+    }
 }

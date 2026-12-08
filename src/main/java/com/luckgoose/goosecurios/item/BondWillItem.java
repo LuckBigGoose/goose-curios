@@ -138,6 +138,7 @@ public class BondWillItem extends Item implements ICurioItem {
      * - COOLDOWN_DAMAGE_REDUCTION: 冷却期间的伤害削减
      */
     private void addDetailedEffects(List<Component> tooltip) {
+        BondWillConfig.Params params = BondWillConfig.effective();
         // 能力1：阴影中的幽灵
         tooltip.add(Component.translatable("tooltip.goose_curios.bond_will.ability.1"));
         tooltip.add(Component.translatable("tooltip.goose_curios.bond_will.ability.1.detail"));
@@ -146,22 +147,22 @@ public class BondWillItem extends Item implements ICurioItem {
         // 能力2：耐心者的馈赠
         tooltip.add(Component.translatable("tooltip.goose_curios.bond_will.ability.2"));
         tooltip.add(Component.translatable("tooltip.goose_curios.bond_will.ability.2.detail",
-                ComponentUtils.percent(BondWillConfig.BONUS_PER_SECOND.get()),
-                ComponentUtils.percent(BondWillConfig.MAX_BONUS.get())));
+                ComponentUtils.percent(params.bonusPerSecond()),
+                ComponentUtils.percent(params.maxBonus())));
         tooltip.add(Component.empty());
         
         // 能力3：谢幕前的完美
         tooltip.add(Component.translatable("tooltip.goose_curios.bond_will.ability.3"));
         tooltip.add(Component.translatable("tooltip.goose_curios.bond_will.ability.3.detail",
-                ComponentUtils.gold(BondWillConfig.TIME_STOP_RADIUS.get().intValue()),
-                ComponentUtils.gold(String.format(Locale.ROOT, "%.2f", BondWillConfig.TIME_STOP_DURATION.get() / 20.0))));
+                ComponentUtils.gold((int) params.timeStopRadius()),
+                ComponentUtils.gold(String.format(Locale.ROOT, "%.2f", params.timeStopDuration() / 20.0))));
         tooltip.add(Component.empty());
         
         // 能力4：失手后的代价
         tooltip.add(Component.translatable("tooltip.goose_curios.bond_will.ability.4"));
         tooltip.add(Component.translatable("tooltip.goose_curios.bond_will.ability.4.detail",
-                ComponentUtils.percent(BondWillConfig.COOLDOWN_DAMAGE_REDUCTION.get()),
-                ComponentUtils.gold(String.format(Locale.ROOT, "%.2f", BondWillConfig.OUT_OF_COMBAT_TICKS.get() / 20.0))));
+                ComponentUtils.percent(params.cooldownDamageReduction()),
+                ComponentUtils.gold(String.format(Locale.ROOT, "%.2f", params.outOfCombatTicks() / 20.0))));
     }
 
 }

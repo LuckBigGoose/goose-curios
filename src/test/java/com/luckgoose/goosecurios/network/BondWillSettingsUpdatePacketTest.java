@@ -131,4 +131,39 @@ class BondWillSettingsUpdatePacketTest {
             }
         }
     }
+
+    @Test
+    void allowsBoundCurioSlotRejectsSpectatorAndSkipsNoOpWrite() {
+        ItemStack boundRing = ring();
+        top.theillusivec4.curios.common.inventory.CurioSlot boundCurioSlot =
+                mock(top.theillusivec4.curios.common.inventory.CurioSlot.class);
+        when(boundCurioSlot.getItem()).thenReturn(boundRing);
+        when(boundCurioSlot.mayPickup(any())).thenReturn(false);
+
+        AbstractContainerMenu menu = new AbstractContainerMenu(null, 12) {
+            {
+                addSlot(boundCurioSlot);
+            }
+
+            @Override
+            public ItemStack quickMoveStack(Player player, int slot) {
+                return ItemStack.EMPTY;
+            }
+
+            @Override
+            public boolean stillValid(Player player) {
+                return true;
+            }
+        };
+
+        Player spectator = mock(Player.class);
+        when(spectator.isSpectator()).thenReturn(true);
+        assertFalse(new BondWillSettingsUpdatePacket(12, 0, 16).applyToMenu(menu, spectator));
+
+        Player survivor = mock(Player.class);
+        when(survivor.isSpectator()).thenReturn(false);
+        assertTrue(new BondWillSettingsUpdatePacket(12, 0, 16).applyToMenu(menu, survivor));
+        // 重复提交相同位掩码应返回 false，跳过无意义的全容器广播
+        assertFalse(new BondWillSettingsUpdatePacket(12, 0, 16).applyToMenu(menu, survivor));
+    }
 }

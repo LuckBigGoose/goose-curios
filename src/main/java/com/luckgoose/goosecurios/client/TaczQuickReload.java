@@ -25,7 +25,7 @@ final class TaczQuickReload {
         }
 
         Minecraft minecraft = Minecraft.getInstance();
-        if (minecraft.level == null) {
+        if (minecraft.level == null || minecraft.screen != null) {
             return;
         }
 

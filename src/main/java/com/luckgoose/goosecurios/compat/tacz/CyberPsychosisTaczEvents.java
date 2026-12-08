@@ -18,6 +18,7 @@ import net.minecraftforge.event.TickEvent;
 import net.minecraftforge.event.entity.EntityJoinLevelEvent;
 import net.minecraftforge.event.entity.living.LivingDamageEvent;
 import net.minecraftforge.event.entity.player.PlayerEvent;
+import net.minecraftforge.event.server.ServerStoppedEvent;
 import net.minecraftforge.eventbus.api.EventPriority;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 import top.theillusivec4.curios.api.event.CurioChangeEvent;
@@ -87,7 +88,7 @@ public class CyberPsychosisTaczEvents {
         }
 
         UUID uuid = player.getUUID();
-        if (!CyberPsychosisState.isEquipped(uuid)) {
+        if (event.getHurtEntity() == player || !CyberPsychosisState.isEquipped(uuid)) {
             return;
         }
 
@@ -153,7 +154,7 @@ public class CyberPsychosisTaczEvents {
 
         DamageSource source = event.getSource();
         ServerPlayer player = resolveGunPlayer(source);
-        if (player == null || !CyberPsychosisState.isEquipped(player.getUUID())) {
+        if (player == null || event.getEntity() == player || !CyberPsychosisState.isEquipped(player.getUUID())) {
             return;
         }
 
@@ -248,6 +249,11 @@ public class CyberPsychosisTaczEvents {
         if (event.getEntity() instanceof ServerPlayer player) {
             CyberPsychosisState.clear(player.getUUID());
         }
+    }
+
+    @SubscribeEvent
+    public void onServerStopped(ServerStoppedEvent event) {
+        CyberPsychosisState.clearAll();
     }
 
     /** A projectile cannot survive a dimension transfer as a valid continuation of the old shot. */

@@ -6,6 +6,7 @@ import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.damagesource.DamageSource;
+import net.minecraft.world.damagesource.DamageTypes;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.item.ItemStack;
@@ -15,14 +16,22 @@ import net.minecraft.world.item.ItemStack;
  */
 final class PlaybookSlashBladeBridge {
 
+    private static final long ACTIVE_COMBO_WINDOW_TICKS = 15L;
+
     private PlaybookSlashBladeBridge() {
     }
 
     static boolean isHoldingSlashBlade(LivingEntity entity) {
-        return entity != null && entity.getMainHandItem().getItem() instanceof ItemSlashBlade;
+        return entity != null && isSlashBladeItem(entity.getMainHandItem());
     }
 
-    static boolean isSlashBladeDamage(ServerPlayer player, DamageSource source) {
+    static boolean isSlashBladeItem(ItemStack stack) {
+        return stack != null && !stack.isEmpty() && stack.getItem() instanceof ItemSlashBlade;
+    }
+
+    static boolean isSlashBladeDamage(ServerPlayer player, DamageSource source,
+                                      PlaybookState.PlayerData data, long nowTick,
+                                      int targetEntityId, boolean consumeMeleeToken) {
         if (source == null || player == null) {
             return false;
         }
@@ -43,10 +52,37 @@ final class PlaybookSlashBladeBridge {
         if (slashbladeNamespace) {
             return isMainHandBladeIntact(player);
         }
-        if (direct == player && isHoldingSlashBlade(player)) {
-            return isMainHandBladeIntact(player);
+        // 严格要求近战伤害类型 + 拔刀真实攻击凭据（onClick 斩击 / 近期连段 / 满蓄挥砍令牌），避免手持拔刀时其他饰品被动追伤误算作居合
+        if (direct == player && isHoldingSlashBlade(player) && source.is(DamageTypes.PLAYER_ATTACK)) {
+            return isActiveSlashBladeMelee(player, data, nowTick, targetEntityId, consumeMeleeToken);
         }
         return false;
+    }
+
+    private static boolean isActiveSlashBladeMelee(ServerPlayer player, PlaybookState.PlayerData data,
+                                                   long nowTick, int targetEntityId, boolean consumeMeleeToken) {
+        ItemStack main = player.getMainHandItem();
+        if (!(main.getItem() instanceof ItemSlashBlade)) {
+            return false;
+        }
+        return main.getCapability(ItemSlashBlade.BLADESTATE).map(state -> {
+            if (state.isBroken()) {
+                return false;
+            }
+            if (state.onClick()) {
+                return true;
+            }
+            long lastAction = state.getLastActionTime();
+            if (lastAction > 0L && nowTick >= lastAction && (nowTick - lastAction) <= ACTIVE_COMBO_WINDOW_TICKS) {
+                return true;
+            }
+            if (data != null) {
+                return consumeMeleeToken
+                        ? data.consumeValidMeleeSwing(nowTick, targetEntityId)
+                        : data.hasValidMeleeSwing(nowTick);
+            }
+            return false;
+        }).orElse(false);
     }
 
     private static boolean isSlashBladeAddonNamespace(String ns) {

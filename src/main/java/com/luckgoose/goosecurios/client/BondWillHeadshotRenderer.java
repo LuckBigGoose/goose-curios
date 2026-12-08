@@ -82,7 +82,7 @@ public final class BondWillHeadshotRenderer {
             clearTarget();
             return;
         }
-        if (IGunOperator.fromLivingEntity(player).getSynAimingProgress() < BondWillConfig.AIMING_PROGRESS_THRESHOLD.get()) {
+        if (IGunOperator.fromLivingEntity(player).getSynAimingProgress() < BondWillConfig.effective().aimingProgressThreshold()) {
             clearTarget();
             return;
         }

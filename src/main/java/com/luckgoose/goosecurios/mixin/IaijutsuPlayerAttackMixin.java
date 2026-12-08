@@ -30,19 +30,13 @@ public abstract class IaijutsuPlayerAttackMixin {
         IaijutsuPenetrationHandler.onPlayerHurtReturn((Player) (Object) this);
     }
 
-    @Inject(
-            method = "attack(Lnet/minecraft/world/entity/Entity;)V",
-            at = @At(
-                    value = "INVOKE",
-                    target = "Lnet/minecraft/world/entity/Entity;isAttackable()Z"
-            )
-    )
+    @Inject(method = "attack(Lnet/minecraft/world/entity/Entity;)V", at = @At("HEAD"))
     private void goose_curios$onPlayerAttackHead(Entity target, CallbackInfo ci) {
         IaijutsuPenetrationHandler.onPlayerAttackHead((Player) (Object) this, target);
     }
 
     @Inject(method = "attack(Lnet/minecraft/world/entity/Entity;)V", at = @At("RETURN"))
     private void goose_curios$onPlayerAttackReturn(Entity target, CallbackInfo ci) {
-        IaijutsuPenetrationHandler.onPlayerAttackReturn((Player) (Object) this);
+        IaijutsuPenetrationHandler.onPlayerAttackReturn((Player) (Object) this, target);
     }
 }

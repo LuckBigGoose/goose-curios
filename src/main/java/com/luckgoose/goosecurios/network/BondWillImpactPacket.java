@@ -1,6 +1,6 @@
 package com.luckgoose.goosecurios.network;
 
-import com.luckgoose.goosecurios.client.BondWillImpactEffects;
+import com.luckgoose.goosecurios.client.ClientPacketHandlers;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraftforge.api.distmarker.Dist;
 import net.minecraftforge.fml.DistExecutor;
@@ -73,7 +73,7 @@ public class BondWillImpactPacket {
     public static void handle(BondWillImpactPacket msg, Supplier<NetworkEvent.Context> ctx) {
         ctx.get().enqueueWork(() -> DistExecutor.unsafeRunWhenOn(
                 Dist.CLIENT,
-                () -> () -> BondWillImpactEffects.play(msg.entityId, msg.shooterEntityId, msg.progress)
+                () -> () -> ClientPacketHandlers.handleBondWillImpact(msg.entityId, msg.shooterEntityId, msg.progress)
         ));
         ctx.get().setPacketHandled(true);
     }

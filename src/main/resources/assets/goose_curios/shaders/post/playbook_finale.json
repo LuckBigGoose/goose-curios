@@ -4,7 +4,7 @@
   ],
   "passes": [
     {
-      "name": "playbook_finale",
+      "name": "goose_curios:playbook_finale",
       "intarget": "minecraft:main",
       "outtarget": "swap",
       "uniforms": [

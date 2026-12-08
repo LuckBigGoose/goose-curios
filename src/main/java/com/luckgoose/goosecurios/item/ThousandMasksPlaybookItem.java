@@ -69,6 +69,7 @@ public class ThousandMasksPlaybookItem extends Item implements ICurioItem {
             tooltip.add(Component.translatable("tooltip.goose_curios.playbook.ability.4"));
             tooltip.add(Component.empty());
             tooltip.add(Component.translatable("tooltip.goose_curios.playbook.hold_shift"));
+            tooltip.add(Component.translatable("tooltip.goose_curios.playbook.open_settings"));
         }
     }
 
@@ -101,6 +102,16 @@ public class ThousandMasksPlaybookItem extends Item implements ICurioItem {
 
         tooltip.add(Component.translatable("tooltip.goose_curios.playbook.ability.1"));
         tooltip.add(Component.translatable("tooltip.goose_curios.playbook.ability.1.detail1"));
+        if (params.quickSwapNoWindupEnabled() && params.quickSwapWindowTicks() > 0) {
+            if (params.quickSwapMinTier() == PlaybookState.Tier.NONE) {
+                tooltip.add(Component.translatable("tooltip.goose_curios.playbook.ability.1.detail4_any",
+                        ComponentUtils.seconds(params.quickSwapWindowTicks())));
+            } else {
+                tooltip.add(Component.translatable("tooltip.goose_curios.playbook.ability.1.detail4",
+                        ComponentUtils.gold(params.quickSwapMinTier().label()),
+                        ComponentUtils.seconds(params.quickSwapWindowTicks())));
+            }
+        }
         tooltip.add(Component.translatable("tooltip.goose_curios.playbook.ability.1.detail2",
                 pct(params.tierSBonus()),
                 pct(params.tierSsBonus()),

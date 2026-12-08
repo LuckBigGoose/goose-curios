@@ -60,6 +60,10 @@ public final class BondWillTimeStopState {
         REMAINING_TICKS.remove(uuid);
     }
 
+    public static void clearAll() {
+        REMAINING_TICKS.clear();
+    }
+
     public static int getRemainingTicks(UUID uuid) {
         return REMAINING_TICKS.getOrDefault(uuid, 0);
     }

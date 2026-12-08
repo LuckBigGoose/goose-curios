@@ -61,6 +61,9 @@ public record BondWillSettingsUpdatePacket(int containerId, int slotIndex, int s
     }
 
     boolean applyToMenu(AbstractContainerMenu menu, Player player) {
+        if (player != null && player.isSpectator()) {
+            return false;
+        }
         if (containerId != menu.containerId || slotIndex < 0 || slotIndex >= menu.slots.size()
                 || (settingsMask & ~VALID_MASK) != 0 || !menu.stillValid(player)) {
             return false;
@@ -70,7 +73,13 @@ public record BondWillSettingsUpdatePacket(int containerId, int slotIndex, int s
             return false;
         }
         ItemStack stack = slot.getItem();
-        if (stack.isEmpty() || !(stack.getItem() instanceof BondWillItem) || !slot.mayPickup(player)) {
+        boolean isCurioSlot = slot instanceof top.theillusivec4.curios.common.inventory.CurioSlot;
+        if (stack.isEmpty() || !(stack.getItem() instanceof BondWillItem)
+                || (!isCurioSlot && !slot.mayPickup(player))) {
+            return false;
+        }
+        if (stack.getTag() != null && stack.getTag().contains(BondWillSettings.ROOT)
+                && maskOf(BondWillSettings.copySettings(stack)) == settingsMask) {
             return false;
         }
         CompoundTag settings = new CompoundTag();

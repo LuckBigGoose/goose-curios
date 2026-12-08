@@ -30,7 +30,7 @@ public record IaijutsuSettingsUpdatePacket(int containerId, int slotIndex, int s
         return new IaijutsuSettingsUpdatePacket(
                 buffer.readVarInt(),
                 buffer.readVarInt(),
-                buffer.readVarInt() & IaijutsuSettings.VALID_MASK
+                buffer.readVarInt()
         );
     }
 
@@ -47,6 +47,9 @@ public record IaijutsuSettingsUpdatePacket(int containerId, int slotIndex, int s
     }
 
     boolean applyToMenu(AbstractContainerMenu menu, Player player) {
+        if (player != null && player.isSpectator()) {
+            return false;
+        }
         if (containerId != menu.containerId || slotIndex < 0 || slotIndex >= menu.slots.size()
                 || (settingsMask & ~IaijutsuSettings.VALID_MASK) != 0 || !menu.stillValid(player)) {
             return false;
@@ -56,7 +59,13 @@ public record IaijutsuSettingsUpdatePacket(int containerId, int slotIndex, int s
             return false;
         }
         ItemStack stack = slot.getItem();
-        if (stack.isEmpty() || !(stack.getItem() instanceof IaijutsuIroncladItem) || !slot.mayPickup(player)) {
+        boolean isCurioSlot = slot instanceof top.theillusivec4.curios.common.inventory.CurioSlot;
+        if (stack.isEmpty() || !(stack.getItem() instanceof IaijutsuIroncladItem)
+                || (!isCurioSlot && !slot.mayPickup(player))) {
+            return false;
+        }
+        if (stack.getTag() != null && stack.getTag().contains(IaijutsuSettings.ROOT)
+                && IaijutsuSettings.maskOf(stack) == settingsMask) {
             return false;
         }
         IaijutsuSettings.applyMask(stack, settingsMask);

@@ -126,6 +126,7 @@ public class GooseCuriosMod {
         // TaczReceiverBridge.registerIfLoaded();
         MinecraftForge.EVENT_BUS.register(new PlaybookEventHandler());
         PlaybookStyleResolver.registerModBridges();
+        MinecraftForge.EVENT_BUS.register(new GooseAdvancements.ObtainEvents());
     }
 
     private void onCommonSetup(FMLCommonSetupEvent event) {
@@ -141,7 +142,9 @@ public class GooseCuriosMod {
         invalidateCachedConfigs(spec);
         boolean syncCurioParams = (spec == IaijutsuIroncladConfig.SPEC
                 || spec == ThousandMasksConfig.SPEC
-                || spec == NineCalamitiesConfig.SPEC);
+                || spec == NineCalamitiesConfig.SPEC
+                || spec == BondWillConfig.SPEC
+                || spec == CyberPsychosisConfig.SPEC);
         boolean syncBookburner = (spec == BookburnerConfig.SPEC);
         if (!syncCurioParams && !syncBookburner) {
             return;
@@ -153,7 +156,7 @@ public class GooseCuriosMod {
         server.execute(() -> {
             for (ServerPlayer player : server.getPlayerList().getPlayers()) {
                 if (syncCurioParams) {
-                    CurioConfigSyncPacket.sendTo(player);
+                    CurioConfigSyncPacket.sendTo(player, true);
                 }
                 if (syncBookburner) {
                     com.luckgoose.goosecurios.compat.irons.BookburnerState.requestEquipmentRefresh(player.getUUID());

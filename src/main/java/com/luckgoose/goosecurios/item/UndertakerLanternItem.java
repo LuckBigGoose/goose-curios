@@ -58,6 +58,7 @@ public class UndertakerLanternItem extends Item implements ICurioItem {
 
     @Override
     public void appendHoverText(ItemStack stack, @Nullable Level level, List<Component> tooltip, TooltipFlag flag) {
+        tooltip.add(Component.translatable("tooltip.goose_curios.wip"));
         tooltip.add(Component.translatable("tooltip.goose_curios.undertaker.lore.1"));
         tooltip.add(Component.translatable("tooltip.goose_curios.undertaker.lore.2"));
         tooltip.add(Component.empty());

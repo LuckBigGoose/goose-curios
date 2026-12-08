@@ -1,6 +1,8 @@
 package com.luckgoose.goosecurios.network;
 
 import net.minecraft.network.FriendlyByteBuf;
+import net.minecraftforge.api.distmarker.Dist;
+import net.minecraftforge.fml.DistExecutor;
 import net.minecraftforge.network.NetworkEvent;
 
 import java.util.function.Supplier;
@@ -70,11 +72,11 @@ public record PlaybookFxPacket(
 
     public static void handle(PlaybookFxPacket msg, Supplier<NetworkEvent.Context> ctxSupplier) {
         NetworkEvent.Context ctx = ctxSupplier.get();
-        ctx.enqueueWork(() -> ClientPacketHandlerInvoker.invoke(
+        ctx.enqueueWork(() -> DistExecutor.unsafeRunWhenOn(Dist.CLIENT, () -> () -> ClientPacketHandlerInvoker.invoke(
                 "handlePlaybookFx",
                 new Class<?>[]{PlaybookFxPacket.class},
                 msg
-        ));
+        )));
         ctx.setPacketHandled(true);
     }
 }

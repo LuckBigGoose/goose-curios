@@ -5,7 +5,7 @@
     "dstrgb": "zero"
   },
   "vertex": "sobel",
-  "fragment": "playbook_finale",
+  "fragment": "goose_curios:playbook_finale",
   "attributes": [ "Position" ],
   "samplers": [
     { "name": "DiffuseSampler" }

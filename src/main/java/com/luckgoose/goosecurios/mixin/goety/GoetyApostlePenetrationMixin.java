@@ -7,7 +7,6 @@ import net.minecraft.world.entity.LivingEntity;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Pseudo;
 import org.spongepowered.asm.mixin.Shadow;
-import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
@@ -24,43 +23,40 @@ public abstract class GoetyApostlePenetrationMixin {
     @Shadow(remap = false)
     public int moddedInvul;
 
-    @Unique
-    private int goose_curios$savedModdedInvul = -1;
-
-    @Unique
-    private int goose_curios$savedActuallyHurtModdedInvul = -1;
+    @Shadow(remap = false)
+    public int obsidianInvul;
 
     @Inject(method = "hurt(Lnet/minecraft/world/damagesource/DamageSource;F)Z", at = @At("HEAD"), require = 0)
     private void goose_curios$bypassApostleModdedInvulHead(DamageSource source, float amount, CallbackInfoReturnable<Boolean> cir) {
         LivingEntity self = (LivingEntity) (Object) this;
-        if (IaijutsuPenetrationHandler.shouldBypassGoetyApostleInvul(self, source)) {
-            this.goose_curios$savedModdedInvul = this.moddedInvul;
+        if (IaijutsuPenetrationHandler.onGoetyApostleHurtHead(self, source, this.moddedInvul, this.obsidianInvul)) {
             this.moddedInvul = 0;
+            this.obsidianInvul = 0;
             self.invulnerableTime = 0;
         }
     }
 
     @Inject(method = "hurt(Lnet/minecraft/world/damagesource/DamageSource;F)Z", at = @At("RETURN"), require = 0)
     private void goose_curios$restoreApostleModdedInvulReturn(DamageSource source, float amount, CallbackInfoReturnable<Boolean> cir) {
-        if (this.goose_curios$savedModdedInvul >= 0) {
-            this.moddedInvul = this.goose_curios$savedModdedInvul;
-            this.goose_curios$savedModdedInvul = -1;
+        int[] saved = IaijutsuPenetrationHandler.onGoetyApostleHurtReturn((LivingEntity) (Object) this);
+        if (saved != null) {
+            this.moddedInvul = saved[0];
+            this.obsidianInvul = saved[1];
         }
     }
 
     @Inject(method = "actuallyHurt(Lnet/minecraft/world/damagesource/DamageSource;F)V", at = @At("HEAD"), require = 0)
     private void goose_curios$snapshotApostleActuallyHurtHead(DamageSource source, float amount, CallbackInfo ci) {
-        LivingEntity self = (LivingEntity) (Object) this;
-        if (IaijutsuPenetrationHandler.shouldBypassGoetyApostleInvul(self, source)) {
-            this.goose_curios$savedActuallyHurtModdedInvul = this.moddedInvul;
-        }
+        IaijutsuPenetrationHandler.onGoetyApostleActuallyHurtHead(
+                (LivingEntity) (Object) this, source, this.moddedInvul, this.obsidianInvul);
     }
 
     @Inject(method = "actuallyHurt(Lnet/minecraft/world/damagesource/DamageSource;F)V", at = @At("RETURN"), require = 0)
     private void goose_curios$preventApostleModdedInvulBackfire(DamageSource source, float amount, CallbackInfo ci) {
-        if (this.goose_curios$savedActuallyHurtModdedInvul >= 0) {
-            this.moddedInvul = this.goose_curios$savedActuallyHurtModdedInvul;
-            this.goose_curios$savedActuallyHurtModdedInvul = -1;
+        int[] saved = IaijutsuPenetrationHandler.onGoetyApostleActuallyHurtReturn((LivingEntity) (Object) this);
+        if (saved != null) {
+            this.moddedInvul = saved[0];
+            this.obsidianInvul = saved[1];
         }
     }
 }

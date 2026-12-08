@@ -87,6 +87,9 @@ public final class BookburnerState {
         public static final DamageEval DISSIPATED = new DamageEval(true, 0.0D, 0.0D, 0.0D, 0.0D, false);
     }
 
+    public record CastSnapshot(int spellLevel, double castTimeReduction) {
+    }
+
     private record CarriedCooldown(int ticks, long recordedGameTime) {
     }
 
@@ -96,17 +99,27 @@ public final class BookburnerState {
         long lastRejectSoundTick = Long.MIN_VALUE;
         /** 最近一次以生命值支付【魔力逆流】的游戏刻（成就：引火自焚） */
         long lastHpBorrowTick = Long.MIN_VALUE;
-        final Map<String, Integer> lastSpellCastLevels = new ConcurrentHashMap<>();
+        final Map<String, CastSnapshot> lastSpellCastSnapshots = new ConcurrentHashMap<>();
         final Map<String, CarriedCooldown> pendingCarriedCooldowns = new ConcurrentHashMap<>();
 
         public void recordSpellLevel(String spellId, int spellLevel) {
+            recordSpellCast(spellId, spellLevel, 1.0D);
+        }
+
+        public void recordSpellCast(String spellId, int spellLevel, double castTimeReduction) {
             if (spellId != null && !spellId.isEmpty()) {
-                lastSpellCastLevels.put(spellId, Math.max(1, spellLevel));
+                double safeCdr = Double.isFinite(castTimeReduction) ? castTimeReduction : 1.0D;
+                lastSpellCastSnapshots.put(spellId, new CastSnapshot(Math.max(1, spellLevel), safeCdr));
             }
         }
 
+        public CastSnapshot getRecordedCastSnapshot(String spellId) {
+            return spellId == null ? null : lastSpellCastSnapshots.get(spellId);
+        }
+
         public int getRecordedSpellLevel(String spellId) {
-            return spellId == null ? 1 : lastSpellCastLevels.getOrDefault(spellId, 1);
+            CastSnapshot snapshot = getRecordedCastSnapshot(spellId);
+            return snapshot != null ? snapshot.spellLevel() : 1;
         }
 
         public void recordCarriedCooldown(String spellId, int remainingTicks, long gameTime) {
@@ -249,6 +262,10 @@ public final class BookburnerState {
 
     public static void setClientSyncedParams(Params params) {
         clientSyncedParams = params;
+    }
+
+    public static void clearClientSyncedParams() {
+        clientSyncedParams = null;
     }
 
     public static Params getClientParams() {

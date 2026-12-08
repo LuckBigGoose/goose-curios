@@ -20,7 +20,11 @@ public class ModCreativeTabs {
 
     /** Goose Curios 创造模式标签页 */
     public static final RegistryObject<CreativeModeTab> GOOSE_CURIOS_TAB = CREATIVE_MODE_TABS.register("goose_curios_tab", () -> CreativeModeTab.builder()
-            .icon(() -> new ItemStack(ModItems.NINE_DEMONS_NINE_CALAMITIES.get()))
+            .icon(() -> {
+                ItemStack icon = new ItemStack(ModItems.ADVANCEMENT_ICON.get());
+                icon.getOrCreateTag().putInt("CustomModelData", 1);
+                return icon;
+            })
             .title(Component.translatable("itemGroup.goose_curios"))
             .displayItems((parameters, output) -> {
                 output.accept(ModItems.NINE_DEMONS_NINE_CALAMITIES.get());

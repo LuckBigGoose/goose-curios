@@ -70,7 +70,6 @@ public final class BookburnerClientDisplay {
 
     public static void clear() {
         BookburnerState.setClientLocalEquipped(false);
-        BookburnerState.setClientSyncedParams(null);
         BLAST_RINGS.clear();
     }
 

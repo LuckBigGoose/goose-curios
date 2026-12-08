@@ -1,36 +1,65 @@
 package com.luckgoose.goosecurios.compat.playbook;
 
 import com.luckgoose.goosecurios.client.CrosshairHudLayout;
+import com.luckgoose.goosecurios.client.PlaybookMaskModels;
+import com.luckgoose.goosecurios.client.PlaybookMaskTransformClient;
 import com.luckgoose.goosecurios.combat.CombatStyle;
 import com.luckgoose.goosecurios.combat.CombatStyleAvailability;
 import com.luckgoose.goosecurios.compat.playbook.PlaybookState.Params;
 import com.luckgoose.goosecurios.compat.playbook.PlaybookState.PlayerData;
 import com.luckgoose.goosecurios.compat.playbook.PlaybookState.Tier;
 import com.luckgoose.goosecurios.compat.slashblade.IaijutsuIroncladState;
+import com.luckgoose.goosecurios.item.ThousandMasksPlaybookItem;
+import com.luckgoose.goosecurios.mixin.PlaybookLivingEntityAccessor;
 import com.luckgoose.goosecurios.network.CurioConfigSyncPacket;
 import com.luckgoose.goosecurios.network.PlaybookFxPacket;
+import com.luckgoose.goosecurios.network.PlaybookMaskSyncPacket;
 import com.luckgoose.goosecurios.network.PlaybookSyncPacket;
 import io.netty.buffer.Unpooled;
+import net.minecraft.SharedConstants;
 import net.minecraft.network.FriendlyByteBuf;
+import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.contents.TranslatableContents;
+import net.minecraft.server.Bootstrap;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.util.GsonHelper;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.level.Level;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
 
 class ThousandMasksPlaybookTest {
 
     private final Params params = Params.defaults();
 
+    @BeforeAll
+    static void bootstrap() {
+        SharedConstants.tryDetectVersion();
+        Bootstrap.bootStrap();
+    }
+
     @AfterEach
     void cleanup() {
         PlaybookState.clearAll();
+        PlaybookState.clearClientLocalQuickSwap();
+        PlaybookQuickSwapHooks.clearAllServer();
+        PlaybookQuickSwapHooks.clearAllClient();
+        PlaybookQuickSwapHooks.clearIronsCastTimeSkipped();
     }
 
     @Test
@@ -240,7 +269,8 @@ class ThousandMasksPlaybookTest {
         assertEquals(-1, PlaybookSyncPacket.unpackLitStyleOrdinal(packed, 4));
 
         PlaybookSyncPacket sync = new PlaybookSyncPacket(true, Tier.SS.ordinal(),
-                CombatStyle.GOETY_FOCUS.ordinal(), 3, packed, 4, 1, 2, 36, 48, 0, 120, 1.70F);
+                CombatStyle.GOETY_FOCUS.ordinal(), 3, packed, 4, 1, 2, 36, 48, 0, 120, 1.70F,
+                PlaybookSettings.DEFAULT_MASK, true, 95);
         PlaybookFxPacket fx = new PlaybookFxPacket(PlaybookFxPacket.Kind.FINALE_MASK_FLIP,
                 12.5D, 65.0D, -8.25D, 0x4DC8FF, CombatStyle.SLASHBLADE.ordinal(), 42, 3, 77);
         PlaybookFxPacket legacyFx = new PlaybookFxPacket(PlaybookFxPacket.Kind.SPOTLIGHT_ECHO,
@@ -376,5 +406,466 @@ class ThousandMasksPlaybookTest {
         // Issue 11: Playbook config cache invalidation works cleanly when unloaded
         PlaybookState.invalidateConfigCache();
         assertEquals(Params.defaults(), Params.fromConfig(4));
+    }
+
+    @Test
+    void maskSyncPacketAndOperaMaskModelsAndTransformCurvesAreValid() throws Exception {
+        java.util.UUID playerUuid = java.util.UUID.randomUUID();
+        FriendlyByteBuf buf = new FriendlyByteBuf(Unpooled.buffer());
+        try {
+            for (PlaybookMaskSyncPacket.Action action : PlaybookMaskSyncPacket.Action.values()) {
+                PlaybookMaskSyncPacket pkt = new PlaybookMaskSyncPacket(
+                        playerUuid, action != PlaybookMaskSyncPacket.Action.UNEQUIP,
+                        CombatStyle.SLASHBLADE.ordinal(), CombatStyle.TACZ.ordinal(), action);
+                PlaybookMaskSyncPacket.encode(pkt, buf);
+                assertEquals(pkt, PlaybookMaskSyncPacket.decode(buf));
+            }
+        } finally {
+            buf.release();
+        }
+
+        // Verify worn mask style persists through idle combat decay, and clears on unequip
+        PlayerData data = PlaybookState.getOrCreate(playerUuid);
+        PlaybookState.setServerEquipped(playerUuid, true);
+        data.setWornMaskStyleOrdinal(CombatStyle.TACZ.ordinal());
+        data.resetAll();
+        assertEquals(CombatStyle.TACZ.ordinal(), data.wornMaskStyleOrdinal());
+        PlaybookState.setServerEquipped(playerUuid, false);
+        assertEquals(-1, data.wornMaskStyleOrdinal());
+
+        // Verify all 6 combat style opera masks + blank mask JSON models (MC-style low-element), 32x32 1:1 textures, and .bbmodel sources
+        Path modelDir = Path.of("src/main/resources/assets/goose_curios/models/item/playbook_mask");
+        Path texDir = Path.of("src/main/resources/assets/goose_curios/textures/item/playbook_mask");
+        Path bbDir = Path.of("blockbench/playbook_masks");
+        String[] maskIds = {
+                "blank",
+                CombatStyle.VANILLA_MELEE.id(),
+                CombatStyle.VANILLA_ARROW.id(),
+                CombatStyle.TACZ.id(),
+                CombatStyle.IRONS_SPELLS.id(),
+                CombatStyle.GOETY_FOCUS.id(),
+                CombatStyle.SLASHBLADE.id()
+        };
+        for (String id : maskIds) {
+            Path jsonPath = modelDir.resolve(id + ".json");
+            assertTrue(Files.exists(jsonPath), "Missing mask model: " + jsonPath);
+            var json = GsonHelper.parse(Files.readString(jsonPath));
+            assertEquals("1.9.0", json.get("format_version").getAsString(), id);
+            assertEquals("goose_curios:item/playbook_mask/" + id,
+                    json.getAsJsonObject("textures").get("0").getAsString(), id);
+            int elemCount = json.getAsJsonArray("elements").size();
+            assertTrue(elemCount >= 15 && elemCount <= 26,
+                    "Expected sculpted 3D mask element count (15..26) for " + id + ", got " + elemCount);
+
+            Path pngPath = texDir.resolve(id + ".png");
+            assertTrue(Files.exists(pngPath), "Missing mask texture: " + pngPath);
+            BufferedImage png = ImageIO.read(pngPath.toFile());
+            assertNotNull(png, id);
+            assertEquals(64, png.getWidth(), id);
+            assertEquals(64, png.getHeight(), id);
+
+            assertTrue(Files.exists(bbDir.resolve(id + ".bbmodel")), "Missing .bbmodel: " + id);
+        }
+
+        assertEquals(PlaybookMaskModels.BLANK_MODEL, PlaybookMaskModels.modelLocationForStyle(-1));
+        for (CombatStyle style : CombatStyle.VALUES) {
+            assertEquals("goose_curios:item/playbook_mask/" + style.id(),
+                    PlaybookMaskModels.modelLocationForStyle(style.ordinal()).toString());
+        }
+
+        // Verify Playbook mask transform curves
+        assertEquals(0.5F, PlaybookMaskTransformClient.vibrationAmplitude(0.0F), 1.0E-4F);
+        assertEquals(2.0F, PlaybookMaskTransformClient.vibrationAmplitude(0.45F), 1.0E-4F);
+        assertEquals(0.0F, PlaybookMaskTransformClient.vibrationAmplitude(1.0F), 1.0E-4F);
+
+        assertEquals(0.0F, PlaybookMaskTransformClient.ghostSpreadFactor(0.0F), 1.0E-4F);
+        assertTrue(PlaybookMaskTransformClient.ghostSpreadFactor(0.30F) > 0.90F);
+        assertEquals(0.0F, PlaybookMaskTransformClient.ghostSpreadFactor(1.0F), 1.0E-4F);
+
+        assertEquals(0.0F, PlaybookMaskTransformClient.tearIntensity(0.59F), 1.0E-4F);
+        assertEquals(1.0F, PlaybookMaskTransformClient.tearIntensity(0.80F), 1.0E-4F);
+        assertEquals(0.0F, PlaybookMaskTransformClient.tearIntensity(1.0F), 1.0E-4F);
+
+        assertFalse(PlaybookMaskTransformClient.showNewMaskDuringTransition(0.10F, 120L));
+        assertTrue(PlaybookMaskTransformClient.showNewMaskDuringTransition(0.70F, 840L));
+        assertEquals(1.0F, PlaybookMaskTransformClient.unequipMaskAlpha(0.15F, 100L), 1.0E-4F);
+        assertEquals(0.0F, PlaybookMaskTransformClient.unequipMaskAlpha(0.98F, 100L), 1.0E-4F);
+    }
+
+    @Test
+    void quickSwapNoWindupRespectsConfigurableTierThresholdSingleUseWindowAndClientMirror() {
+        PlayerData data = new PlayerData();
+        long tick = 500L;
+
+        // 1. Default minTier = A: cold open (NONE) and first swap (B) do NOT arm quick-swap
+        PlaybookState.onActiveHit(data, CombatStyle.VANILLA_MELEE, 100.0F, 5000.0F, 1, tick, params);
+        assertEquals(Tier.NONE, data.tier());
+        assertFalse(data.isQuickSwapReady(tick));
+        assertFalse(data.canQuickSwapTo(CombatStyle.TACZ, tick));
+
+        tick += 10L;
+        PlaybookState.onActiveHit(data, CombatStyle.TACZ, 100.0F, 5000.0F, 1, tick, params);
+        assertEquals(Tier.B, data.tier());
+        assertFalse(data.isQuickSwapReady(tick));
+
+        // 2. Reaching Tier A arms quick-swap for 120 ticks for ALL OTHER styles, NEVER for currentStyle
+        tick += 10L;
+        PlaybookState.onActiveHit(data, CombatStyle.VANILLA_MELEE, 100.0F, 5000.0F, 1, tick, params);
+        assertEquals(Tier.A, data.tier());
+        assertTrue(data.isQuickSwapReady(tick));
+        assertEquals(120, data.remainingQuickSwapTicks(tick));
+        assertFalse(data.canQuickSwapTo(CombatStyle.VANILLA_MELEE, tick));
+        assertTrue(data.canQuickSwapTo(CombatStyle.TACZ, tick));
+        assertTrue(data.canQuickSwapTo(CombatStyle.VANILLA_ARROW, tick));
+        assertTrue(data.canQuickSwapTo(CombatStyle.IRONS_SPELLS, tick));
+        assertTrue(data.canQuickSwapTo(CombatStyle.GOETY_FOCUS, tick));
+        assertTrue(data.canQuickSwapTo(CombatStyle.SLASHBLADE, tick));
+
+        // 3. Single-use consumption prevents same-style or repeated instant spam
+        assertFalse(data.consumeQuickSwap(CombatStyle.VANILLA_MELEE, tick + 2L));
+        assertTrue(data.consumeQuickSwap(CombatStyle.TACZ, tick + 2L));
+        assertFalse(data.isQuickSwapReady(tick + 2L));
+        assertFalse(data.consumeQuickSwap(CombatStyle.IRONS_SPELLS, tick + 3L));
+
+        // 4. Landing the next hit at Tier S refreshes quick-swap; expiry tick clears it cleanly
+        tick += 10L;
+        PlaybookState.onActiveHit(data, CombatStyle.TACZ, 100.0F, 5000.0F, 1, tick, params);
+        assertEquals(Tier.S, data.tier());
+        assertTrue(data.isQuickSwapReady(tick));
+        assertFalse(PlaybookState.tick(data, tick + 119L, params));
+        assertTrue(data.isQuickSwapReady(tick + 119L));
+        assertFalse(PlaybookState.tick(data, tick + 120L, params));
+        assertFalse(data.isQuickSwapReady(tick + 120L));
+        assertEquals(0, data.remainingQuickSwapTicks(tick + 120L));
+
+        // 5. Fatigued hits never refresh quick-swap window, and dropping below minTier clears it immediately
+        tick += 10L;
+        PlaybookState.onActiveHit(data, CombatStyle.VANILLA_MELEE, 100.0F, 5000.0F, 1, tick, params); // S (120t window)
+        assertEquals(120, data.remainingQuickSwapTicks(tick));
+        tick += 48L;
+        PlaybookState.onActiveHit(data, CombatStyle.VANILLA_MELEE, 100.0F, 5000.0F, 1, tick, params); // Act 3 -> A (fatigued, NOT refreshed!)
+        assertEquals(Tier.A, data.tier());
+        assertTrue(data.isQuickSwapReady(tick));
+        assertEquals(72, data.remainingQuickSwapTicks(tick));
+        tick += 24L;
+        PlaybookState.onActiveHit(data, CombatStyle.VANILLA_MELEE, 100.0F, 5000.0F, 1, tick, params); // Act 4 -> B (< A)
+        assertEquals(Tier.B, data.tier());
+        assertFalse(data.isQuickSwapReady(tick));
+
+        // 6. Configurable minTier = B and disabled toggle
+        Params tierBParams = new Params(
+                params.actWindowTicks(), params.minSwitchTicks(), params.graceSameStyleActs(),
+                params.decayIdleTicks(), params.decayStepTicks(), params.finaleRequiredStyles(), params.encoreDurationTicks(),
+                params.tierBBonus(), params.tierABonus(), params.tierSBonus(), params.tierSsBonus(), params.tierSssBonus(),
+                params.fatiguePenaltyPerAct(), params.minFatigueMultiplier(),
+                params.variationSpeedSBonus(), params.variationSpeedSsBonus(), params.variationSpeedTicks(),
+                params.variationSsMissingHealRatio(), params.peakDamageMemoryTicks(), params.peakSampleOverkillCapRatio(),
+                params.echoTargetMaxHpCapRatio(), params.echoFloorB(), params.echoFloorA(), params.echoFloorS(), params.echoFloorSs(),
+                params.finaleBurstRatio(), params.finaleCooldownTicks(), params.finaleManaRestoreRatio(), params.finaleSoulRestoreAmount(),
+                params.minMeleeAttackStrength(), params.minArrowSpeed(),
+                true, Tier.B, 60
+        );
+        PlayerData dataB = new PlayerData();
+        PlaybookState.onActiveHit(dataB, CombatStyle.SLASHBLADE, 100.0F, 5000.0F, 1, 100L, tierBParams);
+        assertFalse(dataB.isQuickSwapReady(100L));
+        PlaybookState.onActiveHit(dataB, CombatStyle.TACZ, 100.0F, 5000.0F, 1, 110L, tierBParams);
+        assertEquals(Tier.B, dataB.tier());
+        assertTrue(dataB.isQuickSwapReady(110L));
+        assertEquals(60, dataB.remainingQuickSwapTicks(110L));
+
+        Params disabledParams = new Params(
+                params.actWindowTicks(), params.minSwitchTicks(), params.graceSameStyleActs(),
+                params.decayIdleTicks(), params.decayStepTicks(), params.finaleRequiredStyles(), params.encoreDurationTicks(),
+                params.tierBBonus(), params.tierABonus(), params.tierSBonus(), params.tierSsBonus(), params.tierSssBonus(),
+                params.fatiguePenaltyPerAct(), params.minFatigueMultiplier(),
+                params.variationSpeedSBonus(), params.variationSpeedSsBonus(), params.variationSpeedTicks(),
+                params.variationSsMissingHealRatio(), params.peakDamageMemoryTicks(), params.peakSampleOverkillCapRatio(),
+                params.echoTargetMaxHpCapRatio(), params.echoFloorB(), params.echoFloorA(), params.echoFloorS(), params.echoFloorSs(),
+                params.finaleBurstRatio(), params.finaleCooldownTicks(), params.finaleManaRestoreRatio(), params.finaleSoulRestoreAmount(),
+                params.minMeleeAttackStrength(), params.minArrowSpeed(),
+                false, Tier.NONE, 120
+        );
+        PlayerData dataDisabled = new PlayerData();
+        PlaybookState.onActiveHit(dataDisabled, CombatStyle.SLASHBLADE, 100.0F, 5000.0F, 1, 100L, disabledParams);
+        PlaybookState.onActiveHit(dataDisabled, CombatStyle.TACZ, 100.0F, 5000.0F, 1, 110L, disabledParams);
+        PlaybookState.onActiveHit(dataDisabled, CombatStyle.IRONS_SPELLS, 100.0F, 5000.0F, 1, 120L, disabledParams);
+        assertFalse(dataDisabled.isQuickSwapReady(120L));
+
+        // 7. Client-local mirror ticks down and respects same-style exclusion & single-use consumption
+        PlaybookState.syncClientLocalQuickSwap(true, CombatStyle.SLASHBLADE.ordinal(), true, 3);
+        assertFalse(PlaybookState.isClientLocalQuickSwapReadyFor(CombatStyle.SLASHBLADE));
+        assertTrue(PlaybookState.isClientLocalQuickSwapReadyFor(CombatStyle.TACZ));
+        PlaybookState.tickClientLocalQuickSwap();
+        PlaybookState.tickClientLocalQuickSwap();
+        assertTrue(PlaybookState.isClientLocalQuickSwapReadyFor(CombatStyle.TACZ));
+        PlaybookState.tickClientLocalQuickSwap();
+        assertFalse(PlaybookState.isClientLocalQuickSwapReadyFor(CombatStyle.TACZ));
+
+        PlaybookState.syncClientLocalQuickSwap(true, CombatStyle.GOETY_FOCUS.ordinal(), true, 20);
+        assertTrue(PlaybookState.consumeClientLocalQuickSwap(CombatStyle.VANILLA_ARROW));
+        assertFalse(PlaybookState.consumeClientLocalQuickSwap(CombatStyle.IRONS_SPELLS));
+
+        // 8. Detailed tooltip reflects configured quick-swap tier and disabled state
+        List<Component> defaultLines = new ArrayList<>();
+        ThousandMasksPlaybookItem.addDetailedTooltip(defaultLines, params);
+        assertTrue(defaultLines.stream().anyMatch(c -> c.getContents() instanceof TranslatableContents tc
+                && "tooltip.goose_curios.playbook.ability.1.detail4".equals(tc.getKey())));
+
+        List<Component> disabledLines = new ArrayList<>();
+        ThousandMasksPlaybookItem.addDetailedTooltip(disabledLines, disabledParams);
+        assertFalse(disabledLines.stream().anyMatch(c -> c.getContents() instanceof TranslatableContents tc
+                && tc.getKey().startsWith("tooltip.goose_curios.playbook.ability.1.detail4")));
+    }
+
+    @Test
+    void explicitQuickSwapBypassesDebounceAfterSameTickAndFatigueNeverRearmsExpiredQuickSwap() {
+        PlayerData data = new PlayerData();
+        long tick = 2000L;
+
+        // Build up to Tier A (VANILLA_MELEE -> TACZ -> VANILLA_MELEE)
+        PlaybookState.onActiveHit(data, CombatStyle.VANILLA_MELEE, 100.0F, 5000.0F, 1, tick, params);
+        tick += 10L;
+        PlaybookState.onActiveHit(data, CombatStyle.TACZ, 100.0F, 5000.0F, 1, tick, params);
+        tick += 10L;
+        PlaybookState.onActiveHit(data, CombatStyle.VANILLA_MELEE, 100.0F, 5000.0F, 1, tick, params);
+        assertEquals(Tier.A, data.tier());
+        assertTrue(data.isQuickSwapReady(tick));
+
+        // Consume quick-swap toward SLASHBLADE on the same tick
+        assertTrue(data.consumeQuickSwap(CombatStyle.SLASHBLADE, tick));
+
+        // Exact same tick (nowTick == styleEnteredTick): still guarded against dual-hit exploit
+        assertFalse(PlaybookState.willTriggerVariation(data, CombatStyle.SLASHBLADE, tick, params));
+        var sameTickHit = PlaybookState.onActiveHit(data, CombatStyle.SLASHBLADE, 100.0F, 5000.0F, 1, tick, params);
+        assertFalse(sameTickHit.variationTriggered());
+        assertEquals(CombatStyle.VANILLA_MELEE, data.currentStyle());
+
+        // Different un-swapped style (GOETY_FOCUS) at +2 ticks (< minSwitchTicks=6): still debounced!
+        assertFalse(PlaybookState.willTriggerVariation(data, CombatStyle.GOETY_FOCUS, tick + 2L, params));
+
+        // Explicit quick-swap target style (SLASHBLADE) at +2 ticks (< minSwitchTicks=6): bypasses debounce!
+        assertTrue(PlaybookState.willTriggerVariation(data, CombatStyle.SLASHBLADE, tick + 2L, params));
+        assertFalse(PlaybookState.wouldHitBeFatigued(data, CombatStyle.SLASHBLADE, tick + 2L, params));
+        var fastFollowUp = PlaybookState.onActiveHit(data, CombatStyle.SLASHBLADE, 100.0F, 5000.0F, 1, tick + 2L, params);
+        assertTrue(fastFollowUp.variationTriggered());
+        assertEquals(CombatStyle.SLASHBLADE, data.currentStyle());
+        assertEquals(Tier.SS, fastFollowUp.tierAfterHit());
+
+        // Enter SSS Encore (4th style IRONS_SPELLS), then quick-swap into TACZ at +1 tick during Encore
+        tick += 12L;
+        var finale = PlaybookState.onActiveHit(data, CombatStyle.IRONS_SPELLS, 100.0F, 5000.0F, 1, tick, params);
+        assertTrue(finale.finaleTriggered());
+        assertTrue(data.consumeQuickSwap(CombatStyle.TACZ, tick + 1L));
+        assertTrue(PlaybookState.willTriggerVariation(data, CombatStyle.TACZ, tick + 1L, params));
+        var encoreQuickSwap = PlaybookState.onActiveHit(data, CombatStyle.TACZ, 100.0F, 5000.0F, 1, tick + 1L, params);
+        assertTrue(encoreQuickSwap.variationTriggered());
+        assertEquals(CombatStyle.TACZ, data.currentStyle());
+
+        // Expired quick-swap must NOT be re-armed by a fatigued hit even if tier remains >= minTier (A)
+        PlayerData fatigueData = new PlayerData();
+        long t = 4000L;
+        PlaybookState.onActiveHit(fatigueData, CombatStyle.VANILLA_MELEE, 100.0F, 5000.0F, 1, t, params);
+        PlaybookState.onActiveHit(fatigueData, CombatStyle.TACZ, 100.0F, 5000.0F, 1, t + 10L, params);
+        PlaybookState.onActiveHit(fatigueData, CombatStyle.IRONS_SPELLS, 100.0F, 5000.0F, 1, t + 20L, params); // B -> S (3 distinct)
+        assertEquals(Tier.S, fatigueData.tier());
+        assertTrue(fatigueData.consumeQuickSwap(CombatStyle.GOETY_FOCUS, t + 21L));
+        assertFalse(fatigueData.isQuickSwapReady(t + 21L));
+        // Overstay IRONS_SPELLS into Act 3 (fatigued, S -> A >= minTier): must NOT re-arm quick-swap!
+        var fatigued = PlaybookState.onActiveHit(fatigueData, CombatStyle.IRONS_SPELLS, 100.0F, 5000.0F, 1, t + 70L, params);
+        assertTrue(fatigued.fatigued());
+        assertEquals(Tier.A, fatigued.tierAfterHit());
+        assertFalse(fatigueData.isQuickSwapReady(t + 70L));
+    }
+
+    @Test
+    void quickSwapHooksFilterMeleeWeaponsHandleRangedReleaseAndIsolateGoetyChargingSessions() {
+        // 1. White Blade item filter rejects non-weapons/bows/crossbows and accepts real melee weapons
+        assertFalse(PlaybookQuickSwapHooks.isValidMeleeQuickSwapItem(ItemStack.EMPTY));
+        assertFalse(PlaybookQuickSwapHooks.isValidMeleeQuickSwapItem(new ItemStack(Items.APPLE)));
+        assertFalse(PlaybookQuickSwapHooks.isValidMeleeQuickSwapItem(new ItemStack(Items.STONE)));
+        assertFalse(PlaybookQuickSwapHooks.isValidMeleeQuickSwapItem(new ItemStack(Items.STICK)));
+        assertFalse(PlaybookQuickSwapHooks.isValidMeleeQuickSwapItem(new ItemStack(Items.BOOK)));
+        assertFalse(PlaybookQuickSwapHooks.isValidMeleeQuickSwapItem(new ItemStack(Items.BOW)));
+        assertFalse(PlaybookQuickSwapHooks.isValidMeleeQuickSwapItem(new ItemStack(Items.CROSSBOW)));
+        assertTrue(PlaybookQuickSwapHooks.isValidMeleeQuickSwapItem(new ItemStack(Items.IRON_SWORD)));
+        assertTrue(PlaybookQuickSwapHooks.isValidMeleeQuickSwapItem(new ItemStack(Items.NETHERITE_AXE)));
+        assertTrue(PlaybookQuickSwapHooks.isValidMeleeQuickSwapItem(new ItemStack(Items.TRIDENT)));
+
+        // 2. Ranged release decision: early release consumes, manual full charge preserves, expiry reverts boost
+        UUID uuid = UUID.randomUUID();
+        AtomicLong gameTime = new AtomicLong(1000L);
+        Level level = mock(Level.class);
+        when(level.isClientSide()).thenReturn(false);
+        when(level.getGameTime()).thenAnswer(inv -> gameTime.get());
+
+        ServerPlayer player = mock(ServerPlayer.class, withSettings().extraInterfaces(PlaybookLivingEntityAccessor.class));
+        when(player.getUUID()).thenReturn(uuid);
+        when(player.level()).thenReturn(level);
+        when(((PlaybookLivingEntityAccessor) player).goose_curios$getUseItemRemaining()).thenReturn(72000);
+
+        PlaybookState.setServerEquipped(uuid, true);
+        PlayerData data = PlaybookState.getOrCreate(uuid);
+        PlaybookState.onActiveHit(data, CombatStyle.VANILLA_MELEE, 100.0F, 5000.0F, 1, 960L, params);
+        PlaybookState.onActiveHit(data, CombatStyle.TACZ, 100.0F, 5000.0F, 1, 970L, params);
+        PlaybookState.onActiveHit(data, CombatStyle.VANILLA_MELEE, 100.0F, 5000.0F, 1, 980L, params);
+        assertTrue(PlaybookQuickSwapHooks.isQuickSwapReady(player, CombatStyle.VANILLA_ARROW));
+
+        ItemStack bow = new ItemStack(Items.BOW);
+        when(player.isUsingItem()).thenReturn(true);
+        when(player.getUseItem()).thenReturn(bow);
+
+        // Case A: Early release after 4 ticks -> skippedWindup=true, boosted to full charge (72000 - 20)
+        PlaybookQuickSwapHooks.beginRangedQuickDraw(player, bow, 20);
+        gameTime.set(1004L);
+        var earlyDecision = PlaybookQuickSwapHooks.prepareRangedRelease(player, bow, 72000 - 24, 20, 72000);
+        assertTrue(earlyDecision.skippedWindup());
+        assertEquals(72000 - 24, earlyDecision.adjustedTimeLeft());
+
+        // Case B: Manual full draw (25 real ticks >= 20) -> skippedWindup=false (no wasted consumption!)
+        gameTime.set(1010L);
+        PlaybookQuickSwapHooks.beginRangedQuickDraw(player, bow, 20);
+        gameTime.set(1035L);
+        var manualFull = PlaybookQuickSwapHooks.prepareRangedRelease(player, bow, 72000 - 45, 20, 72000);
+        assertFalse(manualFull.skippedWindup());
+        assertEquals(72000 - 45, manualFull.adjustedTimeLeft());
+
+        // Case C: Quick-swap expires mid-draw (at tick 980 + 120 = 1100) -> reverts +20 boost ticks!
+        gameTime.set(1095L);
+        PlaybookQuickSwapHooks.beginRangedQuickDraw(player, bow, 20);
+        gameTime.set(1101L); // realElapsed=6, expired!
+        var expiredDecision = PlaybookQuickSwapHooks.prepareRangedRelease(player, bow, 72000 - 26, 20, 72000);
+        assertFalse(expiredDecision.skippedWindup());
+        assertEquals(72000 - 6, expiredDecision.adjustedTimeLeft());
+
+        // 3. TACZ raw cooldown & Iron's original cast-time ThreadLocal guards
+        assertFalse(PlaybookQuickSwapHooks.isReadingRawTaczDrawCooldown());
+        long measured = PlaybookQuickSwapHooks.readRawTaczDrawCooldown(() -> {
+            assertTrue(PlaybookQuickSwapHooks.isReadingRawTaczDrawCooldown());
+            return 450L;
+        });
+        assertEquals(450L, measured);
+        assertFalse(PlaybookQuickSwapHooks.isReadingRawTaczDrawCooldown());
+
+        assertFalse(PlaybookQuickSwapHooks.isMeasuringIronsOriginalCastTime());
+        int castTicks = PlaybookQuickSwapHooks.measureIronsOriginalCastTime(() -> {
+            assertTrue(PlaybookQuickSwapHooks.isMeasuringIronsOriginalCastTime());
+            return 30;
+        });
+        assertEquals(30, castTicks);
+        assertFalse(PlaybookQuickSwapHooks.isMeasuringIronsOriginalCastTime());
+        PlaybookQuickSwapHooks.markIronsCastTimeSkipped(player);
+        assertTrue(PlaybookQuickSwapHooks.consumeIronsCastTimeSkipped(player));
+        assertFalse(PlaybookQuickSwapHooks.consumeIronsCastTimeSkipped(player));
+
+        // 4. Goety charging bypass latches on first useTick and never leaks across interrupted casts
+        ItemStack wand = new ItemStack(Items.BLAZE_ROD);
+        ItemStack otherWand = new ItemStack(Items.STICK);
+        gameTime.set(1200L);
+        when(player.isUsingItem()).thenReturn(false);
+        when(player.getUseItem()).thenReturn(ItemStack.EMPTY);
+        when(player.getTicksUsingItem()).thenReturn(0);
+        PlaybookQuickSwapHooks.armGoetyChargingBypass(player, wand, 20);
+
+        // Two ticks later, server enters startUsingItem & onUseTick (tick 1)
+        gameTime.set(1202L);
+        when(player.isUsingItem()).thenReturn(true);
+        when(player.getUseItem()).thenReturn(wand);
+        when(player.getTicksUsingItem()).thenReturn(1);
+        assertTrue(PlaybookQuickSwapHooks.shouldBypassGoetyChargingCastUp(player, wand, 20));
+
+        // Same cast session continues at tick 5 (now=1206, ticksUsing=5 -> startTick=1201)
+        gameTime.set(1206L);
+        when(player.getTicksUsingItem()).thenReturn(5);
+        assertTrue(PlaybookQuickSwapHooks.shouldBypassGoetyChargingCastUp(player, wand, 20));
+
+        // Different wand stack cannot reuse the armed session
+        assertFalse(PlaybookQuickSwapHooks.shouldBypassGoetyChargingCastUp(player, otherWand, 20));
+
+        // Re-arm and simulate interruption + new cast 5 ticks later: startTick shifted -> must NOT leak!
+        gameTime.set(1300L);
+        when(player.getTicksUsingItem()).thenReturn(1);
+        PlaybookQuickSwapHooks.armGoetyChargingBypass(player, wand, 20);
+        assertTrue(PlaybookQuickSwapHooks.shouldBypassGoetyChargingCastUp(player, wand, 20));
+        gameTime.set(1308L);
+        when(player.getTicksUsingItem()).thenReturn(1); // New cast started at 1307 vs old 1299!
+        assertFalse(PlaybookQuickSwapHooks.shouldBypassGoetyChargingCastUp(player, wand, 20));
+    }
+
+    @Test
+    void finaleBlankMasksBlockConsecutiveSameStyleAaaaAndAllowAlternatingAbab() {
+        // 首张空白面具不限流派
+        assertTrue(PlaybookEventHandler.canFlipFinaleMask(-1, CombatStyle.TACZ));
+        assertTrue(PlaybookEventHandler.canFlipFinaleMask(-1, CombatStyle.SLASHBLADE));
+
+        // 模拟 A -> A -> A -> A：连续同一流派禁止翻开
+        int last = CombatStyle.TACZ.ordinal();
+        assertFalse(PlaybookEventHandler.canFlipFinaleMask(last, CombatStyle.TACZ));
+        assertFalse(PlaybookEventHandler.canFlipFinaleMask(last, null));
+
+        // 模拟 A -> B -> A -> B：不同流派交替翻开全部放行
+        CombatStyle[] sequence = {
+                CombatStyle.TACZ, CombatStyle.SLASHBLADE,
+                CombatStyle.TACZ, CombatStyle.SLASHBLADE,
+                CombatStyle.IRONS_SPELLS, CombatStyle.GOETY_FOCUS,
+                CombatStyle.IRONS_SPELLS, CombatStyle.TACZ
+        };
+        int curLast = -1;
+        for (CombatStyle next : sequence) {
+            assertTrue(PlaybookEventHandler.canFlipFinaleMask(curLast, next));
+            curLast = next.ordinal();
+            assertFalse(PlaybookEventHandler.canFlipFinaleMask(curLast, next));
+        }
+    }
+
+    @Test
+    void customBowSubclassSkipsSuperReleaseUsingStillConsumesQuickSwapAndPrunesLeak() {
+        UUID uuid = UUID.randomUUID();
+        AtomicLong gameTime = new AtomicLong(2000L);
+        Level level = mock(Level.class);
+        when(level.isClientSide()).thenReturn(false);
+        when(level.getGameTime()).thenAnswer(inv -> gameTime.get());
+
+        ServerPlayer player = mock(ServerPlayer.class, withSettings().extraInterfaces(PlaybookLivingEntityAccessor.class));
+        when(player.getUUID()).thenReturn(uuid);
+        when(player.level()).thenReturn(level);
+        when(((PlaybookLivingEntityAccessor) player).goose_curios$getUseItemRemaining()).thenReturn(72000);
+
+        PlaybookState.setServerEquipped(uuid, true);
+        PlayerData data = PlaybookState.getOrCreate(uuid);
+        PlaybookState.onActiveHit(data, CombatStyle.VANILLA_MELEE, 100.0F, 5000.0F, 1, 1960L, params);
+        PlaybookState.onActiveHit(data, CombatStyle.TACZ, 100.0F, 5000.0F, 1, 1970L, params);
+        PlaybookState.onActiveHit(data, CombatStyle.VANILLA_MELEE, 100.0F, 5000.0F, 1, 1980L, params);
+        assertTrue(PlaybookQuickSwapHooks.isQuickSwapReady(player, CombatStyle.VANILLA_ARROW));
+
+        ItemStack spellBow = new ItemStack(Items.BOW);
+        when(player.isUsingItem()).thenReturn(true);
+        when(player.getUseItem()).thenReturn(spellBow);
+
+        // 1. 模拟勇3 SpellBow：拉弓触发 BowItem.use() 推进 20t，松手跳过 super.releaseUsing 直接发 ArrowLooseEvent
+        PlaybookQuickSwapHooks.beginRangedQuickDraw(player, spellBow, 20);
+        assertTrue(PlaybookQuickSwapHooks.hasActiveRangedBoost(player, spellBow));
+        gameTime.set(2003L);
+        int stopDur = PlaybookQuickSwapHooks.onRangedUseStop(player, spellBow, 72000 - 23);
+        assertEquals(72000 - 23, stopDur);
+        // 避免触发网络发送，使用无音效配置掩码
+        data.setEquippedSettingsMask(0);
+        try (var ev = mockStatic(PlaybookEventHandler.class)) {
+            int adjustedCharge = PlaybookQuickSwapHooks.onArrowLoose(player, spellBow, 23, true);
+            assertEquals(23, adjustedCharge);
+            assertFalse(PlaybookQuickSwapHooks.hasActiveRangedBoost(player, spellBow));
+            assertFalse(PlaybookQuickSwapHooks.isQuickSwapReady(player, CombatStyle.VANILLA_ARROW),
+                    "Custom BowItem subclass firing ArrowLooseEvent must consume quick-swap");
+        }
+
+        // 2. 重新充能并在切槽取消拉弓后验证 pruneInactiveRangedBoost 清理残留且不误耗
+        PlaybookState.onActiveHit(data, CombatStyle.TACZ, 100.0F, 5000.0F, 1, 2020L, params);
+        assertTrue(PlaybookQuickSwapHooks.isQuickSwapReady(player, CombatStyle.VANILLA_ARROW));
+        gameTime.set(2022L);
+        PlaybookQuickSwapHooks.beginRangedQuickDraw(player, spellBow, 20);
+        assertTrue(PlaybookQuickSwapHooks.hasActiveRangedBoost(player, spellBow));
+        when(player.isUsingItem()).thenReturn(false);
+        PlaybookQuickSwapHooks.pruneInactiveRangedBoost(player);
+        assertFalse(PlaybookQuickSwapHooks.hasActiveRangedBoost(player, spellBow));
+        assertTrue(PlaybookQuickSwapHooks.isQuickSwapReady(player, CombatStyle.VANILLA_ARROW));
     }
 }
