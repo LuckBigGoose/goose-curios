@@ -9,13 +9,10 @@ import net.minecraft.client.renderer.RenderType;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.item.ItemStack;
 import org.spongepowered.asm.mixin.Mixin;
-import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
-import java.util.ArrayDeque;
-import java.util.Deque;
 import java.util.function.Function;
 
 /**
@@ -24,10 +21,6 @@ import java.util.function.Function;
  */
 @Mixin(value = BladeRenderState.class, remap = false)
 public abstract class BladeRenderStateGuardMixin {
-
-    @Unique
-    private static final ThreadLocal<Deque<Boolean>> GOOSE_CURIOS$PUSHED_STACK =
-            ThreadLocal.withInitial(ArrayDeque::new);
 
     @Inject(
             method = "renderOverrided(Lnet/minecraft/world/item/ItemStack;Lmods/flammpfeil/slashblade/client/renderer/model/obj/WavefrontObject;Ljava/lang/String;Lnet/minecraft/resources/ResourceLocation;Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/MultiBufferSource;ILjava/util/function/Function;Z)V",
@@ -40,8 +33,7 @@ public abstract class BladeRenderStateGuardMixin {
                                                    MultiBufferSource buffer, int packedLightIn,
                                                    Function<ResourceLocation, RenderType> getRenderType,
                                                    boolean enableEffect, CallbackInfo ci) {
-        boolean pushed = IaijutsuPoseController.pushGuardBladeTransformIfActive(stack, target, matrixStack);
-        GOOSE_CURIOS$PUSHED_STACK.get().push(pushed);
+        IaijutsuPoseController.pushBladeRenderGuard(stack, target, matrixStack);
     }
 
     @Inject(
@@ -55,9 +47,6 @@ public abstract class BladeRenderStateGuardMixin {
                                                   MultiBufferSource buffer, int packedLightIn,
                                                   Function<ResourceLocation, RenderType> getRenderType,
                                                   boolean enableEffect, CallbackInfo ci) {
-        Deque<Boolean> stackFlags = GOOSE_CURIOS$PUSHED_STACK.get();
-        if (!stackFlags.isEmpty() && Boolean.TRUE.equals(stackFlags.pop())) {
-            IaijutsuPoseController.popGuardBladeTransform(matrixStack);
-        }
+        IaijutsuPoseController.popBladeRenderGuard(matrixStack);
     }
 }

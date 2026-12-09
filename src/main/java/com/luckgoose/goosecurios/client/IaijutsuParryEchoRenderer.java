@@ -18,6 +18,7 @@ import net.minecraft.world.phys.Vec3;
 import org.jetbrains.annotations.Nullable;
 
 import java.lang.reflect.Field;
+import java.util.IdentityHashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
@@ -66,6 +67,11 @@ public final class IaijutsuParryEchoRenderer {
     private static final Map<Integer, EchoPulse> ACTIVE_PULSES = new ConcurrentHashMap<>();
     private static boolean renderingEcho;
 
+    // 按 RenderType 实例引用缓存校验与贴图提取结果，彻底消除每部件 toString().toLowerCase() 与 3 次 Field.get 反射
+    private static final int MAX_RT_CACHE = 512;
+    private static final Map<RenderType, Boolean> ACCEPT_RT_CACHE = new IdentityHashMap<>();
+    private static final Map<RenderType, Optional<ResourceLocation>> TEXTURE_RT_CACHE = new IdentityHashMap<>();
+
     // SRG-safe 按字段类型一次性缓存提取任意 RenderType 的实体贴图（免疫生产环境混淆名差异）
     private static volatile boolean reflectionInitialized;
     @Nullable
@@ -80,6 +86,8 @@ public final class IaijutsuParryEchoRenderer {
 
     public static void clear() {
         ACTIVE_PULSES.clear();
+        ACCEPT_RT_CACHE.clear();
+        TEXTURE_RT_CACHE.clear();
     }
 
     public static void removeEntity(int entityId) {
@@ -153,12 +161,21 @@ public final class IaijutsuParryEchoRenderer {
         if (requested == null || requested.format() != DefaultVertexFormat.NEW_ENTITY) {
             return false;
         }
+        Boolean cached = ACCEPT_RT_CACHE.get(requested);
+        if (cached != null) {
+            return cached;
+        }
         String raw = requested.toString().toLowerCase(Locale.ROOT);
         int colonIdx = raw.indexOf(':');
         String typeHead = colonIdx > 0 ? raw.substring(0, colonIdx) : raw;
-        return !typeHead.contains("shadow")
+        boolean accepted = !typeHead.contains("shadow")
                 && !typeHead.contains("glint")
                 && !typeHead.contains("leash");
+        if (ACCEPT_RT_CACHE.size() >= MAX_RT_CACHE) {
+            ACCEPT_RT_CACHE.clear();
+        }
+        ACCEPT_RT_CACHE.put(requested, accepted);
+        return accepted;
     }
 
     @SuppressWarnings({"unchecked", "rawtypes"})
@@ -251,7 +268,12 @@ public final class IaijutsuParryEchoRenderer {
 
     @Nullable
     public static ResourceLocation extractTextureFromRenderType(RenderType type, @Nullable ResourceLocation fallback) {
+        Optional<ResourceLocation> cached = TEXTURE_RT_CACHE.get(type);
+        if (cached != null) {
+            return cached.orElse(fallback);
+        }
         ensureReflectionInitialized(type);
+        ResourceLocation extracted = null;
         try {
             if (compositeStateField != null && textureShardField != null && textureOptionalField != null
                     && compositeStateField.getDeclaringClass().isInstance(type)) {
@@ -262,14 +284,18 @@ public final class IaijutsuParryEchoRenderer {
                         Object opt = textureOptionalField.get(shard);
                         if (opt instanceof Optional<?> optional && optional.isPresent()
                                 && optional.get() instanceof ResourceLocation loc) {
-                            return loc;
+                            extracted = loc;
                         }
                     }
                 }
             }
         } catch (Throwable ignored) {
         }
-        return fallback;
+        if (TEXTURE_RT_CACHE.size() >= MAX_RT_CACHE) {
+            TEXTURE_RT_CACHE.clear();
+        }
+        TEXTURE_RT_CACHE.put(type, Optional.ofNullable(extracted));
+        return extracted != null ? extracted : fallback;
     }
 
     private static void ensureReflectionInitialized(RenderType sampleType) {

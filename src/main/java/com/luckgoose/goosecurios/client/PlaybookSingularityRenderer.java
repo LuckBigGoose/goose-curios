@@ -78,10 +78,19 @@ public final class PlaybookSingularityRenderer {
     private static final Vector3f CAM_UP = new Vector3f();
     private static final MaskSample[] SAMPLE_POOL = new MaskSample[MASK_COUNT];
     private static final MaskSample[] SORT_BUFFER = new MaskSample[MASK_COUNT];
+    private static final Comparator<MaskSample> BACK_TO_FRONT = (a, b) -> Float.compare(b.camDistSq, a.camDistSq);
+    private static final int RING_SEGS = 36;
+    private static final float[] RING_COS = new float[RING_SEGS + 1];
+    private static final float[] RING_SIN = new float[RING_SEGS + 1];
 
     static {
         for (int i = 0; i < MASK_COUNT; i++) {
             SAMPLE_POOL[i] = new MaskSample();
+        }
+        for (int i = 0; i <= RING_SEGS; i++) {
+            float a = (i / (float) RING_SEGS) * Mth.TWO_PI;
+            RING_COS[i] = Mth.cos(a);
+            RING_SIN[i] = Mth.sin(a);
         }
     }
 
@@ -163,7 +172,7 @@ public final class PlaybookSingularityRenderer {
         int spriteCol;
         int colorRgb;
         boolean flipped;
-        Vec3 relPos = Vec3.ZERO;
+        float relX, relY, relZ;
         float size;
         float scaleX;
         float roll;
@@ -327,6 +336,9 @@ public final class PlaybookSingularityRenderer {
     }
 
     public static void tick() {
+        if (ACTIVE.isEmpty() && RINGS.isEmpty()) {
+            return;
+        }
         Minecraft mc = Minecraft.getInstance();
         if (mc != null && mc.isPaused()) {
             return;
@@ -471,7 +483,9 @@ public final class PlaybookSingularityRenderer {
         float retractProg = ageF >= retractStart
                 ? Mth.clamp((ageF - retractStart) / Math.max(1.0F, stage.totalTicks - retractStart), 0.0F, 1.0F)
                 : -1.0F;
-        Vec3 coreRel = stage.center.subtract(camPos);
+        float coreX = (float) (stage.center.x - camPos.x);
+        float coreY = (float) (stage.center.y - camPos.y);
+        float coreZ = (float) (stage.center.z - camPos.z);
 
         int visibleCount = sampleSlots(stage, camPos, ageF, partialTick, retractProg);
         if (visibleCount <= 0) {
@@ -482,7 +496,7 @@ public final class PlaybookSingularityRenderer {
         RenderSystem.setShader(GameRenderer::getPositionColorShader);
         buf.begin(VertexFormat.Mode.QUADS, DefaultVertexFormat.POSITION_COLOR);
         for (int i = 0; i < visibleCount; i++) {
-            emitSingleSilkThread(buf, mat, coreRel, SAMPLE_POOL[i]);
+            emitSingleSilkThread(buf, mat, coreX, coreY, coreZ, SAMPLE_POOL[i]);
         }
         tess.end();
 
@@ -490,12 +504,12 @@ public final class PlaybookSingularityRenderer {
         buf.begin(VertexFormat.Mode.QUADS, DefaultVertexFormat.POSITION_COLOR);
         for (int i = 0; i < visibleCount; i++) {
             MaskSample s = SAMPLE_POOL[i];
-            emitThreadPulses(buf, mat, coreRel, s, ageF, retractProg);
+            emitThreadPulses(buf, mat, coreX, coreY, coreZ, s, ageF, retractProg);
             if (s.unfurlFlash > 0.02F) {
-                emitUnfurlTipFlare(buf, mat, coreRel, s);
+                emitUnfurlTipFlare(buf, mat, coreX, coreY, coreZ, s);
             }
             if (s.retractWake > 0.02F) {
-                emitRetractWake(buf, mat, coreRel, s);
+                emitRetractWake(buf, mat, coreX, coreY, coreZ, s);
             }
             if (s.flipBurst > 0.02F) {
                 emitFlipCrossFlash(buf, mat, s);
@@ -504,7 +518,7 @@ public final class PlaybookSingularityRenderer {
         tess.end();
 
         System.arraycopy(SAMPLE_POOL, 0, SORT_BUFFER, 0, visibleCount);
-        Arrays.sort(SORT_BUFFER, 0, visibleCount, Comparator.comparingDouble(s -> -s.camDistSq));
+        Arrays.sort(SORT_BUFFER, 0, visibleCount, BACK_TO_FRONT);
 
         RenderSystem.setShader(GameRenderer::getPositionTexColorShader);
         RenderSystem.setShaderTexture(0, MASKS_TEXTURE);
@@ -553,9 +567,10 @@ public final class PlaybookSingularityRenderer {
             float blankSink = (retractProg >= 0.0F && !flipped) ? -0.18F * retractProg : 0.0F;
             float yOff = ((slot.baseY + tiltWave) * stage.entityScale + bob) * yUnfurl * yPull + blankSink;
 
-            Vec3 worldPos = stage.center.add(Mth.cos(angle) * radius, yOff, Mth.sin(angle) * radius);
-            Vec3 relPos = worldPos.subtract(camPos);
-            float camDistSq = (float) relPos.lengthSqr();
+            float relX = (float) (stage.center.x + Mth.cos(angle) * radius - camPos.x);
+            float relY = (float) (stage.center.y + yOff - camPos.y);
+            float relZ = (float) (stage.center.z + Mth.sin(angle) * radius - camPos.z);
+            float camDistSq = relX * relX + relY * relY + relZ * relZ;
             if (camDistSq < 0.25F) {
                 continue;
             }
@@ -620,7 +635,9 @@ public final class PlaybookSingularityRenderer {
             sample.spriteCol = spriteCol;
             sample.colorRgb = flipped ? slot.colorRgb : 0xDCD6EC;
             sample.flipped = flipped;
-            sample.relPos = relPos;
+            sample.relX = relX;
+            sample.relY = relY;
+            sample.relZ = relZ;
             sample.size = size;
             sample.scaleX = scaleX;
             sample.roll = slot.baseRoll + Mth.sin(ageF * 0.028F + slot.driftPhase) * 0.065F;
@@ -640,24 +657,32 @@ public final class PlaybookSingularityRenderer {
         return count;
     }
 
-    private static void emitSingleSilkThread(BufferBuilder buf, Matrix4f mat, Vec3 coreRel, MaskSample sample) {
-        Vec3 dir = sample.relPos.subtract(coreRel);
-        if (dir.lengthSqr() < 0.04D) {
+    private static void emitSingleSilkThread(BufferBuilder buf, Matrix4f mat,
+                                             float coreX, float coreY, float coreZ, MaskSample sample) {
+        float dx = sample.relX - coreX;
+        float dy = sample.relY - coreY;
+        float dz = sample.relZ - coreZ;
+        if (dx * dx + dy * dy + dz * dz < 0.04F) {
             return;
         }
         int alpha = clampAlpha((sample.flipped ? 220.0F : 180.0F) * sample.threadFade);
-        emitStraightRibbon(buf, mat, coreRel, sample.relPos, 0.0062F, 102, 60, 198, alpha, alpha);
+        emitStraightRibbon(buf, mat, coreX, coreY, coreZ, sample.relX, sample.relY, sample.relZ,
+                0.0062F, 102, 60, 198, alpha, alpha);
     }
 
-    private static void emitThreadPulses(BufferBuilder buf, Matrix4f mat, Vec3 coreRel,
+    private static void emitThreadPulses(BufferBuilder buf, Matrix4f mat,
+                                         float coreX, float coreY, float coreZ,
                                          MaskSample sample, float ageF, float retractProg) {
-        Vec3 dir = sample.relPos.subtract(coreRel);
-        double dist = dir.length();
-        if (dist < 0.20D) {
+        float dx = sample.relX - coreX;
+        float dy = sample.relY - coreY;
+        float dz = sample.relZ - coreZ;
+        float distSq = dx * dx + dy * dy + dz * dz;
+        if (distSq < 0.04F) {
             return;
         }
+        float dist = Mth.sqrt(distSq);
         float effectiveRetract = sample.flipped ? retractProg : -1.0F;
-        double tailLen = Math.min(0.16D, 0.85D / dist);
+        float tailLen = Math.min(0.16F, 0.85F / dist);
 
         int sr = (sample.colorRgb >> 16) & 0xFF;
         int sg = (sample.colorRgb >> 8) & 0xFF;
@@ -670,48 +695,71 @@ public final class PlaybookSingularityRenderer {
         if (frac <= 0.01F) {
             return;
         }
-        Vec3 head = coreRel.add(dir.scale(frac));
-        if (head.lengthSqr() < 0.36D) {
+        float hx = coreX + dx * frac;
+        float hy = coreY + dy * frac;
+        float hz = coreZ + dz * frac;
+        float headLenSq = hx * hx + hy * hy + hz * hz;
+        if (headLenSq < 0.36F) {
             return;
         }
         float fade = sample.threadFade;
-        if (head.lengthSqr() < 1.96D) {
-            fade *= Mth.clamp((float) ((head.length() - 0.6D) / 0.8D), 0.0F, 1.0F);
+        if (headLenSq < 1.96F) {
+            fade *= Mth.clamp((Mth.sqrt(headLenSq) - 0.6F) / 0.8F, 0.0F, 1.0F);
         }
-        Vec3 tail = coreRel.add(dir.scale(Math.min(1.0D, frac + tailLen)));
+        float tailFrac = Math.min(1.0F, frac + tailLen);
+        float tx = coreX + dx * tailFrac;
+        float ty = coreY + dy * tailFrac;
+        float tz = coreZ + dz * tailFrac;
 
-        emitStraightRibbon(buf, mat, head, tail, 0.0095F, haloR, haloG, haloB,
+        emitStraightRibbon(buf, mat, hx, hy, hz, tx, ty, tz, 0.0095F, haloR, haloG, haloB,
                 clampAlpha(76.0F * fade), 0);
-        emitStraightRibbon(buf, mat, head, tail, 0.0038F, 224, 246, 255,
+        emitStraightRibbon(buf, mat, hx, hy, hz, tx, ty, tz, 0.0038F, 224, 246, 255,
                 clampAlpha(215.0F * fade), 0);
     }
 
-    private static void emitUnfurlTipFlare(BufferBuilder buf, Matrix4f mat, Vec3 coreRel, MaskSample sample) {
-        Vec3 dir = sample.relPos.subtract(coreRel);
-        double dist = dir.length();
-        if (dist < 0.20D) {
+    private static void emitUnfurlTipFlare(BufferBuilder buf, Matrix4f mat,
+                                           float coreX, float coreY, float coreZ, MaskSample sample) {
+        float dx = sample.relX - coreX;
+        float dy = sample.relY - coreY;
+        float dz = sample.relZ - coreZ;
+        float distSq = dx * dx + dy * dy + dz * dz;
+        if (distSq < 0.04F) {
             return;
         }
-        Vec3 tail = coreRel.add(dir.scale(Math.max(0.0D, 1.0D - Math.min(0.42D, 1.15D / dist))));
+        float dist = Mth.sqrt(distSq);
+        float t = Math.max(0.0F, 1.0F - Math.min(0.42F, 1.15F / dist));
+        float tx = coreX + dx * t;
+        float ty = coreY + dy * t;
+        float tz = coreZ + dz * t;
         float f = sample.unfurlFlash;
-        emitStraightRibbon(buf, mat, sample.relPos, tail, 0.020F, 150, 128, 255, clampAlpha(135.0F * f), 0);
-        emitStraightRibbon(buf, mat, sample.relPos, tail, 0.007F, 224, 246, 255, clampAlpha(220.0F * f), 0);
+        emitStraightRibbon(buf, mat, sample.relX, sample.relY, sample.relZ, tx, ty, tz,
+                0.020F, 150, 128, 255, clampAlpha(135.0F * f), 0);
+        emitStraightRibbon(buf, mat, sample.relX, sample.relY, sample.relZ, tx, ty, tz,
+                0.007F, 224, 246, 255, clampAlpha(220.0F * f), 0);
     }
 
-    private static void emitRetractWake(BufferBuilder buf, Matrix4f mat, Vec3 coreRel, MaskSample sample) {
-        Vec3 dir = sample.relPos.subtract(coreRel);
-        double dist = dir.length();
-        if (dist < 0.15D) {
+    private static void emitRetractWake(BufferBuilder buf, Matrix4f mat,
+                                        float coreX, float coreY, float coreZ, MaskSample sample) {
+        float dx = sample.relX - coreX;
+        float dy = sample.relY - coreY;
+        float dz = sample.relZ - coreZ;
+        float distSq = dx * dx + dy * dy + dz * dz;
+        if (distSq < 0.0225F) {
             return;
         }
+        float dist = Mth.sqrt(distSq);
         int r = (sample.colorRgb >> 16) & 0xFF;
         int g = (sample.colorRgb >> 8) & 0xFF;
         int b = sample.colorRgb & 0xFF;
-        double wakeScale = 1.0D + Math.min(0.55D, 1.35D / dist);
-        Vec3 wakeTail = coreRel.add(dir.scale(wakeScale));
+        float wakeScale = 1.0F + Math.min(0.55F, 1.35F / dist);
+        float tx = coreX + dx * wakeScale;
+        float ty = coreY + dy * wakeScale;
+        float tz = coreZ + dz * wakeScale;
         float w = sample.retractWake;
-        emitStraightRibbon(buf, mat, sample.relPos, wakeTail, 0.032F, r, g, b, clampAlpha(155.0F * w), 0);
-        emitStraightRibbon(buf, mat, sample.relPos, wakeTail, 0.011F, 255, 248, 232, clampAlpha(215.0F * w), 0);
+        emitStraightRibbon(buf, mat, sample.relX, sample.relY, sample.relZ, tx, ty, tz,
+                0.032F, r, g, b, clampAlpha(155.0F * w), 0);
+        emitStraightRibbon(buf, mat, sample.relX, sample.relY, sample.relZ, tx, ty, tz,
+                0.011F, 255, 248, 232, clampAlpha(215.0F * w), 0);
     }
 
     private static void renderRings(Matrix4f mat, Tesselator tess, BufferBuilder buf,
@@ -719,7 +767,8 @@ public final class PlaybookSingularityRenderer {
         RenderSystem.blendFunc(GlStateManager.SourceFactor.SRC_ALPHA, GlStateManager.DestFactor.ONE);
         RenderSystem.setShader(GameRenderer::getPositionColorShader);
         buf.begin(VertexFormat.Mode.QUADS, DefaultVertexFormat.POSITION_COLOR);
-        for (StageRing ring : RINGS) {
+        for (int i = 0; i < RINGS.size(); i++) {
+            StageRing ring = RINGS.get(i);
             ring.updateCenter(level, partialTick);
             if (ring.center.distanceToSqr(camPos) > MAX_RENDER_DIST_SQ) {
                 continue;
@@ -734,56 +783,70 @@ public final class PlaybookSingularityRenderer {
             if (fade <= 0.02F || radius <= 0.05F) {
                 continue;
             }
-            emitTiltedRing(buf, mat, ring.center.subtract(camPos), radius, ring.thickness * (0.65F + 0.35F * (1.0F - p)),
+            emitTiltedRing(buf, mat,
+                    (float) (ring.center.x - camPos.x),
+                    (float) (ring.center.y - camPos.y),
+                    (float) (ring.center.z - camPos.z),
+                    radius, ring.thickness * (0.65F + 0.35F * (1.0F - p)),
                     ring.tiltX, ring.tiltZ, ring.r, ring.g, ring.b, clampAlpha(255.0F * fade));
         }
         tess.end();
     }
 
-    private static void emitTiltedRing(BufferBuilder buf, Matrix4f mat, Vec3 center, float radius, float halfWidth,
+    private static void emitTiltedRing(BufferBuilder buf, Matrix4f mat,
+                                       float centerX, float centerY, float centerZ,
+                                       float radius, float halfWidth,
                                        float tiltX, float tiltZ, int r, int g, int b, int alpha) {
         if (alpha <= 2) {
             return;
         }
-        int segs = 36;
         float rIn = Math.max(0.02F, radius - halfWidth);
         float rOut = radius + halfWidth;
-        float cx = Mth.cos(tiltX);
-        float sx = Mth.sin(tiltX);
-        float cz = Mth.cos(tiltZ);
-        float sz = Mth.sin(tiltZ);
+        float cosX = Mth.cos(tiltX);
+        float sinX = Mth.sin(tiltX);
+        float cosZ = Mth.cos(tiltZ);
+        float sinZ = Mth.sin(tiltZ);
 
-        for (int i = 0; i < segs; i++) {
-            float a0 = (i / (float) segs) * Mth.TWO_PI;
-            float a1 = ((i + 1) / (float) segs) * Mth.TWO_PI;
-            Vec3 p0In = ringPoint(center, a0, rIn, cx, sx, cz, sz);
-            Vec3 p0Mid = ringPoint(center, a0, radius, cx, sx, cz, sz);
-            Vec3 p0Out = ringPoint(center, a0, rOut, cx, sx, cz, sz);
-            Vec3 p1In = ringPoint(center, a1, rIn, cx, sx, cz, sz);
-            Vec3 p1Mid = ringPoint(center, a1, radius, cx, sx, cz, sz);
-            Vec3 p1Out = ringPoint(center, a1, rOut, cx, sx, cz, sz);
+        // 零分配 LUT 基底向量：unit(i) = RING_COS[i] * U + RING_SIN[i] * V
+        float ux = cosZ;
+        float uy = sinZ;
+        float vx = sinX * sinZ;
+        float vy = -sinX * cosZ;
+        float vz = cosX;
 
-            buf.vertex(mat, (float) p0In.x, (float) p0In.y, (float) p0In.z).color(r, g, b, 0).endVertex();
-            buf.vertex(mat, (float) p0Mid.x, (float) p0Mid.y, (float) p0Mid.z).color(r, g, b, alpha).endVertex();
-            buf.vertex(mat, (float) p1Mid.x, (float) p1Mid.y, (float) p1Mid.z).color(r, g, b, alpha).endVertex();
-            buf.vertex(mat, (float) p1In.x, (float) p1In.y, (float) p1In.z).color(r, g, b, 0).endVertex();
+        float prevUx = RING_COS[0] * ux + RING_SIN[0] * vx;
+        float prevUy = RING_COS[0] * uy + RING_SIN[0] * vy;
+        float prevUz = RING_SIN[0] * vz;
 
-            buf.vertex(mat, (float) p0Mid.x, (float) p0Mid.y, (float) p0Mid.z).color(r, g, b, alpha).endVertex();
-            buf.vertex(mat, (float) p0Out.x, (float) p0Out.y, (float) p0Out.z).color(r, g, b, 0).endVertex();
-            buf.vertex(mat, (float) p1Out.x, (float) p1Out.y, (float) p1Out.z).color(r, g, b, 0).endVertex();
-            buf.vertex(mat, (float) p1Mid.x, (float) p1Mid.y, (float) p1Mid.z).color(r, g, b, alpha).endVertex();
+        for (int i = 0; i < RING_SEGS; i++) {
+            float c1 = RING_COS[i + 1];
+            float s1 = RING_SIN[i + 1];
+            float nextUx = c1 * ux + s1 * vx;
+            float nextUy = c1 * uy + s1 * vy;
+            float nextUz = s1 * vz;
+
+            float p0InX = centerX + prevUx * rIn, p0InY = centerY + prevUy * rIn, p0InZ = centerZ + prevUz * rIn;
+            float p0MidX = centerX + prevUx * radius, p0MidY = centerY + prevUy * radius, p0MidZ = centerZ + prevUz * radius;
+            float p0OutX = centerX + prevUx * rOut, p0OutY = centerY + prevUy * rOut, p0OutZ = centerZ + prevUz * rOut;
+
+            float p1InX = centerX + nextUx * rIn, p1InY = centerY + nextUy * rIn, p1InZ = centerZ + nextUz * rIn;
+            float p1MidX = centerX + nextUx * radius, p1MidY = centerY + nextUy * radius, p1MidZ = centerZ + nextUz * radius;
+            float p1OutX = centerX + nextUx * rOut, p1OutY = centerY + nextUy * rOut, p1OutZ = centerZ + nextUz * rOut;
+
+            buf.vertex(mat, p0InX, p0InY, p0InZ).color(r, g, b, 0).endVertex();
+            buf.vertex(mat, p0MidX, p0MidY, p0MidZ).color(r, g, b, alpha).endVertex();
+            buf.vertex(mat, p1MidX, p1MidY, p1MidZ).color(r, g, b, alpha).endVertex();
+            buf.vertex(mat, p1InX, p1InY, p1InZ).color(r, g, b, 0).endVertex();
+
+            buf.vertex(mat, p0MidX, p0MidY, p0MidZ).color(r, g, b, alpha).endVertex();
+            buf.vertex(mat, p0OutX, p0OutY, p0OutZ).color(r, g, b, 0).endVertex();
+            buf.vertex(mat, p1OutX, p1OutY, p1OutZ).color(r, g, b, 0).endVertex();
+            buf.vertex(mat, p1MidX, p1MidY, p1MidZ).color(r, g, b, alpha).endVertex();
+
+            prevUx = nextUx;
+            prevUy = nextUy;
+            prevUz = nextUz;
         }
-    }
-
-    private static Vec3 ringPoint(Vec3 center, float angle, float radius,
-                                  float cosX, float sinX, float cosZ, float sinZ) {
-        double lx = Mth.cos(angle) * radius;
-        double lz = Mth.sin(angle) * radius;
-        double y1 = -lz * sinX;
-        double z1 = lz * cosX;
-        double x2 = lx * cosZ - y1 * sinZ;
-        double y2 = lx * sinZ + y1 * cosZ;
-        return new Vec3(center.x + x2, center.y + y2, center.z + z1);
     }
 
     private static void emitFlipCrossFlash(BufferBuilder buf, Matrix4f mat, MaskSample sample) {
@@ -794,62 +857,88 @@ public final class PlaybookSingularityRenderer {
         float len = sample.size * (0.85F + 0.65F * sample.flipBurst);
         float w = sample.size * 0.10F;
 
-        Vec3 left = new Vec3(CAM_LEFT.x, CAM_LEFT.y, CAM_LEFT.z);
-        Vec3 up = new Vec3(CAM_UP.x, CAM_UP.y, CAM_UP.z);
-
-        emitStarRay(buf, mat, sample.relPos, left, up, len, w * 1.4F, r, g, b, clampAlpha(150.0F * bInt));
-        emitStarRay(buf, mat, sample.relPos, left, up, len * 0.70F, w * 0.55F, 255, 252, 240, clampAlpha(230.0F * bInt));
-        emitStarRay(buf, mat, sample.relPos, up, left, len * 0.85F, w * 1.3F, r, g, b, clampAlpha(140.0F * bInt));
-        emitStarRay(buf, mat, sample.relPos, up, left, len * 0.62F, w * 0.50F, 255, 252, 240, clampAlpha(220.0F * bInt));
+        emitStarRay(buf, mat, sample.relX, sample.relY, sample.relZ,
+                CAM_LEFT.x, CAM_LEFT.y, CAM_LEFT.z, CAM_UP.x, CAM_UP.y, CAM_UP.z,
+                len, w * 1.4F, r, g, b, clampAlpha(150.0F * bInt));
+        emitStarRay(buf, mat, sample.relX, sample.relY, sample.relZ,
+                CAM_LEFT.x, CAM_LEFT.y, CAM_LEFT.z, CAM_UP.x, CAM_UP.y, CAM_UP.z,
+                len * 0.70F, w * 0.55F, 255, 252, 240, clampAlpha(230.0F * bInt));
+        emitStarRay(buf, mat, sample.relX, sample.relY, sample.relZ,
+                CAM_UP.x, CAM_UP.y, CAM_UP.z, CAM_LEFT.x, CAM_LEFT.y, CAM_LEFT.z,
+                len * 0.85F, w * 1.3F, r, g, b, clampAlpha(140.0F * bInt));
+        emitStarRay(buf, mat, sample.relX, sample.relY, sample.relZ,
+                CAM_UP.x, CAM_UP.y, CAM_UP.z, CAM_LEFT.x, CAM_LEFT.y, CAM_LEFT.z,
+                len * 0.62F, w * 0.50F, 255, 252, 240, clampAlpha(220.0F * bInt));
     }
 
-    private static void emitStarRay(BufferBuilder buf, Matrix4f mat, Vec3 center,
-                                    Vec3 axis, Vec3 perp, float halfLen, float halfWidth,
+    private static void emitStarRay(BufferBuilder buf, Matrix4f mat,
+                                    float cx, float cy, float cz,
+                                    float ax, float ay, float az,
+                                    float px, float py, float pz,
+                                    float halfLen, float halfWidth,
                                     int r, int g, int b, int alpha) {
         if (alpha <= 2) {
             return;
         }
-        Vec3 tipPos = center.add(axis.scale(halfLen));
-        Vec3 tipNeg = center.subtract(axis.scale(halfLen));
-        Vec3 sidePos = center.add(perp.scale(halfWidth));
-        Vec3 sideNeg = center.subtract(perp.scale(halfWidth));
+        float tipPosX = cx + ax * halfLen, tipPosY = cy + ay * halfLen, tipPosZ = cz + az * halfLen;
+        float tipNegX = cx - ax * halfLen, tipNegY = cy - ay * halfLen, tipNegZ = cz - az * halfLen;
+        float sidePosX = cx + px * halfWidth, sidePosY = cy + py * halfWidth, sidePosZ = cz + pz * halfWidth;
+        float sideNegX = cx - px * halfWidth, sideNegY = cy - py * halfWidth, sideNegZ = cz - pz * halfWidth;
 
-        buf.vertex(mat, (float) center.x, (float) center.y, (float) center.z).color(r, g, b, alpha).endVertex();
-        buf.vertex(mat, (float) sidePos.x, (float) sidePos.y, (float) sidePos.z).color(r, g, b, 0).endVertex();
-        buf.vertex(mat, (float) tipPos.x, (float) tipPos.y, (float) tipPos.z).color(r, g, b, 0).endVertex();
-        buf.vertex(mat, (float) sideNeg.x, (float) sideNeg.y, (float) sideNeg.z).color(r, g, b, 0).endVertex();
+        buf.vertex(mat, cx, cy, cz).color(r, g, b, alpha).endVertex();
+        buf.vertex(mat, sidePosX, sidePosY, sidePosZ).color(r, g, b, 0).endVertex();
+        buf.vertex(mat, tipPosX, tipPosY, tipPosZ).color(r, g, b, 0).endVertex();
+        buf.vertex(mat, sideNegX, sideNegY, sideNegZ).color(r, g, b, 0).endVertex();
 
-        buf.vertex(mat, (float) center.x, (float) center.y, (float) center.z).color(r, g, b, alpha).endVertex();
-        buf.vertex(mat, (float) sideNeg.x, (float) sideNeg.y, (float) sideNeg.z).color(r, g, b, 0).endVertex();
-        buf.vertex(mat, (float) tipNeg.x, (float) tipNeg.y, (float) tipNeg.z).color(r, g, b, 0).endVertex();
-        buf.vertex(mat, (float) sidePos.x, (float) sidePos.y, (float) sidePos.z).color(r, g, b, 0).endVertex();
+        buf.vertex(mat, cx, cy, cz).color(r, g, b, alpha).endVertex();
+        buf.vertex(mat, sideNegX, sideNegY, sideNegZ).color(r, g, b, 0).endVertex();
+        buf.vertex(mat, tipNegX, tipNegY, tipNegZ).color(r, g, b, 0).endVertex();
+        buf.vertex(mat, sidePosX, sidePosY, sidePosZ).color(r, g, b, 0).endVertex();
     }
 
-    private static void emitStraightRibbon(BufferBuilder buf, Matrix4f mat, Vec3 p0, Vec3 p1,
+    private static void emitStraightRibbon(BufferBuilder buf, Matrix4f mat,
+                                           float p0x, float p0y, float p0z,
+                                           float p1x, float p1y, float p1z,
                                            float halfWidth, int r, int g, int b, int a0, int a1) {
         if (a0 <= 1 && a1 <= 1) {
             return;
         }
-        Vec3 dir = p1.subtract(p0);
-        if (dir.lengthSqr() < 1.0E-6D) {
+        float dx = p1x - p0x;
+        float dy = p1y - p0y;
+        float dz = p1z - p0z;
+        if (dx * dx + dy * dy + dz * dz < 1.0E-6F) {
             return;
         }
-        Vec3 mid = p0.add(p1).scale(0.5D);
-        Vec3 side = dir.cross(mid);
-        if (side.lengthSqr() < 1.0E-6D) {
-            side = dir.cross(new Vec3(0.0D, 1.0D, 0.0D));
+        float mx = (p0x + p1x) * 0.5F;
+        float my = (p0y + p1y) * 0.5F;
+        float mz = (p0z + p1z) * 0.5F;
+        float sx = dy * mz - dz * my;
+        float sy = dz * mx - dx * mz;
+        float sz = dx * my - dy * mx;
+        float slenSq = sx * sx + sy * sy + sz * sz;
+        if (slenSq < 1.0E-6F) {
+            // dir × (0, 1, 0) = (-dz, 0, dx)
+            sx = -dz;
+            sy = 0.0F;
+            sz = dx;
+            slenSq = sx * sx + sz * sz;
         }
-        if (side.lengthSqr() < 1.0E-6D) {
-            side = new Vec3(1.0D, 0.0D, 0.0D);
+        float wx, wy, wz;
+        if (slenSq < 1.0E-6F) {
+            wx = halfWidth;
+            wy = 0.0F;
+            wz = 0.0F;
         } else {
-            side = side.normalize();
+            float inv = halfWidth / Mth.sqrt(slenSq);
+            wx = sx * inv;
+            wy = sy * inv;
+            wz = sz * inv;
         }
-        Vec3 w = side.scale(halfWidth);
 
-        buf.vertex(mat, (float) (p0.x - w.x), (float) (p0.y - w.y), (float) (p0.z - w.z)).color(r, g, b, a0).endVertex();
-        buf.vertex(mat, (float) (p0.x + w.x), (float) (p0.y + w.y), (float) (p0.z + w.z)).color(r, g, b, a0).endVertex();
-        buf.vertex(mat, (float) (p1.x + w.x), (float) (p1.y + w.y), (float) (p1.z + w.z)).color(r, g, b, a1).endVertex();
-        buf.vertex(mat, (float) (p1.x - w.x), (float) (p1.y - w.y), (float) (p1.z - w.z)).color(r, g, b, a1).endVertex();
+        buf.vertex(mat, p0x - wx, p0y - wy, p0z - wz).color(r, g, b, a0).endVertex();
+        buf.vertex(mat, p0x + wx, p0y + wy, p0z + wz).color(r, g, b, a0).endVertex();
+        buf.vertex(mat, p1x + wx, p1y + wy, p1z + wz).color(r, g, b, a1).endVertex();
+        buf.vertex(mat, p1x - wx, p1y - wy, p1z - wz).color(r, g, b, a1).endVertex();
     }
 
     private static void emitMaskQuad(BufferBuilder buf, Matrix4f mat, MaskSample sample, boolean auraPass) {
@@ -865,9 +954,9 @@ public final class PlaybookSingularityRenderer {
         float uy = (CAM_UP.y * cosR - CAM_LEFT.y * sinR) * halfH;
         float uz = (CAM_UP.z * cosR - CAM_LEFT.z * sinR) * halfH;
 
-        float cx = (float) sample.relPos.x;
-        float cy = (float) sample.relPos.y;
-        float cz = (float) sample.relPos.z;
+        float cx = sample.relX;
+        float cy = sample.relY;
+        float cz = sample.relZ;
 
         int col = Mth.clamp(sample.spriteCol, 0, BLANK_MASK_COL);
         float u0 = (col * LARGE_MASK_PX) / TEX_W;

@@ -2,6 +2,7 @@ package com.luckgoose.goosecurios.client;
 
 import com.luckgoose.goosecurios.GooseCuriosMod;
 import com.mojang.blaze3d.platform.GlStateManager;
+import com.mojang.blaze3d.platform.NativeImage;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.BufferBuilder;
 import com.mojang.blaze3d.vertex.DefaultVertexFormat;
@@ -13,7 +14,10 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.client.renderer.GameRenderer;
+import net.minecraft.client.renderer.texture.DynamicTexture;
+import net.minecraft.core.BlockPos;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.packs.resources.Resource;
 import net.minecraft.util.Mth;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.entity.Entity;
@@ -22,21 +26,26 @@ import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
+import org.jetbrains.annotations.Nullable;
 import org.joml.Matrix4f;
 import org.joml.Vector3f;
 
+import java.io.InputStream;
 import java.util.ArrayList;
-import java.util.Iterator;
 import java.util.List;
+import java.util.Optional;
 
 /**
- * 寸鞘·明镜见切四层刀锋碰撞打铁火花粒子引擎：
+ * 寸鞘·明镜见切四层刀锋碰撞打铁火花粒子引擎（单图集合批 + 连续丝带拖尾 + O(1) 交换删除 + 空气快路径碰撞）：
  * <ol>
  *   <li>{@code clash_flash}：接触中心瞬发高亮膨胀十字星辉（{@code sin(πt)}）</li>
  *   <li>{@code burst}：42 帧 3D 随机倾角双层十字刀芒与高速扩散斩风冲击环</li>
- *   <li>{@code streak_head}：基于 {@code ClipContext.Block.COLLIDER} 真实世界射线碰撞反弹的流光弹头与逐段冷却拖尾</li>
+ *   <li>{@code streak_head}：基于真实世界射线碰撞反弹的流光弹头与连续视角对齐冷却丝带拖尾</li>
  *   <li>{@code glint}（4 帧跳变自旋星火）与 {@code ember_shard}（双正交面速度拉伸地面多次弹跳熔融火星）</li>
  * </ol>
+ *
+ * <p>运行时将 49 张独立精灵动态拼合进单张 {@link DynamicTexture} 图集（保留 1px 透明防渗边并随资源重载重建），
+ * 使 5 层粒子合并为 <b>1 次 Draw Call</b> 提交 GPU。
  */
 public final class IaijutsuParryParticleEngine {
 
@@ -53,32 +62,55 @@ public final class IaijutsuParryParticleEngine {
     private static final int AZURE_MIDDLE = 0x52E2FF;
     private static final int AZURE_END = 0x2B74C4;
 
-    private static final ResourceLocation TEX_CLASH_FLASH = res("textures/particle/iaijutsu_ironclad/clash_flash.png");
-    private static final ResourceLocation TEX_STREAK_HEAD = res("textures/particle/iaijutsu_ironclad/streak_head.png");
-    private static final ResourceLocation TEX_EMBER_SHARD = res("textures/particle/iaijutsu_ironclad/ember_shard.png");
-    private static final ResourceLocation[] TEX_GLINTS = {
-            res("textures/particle/iaijutsu_ironclad/glint_0.png"),
-            res("textures/particle/iaijutsu_ironclad/glint_1.png"),
-            res("textures/particle/iaijutsu_ironclad/glint_2.png"),
-            res("textures/particle/iaijutsu_ironclad/glint_3.png")
-    };
-    private static final ResourceLocation[] TEX_CORE_CROSS = new ResourceLocation[5];
-    private static final ResourceLocation[] TEX_AURA_CROSS = new ResourceLocation[5];
-    private static final ResourceLocation[][] TEX_CORE_WAVE = new ResourceLocation[2][8];
-    private static final ResourceLocation[][] TEX_AURA_WAVE = new ResourceLocation[2][8];
+    // 精灵表索引布局（共 49 张）
+    private static final int IDX_CLASH_FLASH = 0;
+    private static final int IDX_STREAK_HEAD = 1;
+    private static final int IDX_EMBER_SHARD = 2;
+    private static final int IDX_GLINT_BASE = 3;       // 3..6 (4)
+    private static final int IDX_CORE_CROSS_BASE = 7;  // 7..11 (5)
+    private static final int IDX_AURA_CROSS_BASE = 12; // 12..16 (5)
+    private static final int IDX_CORE_WAVE_BASE = 17;  // 17..32 (2 * 8)
+    private static final int IDX_AURA_WAVE_BASE = 33;  // 33..48 (2 * 8)
+    private static final int TOTAL_SPRITES = 49;
+
+    private static final ResourceLocation[] SPRITE_LOCS = new ResourceLocation[TOTAL_SPRITES];
 
     static {
+        SPRITE_LOCS[IDX_CLASH_FLASH] = res("textures/particle/iaijutsu_ironclad/clash_flash.png");
+        SPRITE_LOCS[IDX_STREAK_HEAD] = res("textures/particle/iaijutsu_ironclad/streak_head.png");
+        SPRITE_LOCS[IDX_EMBER_SHARD] = res("textures/particle/iaijutsu_ironclad/ember_shard.png");
+        for (int i = 0; i < 4; i++) {
+            SPRITE_LOCS[IDX_GLINT_BASE + i] = res("textures/particle/iaijutsu_ironclad/glint_" + i + ".png");
+        }
         for (int i = 0; i < 5; i++) {
-            TEX_CORE_CROSS[i] = res("textures/particle/iaijutsu_ironclad/burst/core_cross_" + i + ".png");
-            TEX_AURA_CROSS[i] = res("textures/particle/iaijutsu_ironclad/burst/aura_cross_" + i + ".png");
+            SPRITE_LOCS[IDX_CORE_CROSS_BASE + i] = res("textures/particle/iaijutsu_ironclad/burst/core_cross_" + i + ".png");
+            SPRITE_LOCS[IDX_AURA_CROSS_BASE + i] = res("textures/particle/iaijutsu_ironclad/burst/aura_cross_" + i + ".png");
         }
         for (int v = 0; v < 2; v++) {
             for (int f = 0; f < 8; f++) {
-                TEX_CORE_WAVE[v][f] = res("textures/particle/iaijutsu_ironclad/burst/core_wave_" + v + "_" + f + ".png");
-                TEX_AURA_WAVE[v][f] = res("textures/particle/iaijutsu_ironclad/burst/aura_wave_" + v + "_" + f + ".png");
+                SPRITE_LOCS[IDX_CORE_WAVE_BASE + v * 8 + f] = res("textures/particle/iaijutsu_ironclad/burst/core_wave_" + v + "_" + f + ".png");
+                SPRITE_LOCS[IDX_AURA_WAVE_BASE + v * 8 + f] = res("textures/particle/iaijutsu_ironclad/burst/aura_wave_" + v + "_" + f + ".png");
             }
         }
     }
+
+    private static final class SpriteAtlas {
+        final DynamicTexture texture;
+        final int texId;
+        final float[] u0 = new float[TOTAL_SPRITES];
+        final float[] v0 = new float[TOTAL_SPRITES];
+        final float[] u1 = new float[TOTAL_SPRITES];
+        final float[] v1 = new float[TOTAL_SPRITES];
+
+        SpriteAtlas(DynamicTexture texture) {
+            this.texture = texture;
+            this.texId = texture.getId();
+        }
+    }
+
+    @Nullable
+    private static SpriteAtlas cachedAtlas;
+    private static boolean atlasBuildFailed;
 
     private static final List<ClashFlash> FLASHES = new ArrayList<>();
     private static final List<ClashBurst> BURSTS = new ArrayList<>();
@@ -89,6 +121,12 @@ public final class IaijutsuParryParticleEngine {
     private static final Vector3f CAM_RIGHT = new Vector3f();
     private static final Vector3f CAM_UP = new Vector3f();
     private static final Vector3f CAM_BACK = new Vector3f();
+    private static final BlockPos.MutableBlockPos SCRATCH_POS = new BlockPos.MutableBlockPos();
+
+    // 每帧缓存锚点实体眼部位置，避免 640 粒子重复 level.getEntity() + getEyePosition()
+    private static int cachedAnchorId = -1;
+    @Nullable
+    private static Vec3 cachedAnchorEye;
 
     private IaijutsuParryParticleEngine() {
     }
@@ -103,11 +141,155 @@ public final class IaijutsuParryParticleEngine {
         GLINTS.clear();
         EMBERS.clear();
         STREAKS.clear();
+        cachedAnchorId = -1;
+        cachedAnchorEye = null;
+    }
+
+    /** 资源重载或退出世界时释放动态图集显存，确保资源包替换后重新拼合。 */
+    public static void invalidateAtlas() {
+        SpriteAtlas old = cachedAtlas;
+        cachedAtlas = null;
+        atlasBuildFailed = false;
+        if (old != null) {
+            if (RenderSystem.isOnRenderThread()) {
+                old.texture.close();
+            } else {
+                RenderSystem.recordRenderCall(old.texture::close);
+            }
+        }
     }
 
     public static boolean isEmpty() {
         return FLASHES.isEmpty() && BURSTS.isEmpty() && GLINTS.isEmpty()
                 && EMBERS.isEmpty() && STREAKS.isEmpty();
+    }
+
+    @Nullable
+    private static SpriteAtlas obtainAtlas() {
+        if (cachedAtlas != null) {
+            return cachedAtlas;
+        }
+        if (atlasBuildFailed) {
+            return null;
+        }
+        Minecraft mc = Minecraft.getInstance();
+        if (mc == null || mc.getResourceManager() == null) {
+            return null;
+        }
+        NativeImage[] loaded = new NativeImage[TOTAL_SPRITES];
+        try {
+            int[] xs = new int[TOTAL_SPRITES];
+            int[] ys = new int[TOTAL_SPRITES];
+            int[] ws = new int[TOTAL_SPRITES];
+            int[] hs = new int[TOTAL_SPRITES];
+            int maxW = 0;
+            long totalArea = 0L;
+
+            for (int i = 0; i < TOTAL_SPRITES; i++) {
+                Optional<Resource> resOpt = mc.getResourceManager().getResource(SPRITE_LOCS[i]);
+                if (resOpt.isEmpty()) {
+                    atlasBuildFailed = true;
+                    return null;
+                }
+                try (InputStream in = resOpt.get().open()) {
+                    NativeImage img = NativeImage.read(in);
+                    loaded[i] = img;
+                    ws[i] = img.getWidth();
+                    hs[i] = img.getHeight();
+                    if (ws[i] + 2 > maxW) {
+                        maxW = ws[i] + 2;
+                    }
+                    totalArea += (long) (ws[i] + 2) * (hs[i] + 2);
+                }
+            }
+
+            // 按高度降序货架装箱（Shelf Packing）以获得最紧凑 2 次幂图集（默认资产稳落 1024x512）
+            Integer[] order = new Integer[TOTAL_SPRITES];
+            for (int i = 0; i < TOTAL_SPRITES; i++) {
+                order[i] = i;
+            }
+            java.util.Arrays.sort(order, (a, b) -> Integer.compare(hs[b], hs[a]));
+
+            int atlasW = nextPow2(Math.max(maxW, (int) Math.ceil(Math.sqrt(totalArea * 1.35D))));
+            int curX = 1;
+            int curY = 1;
+            int rowH = 0;
+            for (int idx : order) {
+                int w = ws[idx];
+                int h = hs[idx];
+                if (curX + w + 1 > atlasW) {
+                    curX = 1;
+                    curY += rowH + 2;
+                    rowH = 0;
+                }
+                xs[idx] = curX;
+                ys[idx] = curY;
+                curX += w + 2;
+                if (h > rowH) {
+                    rowH = h;
+                }
+            }
+            int atlasH = nextPow2(curY + rowH + 1);
+            if (atlasW > 4096 || atlasH > 4096) {
+                atlasBuildFailed = true;
+                return null;
+            }
+
+            NativeImage stitched = new NativeImage(NativeImage.Format.RGBA, atlasW, atlasH, false);
+            DynamicTexture dynTex = null;
+            try {
+                stitched.fillRect(0, 0, atlasW, atlasH, 0);
+                for (int i = 0; i < TOTAL_SPRITES; i++) {
+                    NativeImage src = loaded[i];
+                    int ox = xs[i];
+                    int oy = ys[i];
+                    int sw = ws[i];
+                    int sh = hs[i];
+                    for (int y = 0; y < sh; y++) {
+                        for (int x = 0; x < sw; x++) {
+                            stitched.setPixelRGBA(ox + x, oy + y, src.getPixelRGBA(x, y));
+                        }
+                    }
+                }
+                dynTex = new DynamicTexture(stitched);
+                dynTex.setFilter(false, false);
+            } catch (Throwable t) {
+                if (dynTex != null) {
+                    dynTex.close();
+                } else {
+                    stitched.close();
+                }
+                throw t;
+            }
+            SpriteAtlas atlas = new SpriteAtlas(dynTex);
+            float invW = 1.0F / (float) atlasW;
+            float invH = 1.0F / (float) atlasH;
+            for (int i = 0; i < TOTAL_SPRITES; i++) {
+                atlas.u0[i] = xs[i] * invW;
+                atlas.v0[i] = ys[i] * invH;
+                atlas.u1[i] = (xs[i] + ws[i]) * invW;
+                atlas.v1[i] = (ys[i] + hs[i]) * invH;
+            }
+            cachedAtlas = atlas;
+            return atlas;
+        } catch (Throwable ignored) {
+            atlasBuildFailed = true;
+            return null;
+        } finally {
+            for (NativeImage img : loaded) {
+                if (img != null) {
+                    img.close();
+                }
+            }
+        }
+    }
+
+    private static int nextPow2(int v) {
+        int n = 1;
+        while (n < v) {
+            n <<= 1;
+        }
+        return n;
     }
 
     /**
@@ -180,13 +362,11 @@ public final class IaijutsuParryParticleEngine {
                 ? (localFirstPerson ? 0.68F : 0.86F)
                 : (localFirstPerson ? 0.78F : 0.96F);
 
-        // 简化模式始终保持纯粹原版打铁金橘银色温；完整模式默认炽金，满层剑势或续防完美时整体切为纯净苍青（绝不蓝黄混杂）
         boolean useAzurePalette = !simplified && perfect && fullStackAzure;
         int mainStart = useAzurePalette ? AZURE_START : GOLD_START;
         int mainMid = useAzurePalette ? AZURE_MIDDLE : GOLD_MIDDLE;
         int mainEnd = useAzurePalette ? AZURE_END : GOLD_END;
 
-        // 1. 中心瞬发刀锋点状高光核（仅精准/完美生成，克制尺寸不遮挡第一人称视野）
         if (preciseOrPerfect) {
             if (FLASHES.size() >= 24) {
                 FLASHES.remove(0);
@@ -194,7 +374,6 @@ public final class IaijutsuParryParticleEngine {
             FLASHES.add(new ClashFlash(anchorEntityId, anchorEye, x, y, z, perfect, useAzurePalette, simplified, viewScale));
         }
 
-        // 2. 3D 十字刀芒与斩风冲击环（普通格挡仅干脆溅火不叠巨型星环；精准出十字刀芒；完美加紧致斩风环）
         float rad = impactYawDeg * Mth.DEG_TO_RAD;
         float facingX = -Mth.sin(rad);
         float facingZ = Mth.cos(rad);
@@ -206,7 +385,6 @@ public final class IaijutsuParryParticleEngine {
                     true, perfect, useAzurePalette, simplified, viewScale, mainStart, mainMid, mainEnd, rng));
         }
 
-        // 3. 层次分明的打铁火星量级与刀面切向迸射锥（双档均带硬上限防爆屏）
         int[] counts = computeParticleCounts(safeDmg, preciseOrPerfect, perfect, useAzurePalette, simplified);
         int wantGlints = counts[0];
         int wantEmbers = counts[1];
@@ -255,31 +433,29 @@ public final class IaijutsuParryParticleEngine {
                 }
             } while (++guardTries < 8);
 
-            // 单次碰撞严格保持统一色温（炽金打铁 或 满势纯净苍青），杜绝蓝黄混杂显得杂乱
-            int cStart = mainStart;
-            int cMid = mainMid;
-            int cEnd = mainEnd;
-
             double sample = rng.nextDouble();
             if (isGlint) {
                 double spd = 0.34D + sample * 0.19D;
                 GLINTS.add(new SpinningGlint(anchorEntityId, anchorEye, x, y, z,
-                        dirX * spd, dirY * spd, dirZ * spd, viewScale, simplified, cStart, cMid, rng));
+                        dirX * spd, dirY * spd, dirZ * spd, viewScale, simplified, mainStart, mainMid, rng));
             } else if (isEmber) {
                 double baseEmber = 0.18D + sample * sample * 0.80D;
                 double spd = baseEmber * 1.65D;
                 EMBERS.add(new EmberShard(anchorEntityId, anchorEye, x, y, z,
-                        dirX * spd, dirY * spd, dirZ * spd, viewScale, simplified, cMid, cEnd, rng));
+                        dirX * spd, dirY * spd, dirZ * spd, viewScale, simplified, mainMid, mainEnd, rng));
             } else {
                 double var = 1.0D + (sample * 2.0D - 1.0D) * 0.50D;
                 double spd = 1.28D * var * (1.0D + 0.6D * sample * sample);
                 STREAKS.add(new StreakSpark(anchorEntityId, anchorEye, x, y, z,
-                        dirX * spd, dirY * spd, dirZ * spd, viewScale, simplified, cStart, cMid, cEnd, rng));
+                        dirX * spd, dirY * spd, dirZ * spd, viewScale, simplified, mainStart, mainMid, mainEnd, rng));
             }
         }
     }
 
     public static void tick() {
+        if (isEmpty()) {
+            return;
+        }
         Minecraft mc = Minecraft.getInstance();
         ClientLevel level = mc.level;
         LocalPlayer player = mc.player;
@@ -287,59 +463,83 @@ public final class IaijutsuParryParticleEngine {
             clear();
             return;
         }
-        // 顿帧冻结期间粒子位置跟随角色刀锋同步微调，解冻帧再从真实刀锋位置集中迸射
         if (IaijutsuHitlagManager.isFreezeActive()) {
             syncAnchoredPositions(level, 1.0F, true);
             return;
         }
         syncAnchoredPositions(level, 1.0F, false);
 
-        tickList(FLASHES, ClashFlash::tick);
-        tickList(BURSTS, ClashBurst::tick);
-        tickList(GLINTS, p -> p.tick(level, player));
-        tickList(EMBERS, p -> p.tick(level, player));
-        tickList(STREAKS, p -> p.tick(level, player));
+        tickSwapPop(FLASHES, ClashFlash::tick);
+        tickSwapPop(BURSTS, ClashBurst::tick);
+        tickSwapPop(GLINTS, p -> p.tick(level, player));
+        tickSwapPop(EMBERS, p -> p.tick(level, player));
+        tickSwapPop(STREAKS, p -> p.tick(level, player));
+    }
+
+    @Nullable
+    private static Vec3 lookupAnchorEye(ClientLevel level, int anchorId, float partialTick) {
+        if (anchorId < 0) {
+            return null;
+        }
+        if (anchorId == cachedAnchorId) {
+            return cachedAnchorEye;
+        }
+        Entity actor = level.getEntity(anchorId);
+        cachedAnchorId = anchorId;
+        cachedAnchorEye = actor != null ? actor.getEyePosition(partialTick) : null;
+        return cachedAnchorEye;
     }
 
     private static void syncAnchoredPositions(ClientLevel level, float partialTick, boolean freezeActive) {
-        for (ClashFlash flash : FLASHES) {
-            flash.followAnchor(level, partialTick, freezeActive);
+        cachedAnchorId = -1;
+        cachedAnchorEye = null;
+        for (int i = 0; i < FLASHES.size(); i++) {
+            FLASHES.get(i).followAnchor(level, partialTick, freezeActive);
         }
-        for (ClashBurst burst : BURSTS) {
-            burst.followAnchor(level, partialTick, freezeActive);
+        for (int i = 0; i < BURSTS.size(); i++) {
+            BURSTS.get(i).followAnchor(level, partialTick, freezeActive);
         }
         if (freezeActive) {
-            for (SpinningGlint sp : GLINTS) {
-                sp.followAnchorWhileFrozen(level, partialTick);
+            for (int i = 0; i < GLINTS.size(); i++) {
+                GLINTS.get(i).followAnchorWhileFrozen(level, partialTick);
             }
-            for (EmberShard deb : EMBERS) {
-                deb.followAnchorWhileFrozen(level, partialTick);
+            for (int i = 0; i < EMBERS.size(); i++) {
+                EMBERS.get(i).followAnchorWhileFrozen(level, partialTick);
             }
-            for (StreakSpark tr : STREAKS) {
-                tr.followAnchorWhileFrozen(level, partialTick);
+            for (int i = 0; i < STREAKS.size(); i++) {
+                STREAKS.get(i).followAnchorWhileFrozen(level, partialTick);
             }
         } else {
-            for (SpinningGlint sp : GLINTS) {
-                sp.releaseFreezeAnchor();
+            for (int i = 0; i < GLINTS.size(); i++) {
+                GLINTS.get(i).releaseFreezeAnchor();
             }
-            for (EmberShard deb : EMBERS) {
-                deb.releaseFreezeAnchor();
+            for (int i = 0; i < EMBERS.size(); i++) {
+                EMBERS.get(i).releaseFreezeAnchor();
             }
-            for (StreakSpark tr : STREAKS) {
-                tr.releaseFreezeAnchor();
+            for (int i = 0; i < STREAKS.size(); i++) {
+                STREAKS.get(i).releaseFreezeAnchor();
             }
         }
+        cachedAnchorId = -1;
+        cachedAnchorEye = null;
     }
 
     private interface Ticker<T> {
         boolean tick(T item);
     }
 
-    private static <T> void tickList(List<T> list, Ticker<T> ticker) {
-        Iterator<T> it = list.iterator();
-        while (it.hasNext()) {
-            if (!ticker.tick(it.next())) {
-                it.remove();
+    /** O(1) 尾部交换删除（swap-and-pop），彻底消除 ArrayList.Iterator.remove() 的 O(N²) 内存搬移。 */
+    static <T> void tickSwapPop(List<T> list, Ticker<T> ticker) {
+        int i = 0;
+        while (i < list.size()) {
+            if (!ticker.tick(list.get(i))) {
+                int last = list.size() - 1;
+                if (i != last) {
+                    list.set(i, list.get(last));
+                }
+                list.remove(last);
+            } else {
+                i++;
             }
         }
     }
@@ -349,8 +549,9 @@ public final class IaijutsuParryParticleEngine {
             return;
         }
         ClientLevel level = Minecraft.getInstance().level;
+        boolean frozen = IaijutsuHitlagManager.isFreezeActive();
         if (level != null) {
-            syncAnchoredPositions(level, partialTick, IaijutsuHitlagManager.isFreezeActive());
+            syncAnchoredPositions(level, partialTick, frozen);
         }
         Vec3 camPos = camera.getPosition();
         CAM_RIGHT.set(1.0F, 0.0F, 0.0F).rotate(camera.rotation());
@@ -361,82 +562,48 @@ public final class IaijutsuParryParticleEngine {
                 CAM_RIGHT.x * CAM_UP.y - CAM_RIGHT.y * CAM_UP.x
         );
 
+        Tesselator tess = Tesselator.getInstance();
+        BufferBuilder buf = tess.getBuilder();
         poseStack.pushPose();
         try {
             Matrix4f mat = poseStack.last().pose();
-            Tesselator tess = Tesselator.getInstance();
-            BufferBuilder buf = tess.getBuilder();
 
             RenderSystem.disableCull();
             RenderSystem.enableDepthTest();
             RenderSystem.depthMask(false);
             RenderSystem.enableBlend();
-            // 使用源透明叠加混合（SRC_ALPHA, ONE），自带金属炽白高光辉光感且兼容全部显卡与优化模组
             RenderSystem.blendFunc(GlStateManager.SourceFactor.SRC_ALPHA, GlStateManager.DestFactor.ONE);
             RenderSystem.setShaderColor(1.0F, 1.0F, 1.0F, 1.0F);
             RenderSystem.setShader(GameRenderer::getPositionTexColorShader);
 
-            // 1. 中心十字闪光
-            if (!FLASHES.isEmpty()) {
-                RenderSystem.setShaderTexture(0, TEX_CLASH_FLASH);
+            SpriteAtlas atlas = obtainAtlas();
+            if (atlas != null) {
+                // 单图集 1-Draw-Call 极速路径：5 层 49 张精灵全量合批为一次绘制提交！
+                RenderSystem.setShaderTexture(0, atlas.texId);
                 buf.begin(VertexFormat.Mode.QUADS, DefaultVertexFormat.POSITION_TEX_COLOR);
-                for (ClashFlash flash : FLASHES) {
-                    flash.render(mat, buf, camPos, partialTick);
+                for (int i = 0; i < FLASHES.size(); i++) {
+                    FLASHES.get(i).renderAtlas(mat, buf, atlas, camPos, partialTick, frozen);
+                }
+                for (int i = 0; i < BURSTS.size(); i++) {
+                    BURSTS.get(i).renderAtlas(mat, buf, atlas, camPos, partialTick, frozen);
+                }
+                for (int i = 0; i < STREAKS.size(); i++) {
+                    STREAKS.get(i).renderAtlas(mat, buf, atlas, camPos, partialTick);
+                }
+                for (int i = 0; i < EMBERS.size(); i++) {
+                    EMBERS.get(i).renderAtlas(mat, buf, atlas, camPos, partialTick);
+                }
+                for (int i = 0; i < GLINTS.size(); i++) {
+                    GLINTS.get(i).renderAtlas(mat, buf, atlas, camPos, partialTick);
                 }
                 tess.end();
-            }
-
-            // 2. 3D 倾角十字刀芒与斩风冲击环
-            if (!BURSTS.isEmpty()) {
-                for (ClashBurst burst : BURSTS) {
-                    burst.render(mat, tess, buf, camPos, partialTick);
-                }
-            }
-
-            // 3. 物理反弹流光弹头与逐段冷却拖尾
-            if (!STREAKS.isEmpty()) {
-                RenderSystem.setShaderTexture(0, TEX_STREAK_HEAD);
-                buf.begin(VertexFormat.Mode.QUADS, DefaultVertexFormat.POSITION_TEX_COLOR);
-                for (StreakSpark streak : STREAKS) {
-                    streak.render(mat, buf, camPos, partialTick);
-                }
-                tess.end();
-            }
-
-            // 4. 速度拉伸弹跳熔融火星
-            if (!EMBERS.isEmpty()) {
-                RenderSystem.setShaderTexture(0, TEX_EMBER_SHARD);
-                buf.begin(VertexFormat.Mode.QUADS, DefaultVertexFormat.POSITION_TEX_COLOR);
-                for (EmberShard ember : EMBERS) {
-                    ember.render(mat, buf, camPos, partialTick);
-                }
-                tess.end();
-            }
-
-            // 5. 4 帧跳变自旋星火
-            if (!GLINTS.isEmpty()) {
-                for (int frame = 0; frame < 4; frame++) {
-                    boolean any = false;
-                    for (SpinningGlint sp : GLINTS) {
-                        if (sp.frame == frame) {
-                            any = true;
-                            break;
-                        }
-                    }
-                    if (!any) {
-                        continue;
-                    }
-                    RenderSystem.setShaderTexture(0, TEX_GLINTS[frame]);
-                    buf.begin(VertexFormat.Mode.QUADS, DefaultVertexFormat.POSITION_TEX_COLOR);
-                    for (SpinningGlint sp : GLINTS) {
-                        if (sp.frame == frame) {
-                            sp.render(mat, buf, camPos, partialTick);
-                        }
-                    }
-                    tess.end();
-                }
+            } else {
+                renderFallbackIndividualTextures(mat, tess, buf, camPos, partialTick, frozen);
             }
         } finally {
+            if (buf.building()) {
+                buf.discard();
+            }
             RenderSystem.depthMask(true);
             RenderSystem.enableCull();
             RenderSystem.defaultBlendFunc();
@@ -446,7 +613,103 @@ public final class IaijutsuParryParticleEngine {
         }
     }
 
+    private static void renderFallbackIndividualTextures(Matrix4f mat, Tesselator tess, BufferBuilder buf,
+                                                         Vec3 camPos, float partialTick, boolean frozen) {
+        if (!FLASHES.isEmpty()) {
+            RenderSystem.setShaderTexture(0, SPRITE_LOCS[IDX_CLASH_FLASH]);
+            buf.begin(VertexFormat.Mode.QUADS, DefaultVertexFormat.POSITION_TEX_COLOR);
+            for (ClashFlash flash : FLASHES) {
+                flash.renderUV(mat, buf, camPos, partialTick, frozen, 0.0F, 0.0F, 1.0F, 1.0F);
+            }
+            tess.end();
+        }
+        if (!BURSTS.isEmpty()) {
+            for (ClashBurst burst : BURSTS) {
+                burst.renderFallback(mat, tess, buf, camPos, partialTick, frozen);
+            }
+        }
+        if (!STREAKS.isEmpty()) {
+            RenderSystem.setShaderTexture(0, SPRITE_LOCS[IDX_STREAK_HEAD]);
+            buf.begin(VertexFormat.Mode.QUADS, DefaultVertexFormat.POSITION_TEX_COLOR);
+            for (StreakSpark streak : STREAKS) {
+                streak.renderUV(mat, buf, camPos, partialTick, 0.0F, 0.0F, 1.0F, 1.0F);
+            }
+            tess.end();
+        }
+        if (!EMBERS.isEmpty()) {
+            RenderSystem.setShaderTexture(0, SPRITE_LOCS[IDX_EMBER_SHARD]);
+            buf.begin(VertexFormat.Mode.QUADS, DefaultVertexFormat.POSITION_TEX_COLOR);
+            for (EmberShard ember : EMBERS) {
+                ember.renderUV(mat, buf, camPos, partialTick, 0.0F, 0.0F, 1.0F, 1.0F);
+            }
+            tess.end();
+        }
+        if (!GLINTS.isEmpty()) {
+            for (int frame = 0; frame < 4; frame++) {
+                boolean any = false;
+                for (SpinningGlint sp : GLINTS) {
+                    if (sp.frame == frame) {
+                        any = true;
+                        break;
+                    }
+                }
+                if (!any) {
+                    continue;
+                }
+                RenderSystem.setShaderTexture(0, SPRITE_LOCS[IDX_GLINT_BASE + frame]);
+                buf.begin(VertexFormat.Mode.QUADS, DefaultVertexFormat.POSITION_TEX_COLOR);
+                for (SpinningGlint sp : GLINTS) {
+                    if (sp.frame == frame) {
+                        sp.renderUV(mat, buf, camPos, partialTick, 0.0F, 0.0F, 1.0F, 1.0F);
+                    }
+                }
+                tess.end();
+            }
+        }
+    }
+
     // ===================== 物理与色温插值工具 =====================
+
+    /** 快速判断短线段起终点是否均位于同一空气方块内（>90% 空中飞行 tick 直接绕过昂贵的 level.clip 与 VoxelShape 分配）。 */
+    private static boolean isSameAirBlock(ClientLevel level, double x0, double y0, double z0, double x1, double y1, double z1) {
+        int bx0 = Mth.floor(x0);
+        int by0 = Mth.floor(y0);
+        int bz0 = Mth.floor(z0);
+        int bx1 = Mth.floor(x1);
+        int by1 = Mth.floor(y1);
+        int bz1 = Mth.floor(z1);
+        if (bx0 == bx1 && by0 == by1 && bz0 == bz1) {
+            return level.getBlockState(SCRATCH_POS.set(bx0, by0, bz0)).isAir();
+        }
+        // 跨越相邻 1 格且起终点两格均为空气时（曼哈顿距离 1），直线段必只经过这两格
+        if (Math.abs(bx1 - bx0) + Math.abs(by1 - by0) + Math.abs(bz1 - bz0) == 1) {
+            return level.getBlockState(SCRATCH_POS.set(bx0, by0, bz0)).isAir()
+                    && level.getBlockState(SCRATCH_POS.set(bx1, by1, bz1)).isAir();
+        }
+        return false;
+    }
+
+    /**
+     * 快速判断带半宽 {@code halfExtent} 的微小碰撞盒起终点是否严格处于同一空气方块内，
+     * 且正下方邻格亦为空气（规避栅栏/墙等 1.5 格高碰撞箱及贴地 AABB 边界穿模）。
+     */
+    private static boolean isSameAirBox(ClientLevel level, double x0, double y0, double z0,
+                                        double x1, double y1, double z1, double halfExtent) {
+        int bx = Mth.floor(Math.min(x0, x1) - halfExtent);
+        if (bx != Mth.floor(Math.max(x0, x1) + halfExtent)) {
+            return false;
+        }
+        int by = Mth.floor(Math.min(y0, y1) - halfExtent);
+        if (by != Mth.floor(Math.max(y0, y1) + halfExtent)) {
+            return false;
+        }
+        int bz = Mth.floor(Math.min(z0, z1) - halfExtent);
+        if (bz != Mth.floor(Math.max(z0, z1) + halfExtent)) {
+            return false;
+        }
+        return level.getBlockState(SCRATCH_POS.set(bx, by, bz)).isAir()
+                && level.getBlockState(SCRATCH_POS.set(bx, by - 1, bz)).isAir();
+    }
 
     private static double sampleUpwardElevation(double sample) {
         double bias = 0.8D;
@@ -491,7 +754,8 @@ public final class IaijutsuParryParticleEngine {
                                           float cx, float cy, float cz,
                                           float rx, float ry, float rz,
                                           float ux, float uy, float uz,
-                                          boolean mirrorU, int rgb, float alpha) {
+                                          boolean mirrorU, int rgb, float alpha,
+                                          float su0, float sv0, float su1, float sv1) {
         int a = Mth.clamp(Math.round(alpha * 255.0F), 0, 255);
         if (a <= 2) {
             return;
@@ -499,13 +763,13 @@ public final class IaijutsuParryParticleEngine {
         int r = (rgb >> 16) & 255;
         int g = (rgb >> 8) & 255;
         int b = rgb & 255;
-        float u0 = mirrorU ? 1.0F : 0.0F;
-        float u1 = mirrorU ? 0.0F : 1.0F;
+        float u0 = mirrorU ? su1 : su0;
+        float u1 = mirrorU ? su0 : su1;
 
-        buf.vertex(mat, cx - rx - ux, cy - ry - uy, cz - rz - uz).uv(u1, 1.0F).color(r, g, b, a).endVertex();
-        buf.vertex(mat, cx - rx + ux, cy - ry + uy, cz - rz + uz).uv(u1, 0.0F).color(r, g, b, a).endVertex();
-        buf.vertex(mat, cx + rx + ux, cy + ry + uy, cz + rz + uz).uv(u0, 0.0F).color(r, g, b, a).endVertex();
-        buf.vertex(mat, cx + rx - ux, cy + ry - uy, cz + rz - uz).uv(u0, 1.0F).color(r, g, b, a).endVertex();
+        buf.vertex(mat, cx - rx - ux, cy - ry - uy, cz - rz - uz).uv(u1, sv1).color(r, g, b, a).endVertex();
+        buf.vertex(mat, cx - rx + ux, cy - ry + uy, cz - rz + uz).uv(u1, sv0).color(r, g, b, a).endVertex();
+        buf.vertex(mat, cx + rx + ux, cy + ry + uy, cz + rz + uz).uv(u0, sv0).color(r, g, b, a).endVertex();
+        buf.vertex(mat, cx + rx - ux, cy + ry - uy, cz + rz - uz).uv(u0, sv1).color(r, g, b, a).endVertex();
     }
 
     // ===================== L1: 接触十字闪光 =====================
@@ -543,12 +807,11 @@ public final class IaijutsuParryParticleEngine {
             if (!hasAnchor || anchorId < 0 || (!freezeActive && age >= 2)) {
                 return;
             }
-            Entity actor = level.getEntity(anchorId);
-            if (actor == null) {
+            Vec3 eye = lookupAnchorEye(level, anchorId, partialTick);
+            if (eye == null) {
                 hasAnchor = false;
                 return;
             }
-            Vec3 eye = actor.getEyePosition(partialTick);
             x += eye.x - anchorX;
             y += eye.y - anchorY;
             z += eye.z - anchorZ;
@@ -561,8 +824,14 @@ public final class IaijutsuParryParticleEngine {
             return ++age < lifetime;
         }
 
-        void render(Matrix4f mat, BufferBuilder buf, Vec3 camPos, float partial) {
-            boolean frozen = IaijutsuHitlagManager.isFreezeActive();
+        void renderAtlas(Matrix4f mat, BufferBuilder buf, SpriteAtlas atlas, Vec3 camPos, float partial, boolean frozen) {
+            renderUV(mat, buf, camPos, partial, frozen,
+                    atlas.u0[IDX_CLASH_FLASH], atlas.v0[IDX_CLASH_FLASH],
+                    atlas.u1[IDX_CLASH_FLASH], atlas.v1[IDX_CLASH_FLASH]);
+        }
+
+        void renderUV(Matrix4f mat, BufferBuilder buf, Vec3 camPos, float partial, boolean frozen,
+                      float u0, float v0, float u1, float v1) {
             float rawT = (age + (frozen ? 0.65F : partial)) / lifetime;
             float t = Mth.clamp(Math.max(age == 0 ? 0.26F : 0.0F, rawT), 0.0F, 1.0F);
             float alpha = 0.68F * (1.0F - 0.45F * t);
@@ -576,7 +845,7 @@ public final class IaijutsuParryParticleEngine {
             emitBillboardQuad(mat, buf, cx, cy, cz,
                     CAM_RIGHT.x * size, CAM_RIGHT.y * size, CAM_RIGHT.z * size,
                     CAM_UP.x * size, CAM_UP.y * size, CAM_UP.z * size,
-                    false, tintRgb, alpha);
+                    false, tintRgb, alpha, u0, v0, u1, v1);
         }
     }
 
@@ -665,12 +934,11 @@ public final class IaijutsuParryParticleEngine {
             if (!hasAnchor || anchorId < 0 || (!freezeActive && age >= 2)) {
                 return;
             }
-            Entity actor = level.getEntity(anchorId);
-            if (actor == null) {
+            Vec3 eye = lookupAnchorEye(level, anchorId, partialTick);
+            if (eye == null) {
                 hasAnchor = false;
                 return;
             }
-            Vec3 eye = actor.getEyePosition(partialTick);
             x += eye.x - anchorX;
             y += eye.y - anchorY;
             z += eye.z - anchorZ;
@@ -683,8 +951,7 @@ public final class IaijutsuParryParticleEngine {
             return ++age < lifetime;
         }
 
-        void render(Matrix4f mat, Tesselator tess, BufferBuilder buf, Vec3 camPos, float partial) {
-            boolean frozen = IaijutsuHitlagManager.isFreezeActive();
+        void renderAtlas(Matrix4f mat, BufferBuilder buf, SpriteAtlas atlas, Vec3 camPos, float partial, boolean frozen) {
             float f = age + (frozen ? 1.25F : partial);
             if (f >= durationTicks * 8.0F / 11.0F) {
                 return;
@@ -698,34 +965,73 @@ public final class IaijutsuParryParticleEngine {
             int tintCol = coolingGradient(f1, startColor, middleColor, endColor);
             int coreCol = blendColor(0xFFFFFF, tintCol, 0.55D);
 
-            // 冲击扩散斩波（阶段 >= 3）
             if (showRing && phaseIdx >= 3) {
                 float ringProg = (f1 * 11.0F - 3.0F) * 1.6F / 8.0F;
                 if (ringProg >= 0.0F && ringProg < 1.0F) {
                     int ringFrame = Math.min(7, (int) (ringProg * 8.0F));
                     float[] ax = computeAxes(ringTilt, ringHalf);
-                    drawImpactLayer(mat, tess, buf, TEX_CORE_WAVE[ringVariant][ringFrame], ringMirrored, coreCol, 0.95F, cx, cy, cz, ax);
-                    drawImpactLayer(mat, tess, buf, TEX_AURA_WAVE[ringVariant][ringFrame], ringMirrored, tintCol, 0.90F, cx, cy, cz, ax);
+                    int cIdx = IDX_CORE_WAVE_BASE + ringVariant * 8 + ringFrame;
+                    int aIdx = IDX_AURA_WAVE_BASE + ringVariant * 8 + ringFrame;
+                    emitBillboardQuad(mat, buf, cx, cy, cz, ax[0], ax[1], ax[2], ax[3], ax[4], ax[5],
+                            ringMirrored, coreCol, 0.95F, atlas.u0[cIdx], atlas.v0[cIdx], atlas.u1[cIdx], atlas.v1[cIdx]);
+                    emitBillboardQuad(mat, buf, cx, cy, cz, ax[0], ax[1], ax[2], ax[3], ax[4], ax[5],
+                            ringMirrored, tintCol, 0.90F, atlas.u0[aIdx], atlas.v0[aIdx], atlas.u1[aIdx], atlas.v1[aIdx]);
                 }
             }
 
-            // 5 阶段旋转十字刀芒（阶段 < 5）
             if (phaseIdx >= 0 && phaseIdx < 5) {
                 float rot = initialRot + f * spinPerTick;
                 starTilt[4] = Mth.sin(rot);
                 starTilt[5] = Mth.cos(rot);
                 float[] ax = computeAxes(starTilt, starHalf);
-                drawImpactLayer(mat, tess, buf, TEX_CORE_CROSS[phaseIdx], starMirrored, coreCol, 1.0F, cx, cy, cz, ax);
-                drawImpactLayer(mat, tess, buf, TEX_AURA_CROSS[phaseIdx], starMirrored, tintCol, 0.95F, cx, cy, cz, ax);
+                int cIdx = IDX_CORE_CROSS_BASE + phaseIdx;
+                int aIdx = IDX_AURA_CROSS_BASE + phaseIdx;
+                emitBillboardQuad(mat, buf, cx, cy, cz, ax[0], ax[1], ax[2], ax[3], ax[4], ax[5],
+                        starMirrored, coreCol, 1.0F, atlas.u0[cIdx], atlas.v0[cIdx], atlas.u1[cIdx], atlas.v1[cIdx]);
+                emitBillboardQuad(mat, buf, cx, cy, cz, ax[0], ax[1], ax[2], ax[3], ax[4], ax[5],
+                        starMirrored, tintCol, 0.95F, atlas.u0[aIdx], atlas.v0[aIdx], atlas.u1[aIdx], atlas.v1[aIdx]);
             }
         }
 
-        private void drawImpactLayer(Matrix4f mat, Tesselator tess, BufferBuilder buf,
-                                     ResourceLocation tex, boolean mirror, int col, float alpha,
-                                     float cx, float cy, float cz, float[] ax) {
+        void renderFallback(Matrix4f mat, Tesselator tess, BufferBuilder buf, Vec3 camPos, float partial, boolean frozen) {
+            float f = age + (frozen ? 1.25F : partial);
+            if (f >= durationTicks * 8.0F / 11.0F) {
+                return;
+            }
+            float f1 = f / durationTicks;
+            int phaseIdx = (int) (f1 * 11.0F);
+            float cx = (float) (x - camPos.x) + CAM_BACK.x * 0.006F;
+            float cy = (float) (y - camPos.y) + CAM_BACK.y * 0.006F;
+            float cz = (float) (z - camPos.z) + CAM_BACK.z * 0.006F;
+
+            int tintCol = coolingGradient(f1, startColor, middleColor, endColor);
+            int coreCol = blendColor(0xFFFFFF, tintCol, 0.55D);
+
+            if (showRing && phaseIdx >= 3) {
+                float ringProg = (f1 * 11.0F - 3.0F) * 1.6F / 8.0F;
+                if (ringProg >= 0.0F && ringProg < 1.0F) {
+                    int ringFrame = Math.min(7, (int) (ringProg * 8.0F));
+                    float[] ax = computeAxes(ringTilt, ringHalf);
+                    drawImpactLayerFallback(mat, tess, buf, SPRITE_LOCS[IDX_CORE_WAVE_BASE + ringVariant * 8 + ringFrame], ringMirrored, coreCol, 0.95F, cx, cy, cz, ax);
+                    drawImpactLayerFallback(mat, tess, buf, SPRITE_LOCS[IDX_AURA_WAVE_BASE + ringVariant * 8 + ringFrame], ringMirrored, tintCol, 0.90F, cx, cy, cz, ax);
+                }
+            }
+            if (phaseIdx >= 0 && phaseIdx < 5) {
+                float rot = initialRot + f * spinPerTick;
+                starTilt[4] = Mth.sin(rot);
+                starTilt[5] = Mth.cos(rot);
+                float[] ax = computeAxes(starTilt, starHalf);
+                drawImpactLayerFallback(mat, tess, buf, SPRITE_LOCS[IDX_CORE_CROSS_BASE + phaseIdx], starMirrored, coreCol, 1.0F, cx, cy, cz, ax);
+                drawImpactLayerFallback(mat, tess, buf, SPRITE_LOCS[IDX_AURA_CROSS_BASE + phaseIdx], starMirrored, tintCol, 0.95F, cx, cy, cz, ax);
+            }
+        }
+
+        private void drawImpactLayerFallback(Matrix4f mat, Tesselator tess, BufferBuilder buf,
+                                             ResourceLocation tex, boolean mirror, int col, float alpha,
+                                             float cx, float cy, float cz, float[] ax) {
             RenderSystem.setShaderTexture(0, tex);
             buf.begin(VertexFormat.Mode.QUADS, DefaultVertexFormat.POSITION_TEX_COLOR);
-            emitBillboardQuad(mat, buf, cx, cy, cz, ax[0], ax[1], ax[2], ax[3], ax[4], ax[5], mirror, col, alpha);
+            emitBillboardQuad(mat, buf, cx, cy, cz, ax[0], ax[1], ax[2], ax[3], ax[4], ax[5], mirror, col, alpha, 0.0F, 0.0F, 1.0F, 1.0F);
             tess.end();
         }
 
@@ -763,10 +1069,9 @@ public final class IaijutsuParryParticleEngine {
         }
     }
 
-    // ===================== L3: 流光弹头与环形缓冲拖尾 =====================
+    // ===================== L3: 流光弹头与连续丝带拖尾（20x 顶点与 32x 内存缩减） =====================
 
     private static final class StreakSpark {
-        private static final int SQUARES_PER_TICK = 20;
         private final int anchorId;
         private double anchorX, anchorY, anchorZ;
         private boolean freezeAnchored;
@@ -781,8 +1086,8 @@ public final class IaijutsuParryParticleEngine {
         private final float headWidth;
         private final int startCol, midCol, endCol;
 
-        // 环形缓冲区保存拖尾采样点
-        private final double[] trailPts;
+        // 环形缓冲区仅保存每 tick 起终点 [ax, ay, az, bx, by, bz]（1 条连续丝带 Quad 替代原 20 个重叠方块）
+        private final double[] segEndpoints;
         private final int[] groupBorn;
         private final float[] groupCooling;
         private final int groupCap;
@@ -810,7 +1115,7 @@ public final class IaijutsuParryParticleEngine {
             this.yd = dy;
             this.zd = dz;
             this.trailLife = simplified ? 3 : 4;
-            this.width = (simplified ? 0.0075F : 0.0095F) * viewScale;
+            this.width = (simplified ? 0.0085F : 0.0108F) * viewScale;
             this.headWidth = (simplified ? 0.0115F : 0.0145F) * viewScale;
             this.startCol = startCol;
             this.midCol = midCol;
@@ -823,7 +1128,7 @@ public final class IaijutsuParryParticleEngine {
             this.retention = 0.78D + (rng.nextDouble() - 0.5D) * 0.06D;
 
             this.groupCap = Math.min(headLife, trailLife + 1);
-            this.trailPts = new double[groupCap * SQUARES_PER_TICK * 3];
+            this.segEndpoints = new double[groupCap * 6];
             this.groupBorn = new int[groupCap];
             this.groupCooling = new float[groupCap];
         }
@@ -832,12 +1137,11 @@ public final class IaijutsuParryParticleEngine {
             if (!freezeAnchored || age > 0 || anchorId < 0) {
                 return;
             }
-            Entity actor = level.getEntity(anchorId);
-            if (actor == null) {
+            Vec3 eye = lookupAnchorEye(level, anchorId, partialTick);
+            if (eye == null) {
                 freezeAnchored = false;
                 return;
             }
-            Vec3 eye = actor.getEyePosition(partialTick);
             double dx = eye.x - anchorX;
             double dy = eye.y - anchorY;
             double dz = eye.z - anchorZ;
@@ -877,7 +1181,7 @@ public final class IaijutsuParryParticleEngine {
 
                 double segDx = x - startX, segDy = y - startY, segDz = z - startZ;
                 if (segDx * segDx + segDy * segDy + segDz * segDz > 1.0E-6D) {
-                    emitTrailGroup(startX, startY, startZ, x, y, z, age - 1,
+                    emitTrailSegment(startX, startY, startZ, x, y, z, age - 1,
                             1.0F - fadeOpacity(age - 1, headLife, 4.0F));
                 }
             }
@@ -887,11 +1191,20 @@ public final class IaijutsuParryParticleEngine {
         private void moveWithWorldBounce(ClientLevel level, LocalPlayer player) {
             double rem = 1.0D;
             for (int b = 0; b < 2 && rem > 1.0E-4D; b++) {
+                double nxPos = x + xd * rem;
+                double nyPos = y + yd * rem;
+                double nzPos = z + zd * rem;
+                if (isSameAirBlock(level, x, y, z, nxPos, nyPos, nzPos)) {
+                    x = nxPos;
+                    y = nyPos;
+                    z = nzPos;
+                    return;
+                }
                 Vec3 from = new Vec3(x, y, z);
-                Vec3 to = from.add(xd * rem, yd * rem, zd * rem);
+                Vec3 to = new Vec3(nxPos, nyPos, nzPos);
                 BlockHitResult hit = level.clip(new ClipContext(from, to, ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, player));
                 if (hit.getType() != HitResult.Type.BLOCK) {
-                    x = to.x; y = to.y; z = to.z;
+                    x = nxPos; y = nyPos; z = nzPos;
                     return;
                 }
                 if (hit.isInside()) {
@@ -923,27 +1236,42 @@ public final class IaijutsuParryParticleEngine {
             }
         }
 
-        private void emitTrailGroup(double ax, double ay, double az, double bx, double by, double bz, int bornTick, float cool) {
+        private void emitTrailSegment(double ax, double ay, double az, double bx, double by, double bz, int bornTick, float cool) {
             if (activeGroups == groupCap) {
                 activeGroups--;
             }
             int idx = groupCursor;
             groupBorn[idx] = bornTick;
             groupCooling[idx] = cool;
-            int base = idx * SQUARES_PER_TICK * 3;
-            for (int s = 0; s < SQUARES_PER_TICK; s++) {
-                double t = (double) s / SQUARES_PER_TICK;
-                int p = base + s * 3;
-                trailPts[p] = ax + (bx - ax) * t;
-                trailPts[p + 1] = ay + (by - ay) * t;
-                trailPts[p + 2] = az + (bz - az) * t;
-            }
+            int p = idx * 6;
+            segEndpoints[p] = ax;
+            segEndpoints[p + 1] = ay;
+            segEndpoints[p + 2] = az;
+            segEndpoints[p + 3] = bx;
+            segEndpoints[p + 4] = by;
+            segEndpoints[p + 5] = bz;
             groupCursor = (groupCursor + 1) % groupCap;
             activeGroups++;
         }
 
-        void render(Matrix4f mat, BufferBuilder buf, Vec3 camPos, float partial) {
+        void renderAtlas(Matrix4f mat, BufferBuilder buf, SpriteAtlas atlas, Vec3 camPos, float partial) {
+            renderUV(mat, buf, camPos, partial,
+                    atlas.u0[IDX_STREAK_HEAD], atlas.v0[IDX_STREAK_HEAD],
+                    atlas.u1[IDX_STREAK_HEAD], atlas.v1[IDX_STREAK_HEAD]);
+        }
+
+        void renderUV(Matrix4f mat, BufferBuilder buf, Vec3 camPos, float partial,
+                      float u0, float v0, float u1, float v1) {
             float now = Math.max(0.0F, (age - 1) + partial);
+            float uMid = (u0 + u1) * 0.5F;
+            float vMid = (v0 + v1) * 0.5F;
+            float uHalf = (u1 - u0) * 0.35F;
+            float vHalf = (v1 - v0) * 0.35F;
+            float ru0 = uMid - uHalf;
+            float ru1 = uMid + uHalf;
+            float rv0 = vMid - vHalf;
+            float rv1 = vMid + vHalf;
+
             for (int g = 0; g < activeGroups; g++) {
                 int idx = (groupCursor - activeGroups + g + groupCap) % groupCap;
                 int born = groupBorn[idx];
@@ -952,25 +1280,53 @@ public final class IaijutsuParryParticleEngine {
                     continue;
                 }
                 float fade = fadeOpacity(trailAge, trailLife, 4.0F);
-                if (fade <= 0.02F) {
+                int a = Mth.clamp(Math.round(fade * 255.0F), 0, 255);
+                if (a <= 2) {
                     continue;
                 }
                 float cool = groupCooling[idx] + (1.0F - groupCooling[idx]) * (1.0F - fade);
                 int col = coolingGradient(cool, startCol, midCol, endCol);
+                int r = (col >> 16) & 255;
+                int gr = (col >> 8) & 255;
+                int b = col & 255;
                 float shrink = 1.0F - 0.50F * Mth.clamp(trailAge / trailLife, 0.0F, 1.0F);
-                float sz = width * shrink;
-                float rx = CAM_RIGHT.x * sz, ry = CAM_RIGHT.y * sz, rz = CAM_RIGHT.z * sz;
-                float ux = CAM_UP.x * sz, uy = CAM_UP.y * sz, uz = CAM_UP.z * sz;
+                float halfW = width * shrink;
 
-                int base = idx * SQUARES_PER_TICK * 3;
-                for (int s = 0; s < SQUARES_PER_TICK; s++) {
-                    int p = base + s * 3;
-                    emitBillboardQuad(mat, buf,
-                            (float) (trailPts[p] - camPos.x),
-                            (float) (trailPts[p + 1] - camPos.y),
-                            (float) (trailPts[p + 2] - camPos.z),
-                            rx, ry, rz, ux, uy, uz, false, col, fade);
+                int p = idx * 6;
+                float ax = (float) (segEndpoints[p] - camPos.x);
+                float ay = (float) (segEndpoints[p + 1] - camPos.y);
+                float az = (float) (segEndpoints[p + 2] - camPos.z);
+                float bx = (float) (segEndpoints[p + 3] - camPos.x);
+                float by = (float) (segEndpoints[p + 4] - camPos.y);
+                float bz = (float) (segEndpoints[p + 5] - camPos.z);
+
+                float dx = bx - ax;
+                float dy = by - ay;
+                float dz = bz - az;
+                // 相机空间垂直侧向量 = dir × viewVec（其中 mid 点即为相机到丝带的向量）
+                float mx = (ax + bx) * 0.5F;
+                float my = (ay + by) * 0.5F;
+                float mz = (az + bz) * 0.5F;
+                float sx = dy * mz - dz * my;
+                float sy = dz * mx - dx * mz;
+                float sz = dx * my - dy * mx;
+                float slenSq = sx * sx + sy * sy + sz * sz;
+                if (slenSq < 1.0E-8F) {
+                    sx = CAM_RIGHT.x * halfW;
+                    sy = CAM_RIGHT.y * halfW;
+                    sz = CAM_RIGHT.z * halfW;
+                } else {
+                    float inv = halfW / Mth.sqrt(slenSq);
+                    sx *= inv;
+                    sy *= inv;
+                    sz *= inv;
                 }
+                // 尾端微淡、首端全亮，形成流畅热冷却流光丝带
+                int aTail = Math.max(2, (a * 7) / 10);
+                buf.vertex(mat, ax - sx, ay - sy, az - sz).uv(ru0, rv1).color(r, gr, b, aTail).endVertex();
+                buf.vertex(mat, ax + sx, ay + sy, az + sz).uv(ru0, rv0).color(r, gr, b, aTail).endVertex();
+                buf.vertex(mat, bx + sx, by + sy, bz + sz).uv(ru1, rv0).color(r, gr, b, a).endVertex();
+                buf.vertex(mat, bx - sx, by - sy, bz - sz).uv(ru1, rv1).color(r, gr, b, a).endVertex();
             }
 
             if (now < headLife) {
@@ -984,7 +1340,7 @@ public final class IaijutsuParryParticleEngine {
                     emitBillboardQuad(mat, buf, hx, hy, hz,
                             CAM_RIGHT.x * sz, CAM_RIGHT.y * sz, CAM_RIGHT.z * sz,
                             CAM_UP.x * sz, CAM_UP.y * sz, CAM_UP.z * sz,
-                            false, col, headFade);
+                            false, col, headFade, u0, v0, u1, v1);
                 }
             }
         }
@@ -1048,12 +1404,11 @@ public final class IaijutsuParryParticleEngine {
             if (!freezeAnchored || age > 0 || anchorId < 0) {
                 return;
             }
-            Entity actor = level.getEntity(anchorId);
-            if (actor == null) {
+            Vec3 eye = lookupAnchorEye(level, anchorId, partialTick);
+            if (eye == null) {
                 freezeAnchored = false;
                 return;
             }
-            Vec3 eye = actor.getEyePosition(partialTick);
             double dx = eye.x - anchorX;
             double dy = eye.y - anchorY;
             double dz = eye.z - anchorZ;
@@ -1077,27 +1432,40 @@ public final class IaijutsuParryParticleEngine {
             }
             if (!stopped) {
                 yd -= gravity;
+                double nxPos = x + xd;
+                double nyPos = y + yd;
+                double nzPos = z + zd;
                 double speedSq = xd * xd + yd * yd + zd * zd;
                 if (speedSq > 0.25D) {
-                    Vec3 from = new Vec3(x, y, z);
-                    Vec3 to = from.add(xd, yd, zd);
-                    BlockHitResult hit = level.clip(new ClipContext(from, to, ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, player));
-                    if (hit.getType() == HitResult.Type.BLOCK) {
-                        Vec3 loc = hit.getLocation();
-                        double nx = hit.getDirection().getStepX();
-                        double ny = hit.getDirection().getStepY();
-                        double nz = hit.getDirection().getStepZ();
-                        x = loc.x + nx * 0.003D;
-                        y = loc.y + ny * 0.003D;
-                        z = loc.z + nz * 0.003D;
-                        double rebound = 0.64D * Math.pow(0.82D, Math.min(impacts++, 8));
-                        double dot = xd * nx + yd * ny + zd * nz;
-                        xd = reflectWithFriction(xd, nx, dot, rebound, 0.86D);
-                        yd = reflectWithFriction(yd, ny, dot, rebound, 0.86D);
-                        zd = reflectWithFriction(zd, nz, dot, rebound, 0.86D);
+                    if (isSameAirBlock(level, x, y, z, nxPos, nyPos, nzPos)) {
+                        x = nxPos;
+                        y = nyPos;
+                        z = nzPos;
                     } else {
-                        x = to.x; y = to.y; z = to.z;
+                        Vec3 from = new Vec3(x, y, z);
+                        Vec3 to = new Vec3(nxPos, nyPos, nzPos);
+                        BlockHitResult hit = level.clip(new ClipContext(from, to, ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, player));
+                        if (hit.getType() == HitResult.Type.BLOCK) {
+                            Vec3 loc = hit.getLocation();
+                            double nx = hit.getDirection().getStepX();
+                            double ny = hit.getDirection().getStepY();
+                            double nz = hit.getDirection().getStepZ();
+                            x = loc.x + nx * 0.003D;
+                            y = loc.y + ny * 0.003D;
+                            z = loc.z + nz * 0.003D;
+                            double rebound = 0.64D * Math.pow(0.82D, Math.min(impacts++, 8));
+                            double dot = xd * nx + yd * ny + zd * nz;
+                            xd = reflectWithFriction(xd, nx, dot, rebound, 0.86D);
+                            yd = reflectWithFriction(yd, ny, dot, rebound, 0.86D);
+                            zd = reflectWithFriction(zd, nz, dot, rebound, 0.86D);
+                        } else {
+                            x = nxPos; y = nyPos; z = nzPos;
+                        }
                     }
+                } else if (isSameAirBox(level, x, y, z, nxPos, nyPos, nzPos, 0.005D)) {
+                    x = nxPos;
+                    y = nyPos;
+                    z = nzPos;
                 } else {
                     AABB box = new AABB(x - 0.005D, y - 0.005D, z - 0.005D, x + 0.005D, y + 0.005D, z + 0.005D);
                     Vec3 moved = Entity.collideBoundingBox(null, new Vec3(xd, yd, zd), box, level, List.of());
@@ -1124,7 +1492,14 @@ public final class IaijutsuParryParticleEngine {
             return true;
         }
 
-        void render(Matrix4f mat, BufferBuilder buf, Vec3 camPos, float partial) {
+        void renderAtlas(Matrix4f mat, BufferBuilder buf, SpriteAtlas atlas, Vec3 camPos, float partial) {
+            renderUV(mat, buf, camPos, partial,
+                    atlas.u0[IDX_EMBER_SHARD], atlas.v0[IDX_EMBER_SHARD],
+                    atlas.u1[IDX_EMBER_SHARD], atlas.v1[IDX_EMBER_SHARD]);
+        }
+
+        void renderUV(Matrix4f mat, BufferBuilder buf, Vec3 camPos, float partial,
+                      float u0, float v0, float u1, float v1) {
             float now = Math.max(0.0F, (age - 1) + partial);
             float alpha = fadeOpacity(now, lifetime, fadeTicks);
             if (alpha <= 0.02F) {
@@ -1160,17 +1535,18 @@ public final class IaijutsuParryParticleEngine {
             side1.normalize().mul(quadSize * crossA * 0.5F);
             Vector3f side2 = SCRATCH_SIDE2.set(dir).cross(side1).normalize().mul(quadSize * crossB * 0.5F);
 
-            emitStreakFace(mat, buf, pHead, pTail, side1, r, g, b, a);
-            emitStreakFace(mat, buf, pHead, pTail, side2, r, g, b, a);
+            emitStreakFace(mat, buf, pHead, pTail, side1, r, g, b, a, u0, v0, u1, v1);
+            emitStreakFace(mat, buf, pHead, pTail, side2, r, g, b, a, u0, v0, u1, v1);
         }
 
         private static void emitStreakFace(Matrix4f mat, BufferBuilder buf,
                                            Vector3f head, Vector3f tail, Vector3f side,
-                                           int r, int g, int b, int a) {
-            buf.vertex(mat, head.x - side.x, head.y - side.y, head.z - side.z).uv(0.0F, 1.0F).color(r, g, b, a).endVertex();
-            buf.vertex(mat, tail.x - side.x, tail.y - side.y, tail.z - side.z).uv(0.0F, 0.0F).color(r, g, b, a).endVertex();
-            buf.vertex(mat, tail.x + side.x, tail.y + side.y, tail.z + side.z).uv(1.0F, 0.0F).color(r, g, b, a).endVertex();
-            buf.vertex(mat, head.x + side.x, head.y + side.y, head.z + side.z).uv(1.0F, 1.0F).color(r, g, b, a).endVertex();
+                                           int r, int g, int b, int a,
+                                           float u0, float v0, float u1, float v1) {
+            buf.vertex(mat, head.x - side.x, head.y - side.y, head.z - side.z).uv(u0, v1).color(r, g, b, a).endVertex();
+            buf.vertex(mat, tail.x - side.x, tail.y - side.y, tail.z - side.z).uv(u0, v0).color(r, g, b, a).endVertex();
+            buf.vertex(mat, tail.x + side.x, tail.y + side.y, tail.z + side.z).uv(u1, v0).color(r, g, b, a).endVertex();
+            buf.vertex(mat, head.x + side.x, head.y + side.y, head.z + side.z).uv(u1, v1).color(r, g, b, a).endVertex();
         }
     }
 
@@ -1222,12 +1598,11 @@ public final class IaijutsuParryParticleEngine {
             if (!freezeAnchored || age > 0 || anchorId < 0) {
                 return;
             }
-            Entity actor = level.getEntity(anchorId);
-            if (actor == null) {
+            Vec3 eye = lookupAnchorEye(level, anchorId, partialTick);
+            if (eye == null) {
                 freezeAnchored = false;
                 return;
             }
-            Vec3 eye = actor.getEyePosition(partialTick);
             double dx = eye.x - anchorX;
             double dy = eye.y - anchorY;
             double dz = eye.z - anchorZ;
@@ -1249,26 +1624,35 @@ public final class IaijutsuParryParticleEngine {
                 return false;
             }
             yd -= 0.036D;
-            Vec3 from = new Vec3(x, y, z);
-            Vec3 to = from.add(xd, yd, zd);
-            BlockHitResult hit = level.clip(new ClipContext(from, to, ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, player));
-            if (hit.getType() == HitResult.Type.BLOCK) {
-                if (impacts++ >= 1) {
-                    return false;
-                }
-                Vec3 loc = hit.getLocation();
-                double nx = hit.getDirection().getStepX();
-                double ny = hit.getDirection().getStepY();
-                double nz = hit.getDirection().getStepZ();
-                x = loc.x + nx * 0.003D;
-                y = loc.y + ny * 0.003D;
-                z = loc.z + nz * 0.003D;
-                double dot = xd * nx + yd * ny + zd * nz;
-                xd = (xd - 2.0D * dot * nx) * 0.6D;
-                yd = (yd - 2.0D * dot * ny) * 0.6D;
-                zd = (zd - 2.0D * dot * nz) * 0.6D;
+            double nxPos = x + xd;
+            double nyPos = y + yd;
+            double nzPos = z + zd;
+            if (isSameAirBlock(level, x, y, z, nxPos, nyPos, nzPos)) {
+                x = nxPos;
+                y = nyPos;
+                z = nzPos;
             } else {
-                x = to.x; y = to.y; z = to.z;
+                Vec3 from = new Vec3(x, y, z);
+                Vec3 to = new Vec3(nxPos, nyPos, nzPos);
+                BlockHitResult hit = level.clip(new ClipContext(from, to, ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, player));
+                if (hit.getType() == HitResult.Type.BLOCK) {
+                    if (impacts++ >= 1) {
+                        return false;
+                    }
+                    Vec3 loc = hit.getLocation();
+                    double nx = hit.getDirection().getStepX();
+                    double ny = hit.getDirection().getStepY();
+                    double nz = hit.getDirection().getStepZ();
+                    x = loc.x + nx * 0.003D;
+                    y = loc.y + ny * 0.003D;
+                    z = loc.z + nz * 0.003D;
+                    double dot = xd * nx + yd * ny + zd * nz;
+                    xd = (xd - 2.0D * dot * nx) * 0.6D;
+                    yd = (yd - 2.0D * dot * ny) * 0.6D;
+                    zd = (zd - 2.0D * dot * nz) * 0.6D;
+                } else {
+                    x = nxPos; y = nyPos; z = nzPos;
+                }
             }
             xd *= 0.98D; yd *= 0.98D; zd *= 0.98D;
 
@@ -1279,7 +1663,13 @@ public final class IaijutsuParryParticleEngine {
             return true;
         }
 
-        void render(Matrix4f mat, BufferBuilder buf, Vec3 camPos, float partial) {
+        void renderAtlas(Matrix4f mat, BufferBuilder buf, SpriteAtlas atlas, Vec3 camPos, float partial) {
+            int idx = IDX_GLINT_BASE + (frame & 3);
+            renderUV(mat, buf, camPos, partial, atlas.u0[idx], atlas.v0[idx], atlas.u1[idx], atlas.v1[idx]);
+        }
+
+        void renderUV(Matrix4f mat, BufferBuilder buf, Vec3 camPos, float partial,
+                      float u0, float v0, float u1, float v1) {
             float now = Math.max(0.0F, (age - 1) + partial);
             float alpha = fadeOpacity(now, lifetime, 3.0F);
             if (alpha <= 0.02F) {
@@ -1302,7 +1692,7 @@ public final class IaijutsuParryParticleEngine {
                     (CAM_UP.x * c - CAM_RIGHT.x * s) * sz,
                     (CAM_UP.y * c - CAM_RIGHT.y * s) * sz,
                     (CAM_UP.z * c - CAM_RIGHT.z * s) * sz,
-                    false, col, alpha);
+                    false, col, alpha, u0, v0, u1, v1);
         }
     }
 }

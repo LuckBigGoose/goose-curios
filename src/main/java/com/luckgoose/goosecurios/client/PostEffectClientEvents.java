@@ -20,6 +20,12 @@ public final class PostEffectClientEvents {
     @SubscribeEvent
     public static void onLogout(ClientPlayerNetworkEvent.LoggingOut event) {
         BondWillPostEffectCoordinator.invalidateCache(Minecraft.getInstance());
+        BondWillGrayPostEffect.resetUniformCache();
+        BondWillImpactEffects.resetUniformCache();
+        PlaybookFinaleFeedback.resetUniformCache();
+        PlaybookFxOverlay.resetBlitProbe();
+        PlaybookPlayerTransformRenderer.resetBlitProbe();
+        IaijutsuHitlagManager.resetBlitProbe();
     }
 
     @Mod.EventBusSubscriber(modid = GooseCuriosMod.MOD_ID, value = Dist.CLIENT, bus = Mod.EventBusSubscriber.Bus.MOD)
@@ -29,8 +35,16 @@ public final class PostEffectClientEvents {
 
         @SubscribeEvent
         public static void onRegisterReloadListeners(RegisterClientReloadListenersEvent event) {
-            event.registerReloadListener((ResourceManagerReloadListener) resourceManager ->
-                    BondWillPostEffectCoordinator.invalidateCache(Minecraft.getInstance()));
+            event.registerReloadListener((ResourceManagerReloadListener) resourceManager -> {
+                BondWillPostEffectCoordinator.invalidateCache(Minecraft.getInstance());
+                BondWillGrayPostEffect.resetUniformCache();
+                BondWillImpactEffects.resetUniformCache();
+                PlaybookFinaleFeedback.resetUniformCache();
+                IaijutsuParryParticleEngine.invalidateAtlas();
+                PlaybookFxOverlay.resetBlitProbe();
+                PlaybookPlayerTransformRenderer.resetBlitProbe();
+                IaijutsuHitlagManager.resetBlitProbe();
+            });
         }
     }
 }

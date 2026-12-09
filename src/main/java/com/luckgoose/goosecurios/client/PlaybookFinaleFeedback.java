@@ -62,7 +62,17 @@ public final class PlaybookFinaleFeedback {
     private static float fallbackPulsePeak;
     private static int fallbackPulseRgb = 0x8C58FF;
 
+    // 缓存 PostChain Uniform 句柄与 scratch Vector4f，避免每帧 HashMap 查找与堆分配
+    private static PostChain cachedFinaleChain;
+    private static Uniform uCenter, uAspect, uRadius, uDist, uCa, uZoom, uVig, uTint;
+    private static final Vector4f SCRATCH_CLIP = new Vector4f();
+
     private PlaybookFinaleFeedback() {
+    }
+
+    public static void resetUniformCache() {
+        cachedFinaleChain = null;
+        uCenter = uAspect = uRadius = uDist = uCa = uZoom = uVig = uTint = null;
     }
 
     public static void clear() {
@@ -80,6 +90,7 @@ public final class PlaybookFinaleFeedback {
         fallbackPulseStartNanos = 0L;
         fallbackPulseDurationNanos = 0L;
         fallbackPulsePeak = 0.0F;
+        resetUniformCache();
         Minecraft mc = Minecraft.getInstance();
         if (mc != null) {
             BondWillPostEffectCoordinator.release(mc, BondWillPostEffectCoordinator.Effect.PLAYBOOK_FINALE);
@@ -243,6 +254,9 @@ public final class PlaybookFinaleFeedback {
     }
 
     public static void onRenderLevel(RenderLevelStageEvent event) {
+        if (postMode == PostMode.NONE) {
+            return;
+        }
         long now = System.nanoTime();
         if (!isPostActive(now)) {
             return;
@@ -259,7 +273,7 @@ public final class PlaybookFinaleFeedback {
 
     private static void projectWorldCenter(Camera camera, Matrix4f modelView, Matrix4f projection) {
         Vec3 camPos = camera.getPosition();
-        Vector4f clip = new Vector4f(
+        Vector4f clip = SCRATCH_CLIP.set(
                 (float) (postWorldCenter.x - camPos.x),
                 (float) (postWorldCenter.y - camPos.y),
                 (float) (postWorldCenter.z - camPos.z),
@@ -278,10 +292,8 @@ public final class PlaybookFinaleFeedback {
     }
 
     private static void updatePostUniforms(Minecraft mc, long now) {
-        if (!BondWillPostEffectCoordinator.isCurrent(mc, BondWillPostEffectCoordinator.Effect.PLAYBOOK_FINALE)) {
-            return;
-        }
-        PostChain chain = mc.gameRenderer.currentEffect();
+        PostChain chain = BondWillPostEffectCoordinator.currentChainIfMatches(
+                mc, BondWillPostEffectCoordinator.Effect.PLAYBOOK_FINALE);
         if (chain == null) {
             return;
         }
@@ -299,44 +311,39 @@ public final class PlaybookFinaleFeedback {
         int fbH = Math.max(1, mc.getWindow().getHeight());
         float aspect = (float) fbW / (float) fbH;
 
-        List<PostPass> passes = ((PostChainAccessor) (Object) chain).goose_curios$getPasses();
-        for (PostPass pass : passes) {
-            Uniform uCenter = pass.getEffect().getUniform("Center");
-            if (uCenter != null) {
-                uCenter.set(screenCenterX, screenCenterY);
-            }
-            Uniform uAspect = pass.getEffect().getUniform("Aspect");
-            if (uAspect != null) {
-                uAspect.set(aspect);
-            }
-            Uniform uRadius = pass.getEffect().getUniform("ShockwaveRadius");
-            if (uRadius != null) {
-                uRadius.set(shockRadius);
-            }
-            Uniform uDist = pass.getEffect().getUniform("DistortionPower");
-            if (uDist != null) {
-                uDist.set(distPower);
-            }
-            Uniform uCa = pass.getEffect().getUniform("ChromaticAmount");
-            if (uCa != null) {
-                uCa.set(caVal);
-            }
-            Uniform uZoom = pass.getEffect().getUniform("ZoomBlur");
-            if (uZoom != null) {
-                uZoom.set(zoomVal);
-            }
-            Uniform uVig = pass.getEffect().getUniform("VignetteAmount");
-            if (uVig != null) {
-                uVig.set(vigVal);
-            }
-            Uniform uTint = pass.getEffect().getUniform("RingTint");
-            if (uTint != null) {
-                uTint.set(tintR, tintG, tintB);
+        if (cachedFinaleChain != chain) {
+            cachedFinaleChain = chain;
+            uCenter = uAspect = uRadius = uDist = uCa = uZoom = uVig = uTint = null;
+            List<PostPass> passes = ((PostChainAccessor) (Object) chain).goose_curios$getPasses();
+            for (PostPass pass : passes) {
+                var eff = pass.getEffect();
+                Uniform u;
+                if ((u = eff.getUniform("Center")) != null) uCenter = u;
+                if ((u = eff.getUniform("Aspect")) != null) uAspect = u;
+                if ((u = eff.getUniform("ShockwaveRadius")) != null) uRadius = u;
+                if ((u = eff.getUniform("DistortionPower")) != null) uDist = u;
+                if ((u = eff.getUniform("ChromaticAmount")) != null) uCa = u;
+                if ((u = eff.getUniform("ZoomBlur")) != null) uZoom = u;
+                if ((u = eff.getUniform("VignetteAmount")) != null) uVig = u;
+                if ((u = eff.getUniform("RingTint")) != null) uTint = u;
             }
         }
+        if (uCenter != null) uCenter.set(screenCenterX, screenCenterY);
+        if (uAspect != null) uAspect.set(aspect);
+        if (uRadius != null) uRadius.set(shockRadius);
+        if (uDist != null) uDist.set(distPower);
+        if (uCa != null) uCa.set(caVal);
+        if (uZoom != null) uZoom.set(zoomVal);
+        if (uVig != null) uVig.set(vigVal);
+        if (uTint != null) uTint.set(tintR, tintG, tintB);
     }
 
     public static void applyCameraAngles(ViewportEvent.ComputeCameraAngles event) {
+        if (trauma <= 0.001F) {
+            trauma = 0.0F;
+            lastCameraNanos = 0L;
+            return;
+        }
         Minecraft mc = Minecraft.getInstance();
         if (mc == null || mc.player == null || !mc.player.isAlive() || mc.isPaused()) {
             lastCameraNanos = System.nanoTime();
@@ -350,10 +357,6 @@ public final class PlaybookFinaleFeedback {
         float dt = Mth.clamp((now - lastCameraNanos) * 1.0E-9F, 0.0F, 0.05F);
         lastCameraNanos = now;
 
-        if (trauma <= 0.001F) {
-            trauma = 0.0F;
-            return;
-        }
         trauma = Math.max(0.0F, trauma - traumaDecayPerSec * dt);
         shakeClock += dt * 18.0F;
 
@@ -369,6 +372,10 @@ public final class PlaybookFinaleFeedback {
     }
 
     public static void applyFovModifier(ComputeFovModifierEvent event) {
+        if (fovOffset == 0.0F && fovTarget == 0.0F && fovHoldUntilNanos == 0L) {
+            lastFovNanos = 0L;
+            return;
+        }
         Minecraft mc = Minecraft.getInstance();
         if (mc == null || mc.player == null || !mc.player.isAlive() || mc.isPaused()) {
             lastFovNanos = System.nanoTime();
@@ -386,6 +393,7 @@ public final class PlaybookFinaleFeedback {
             float k = 1.0F - (float) Math.exp(-fovBlendRate * dt);
             fovOffset = Mth.lerp(k, fovOffset, fovTarget);
         } else {
+            fovHoldUntilNanos = 0L;
             float k = 1.0F - (float) Math.exp(-fovRecoverRate * dt);
             fovOffset = Mth.lerp(k, fovOffset, 0.0F);
             if (Math.abs(fovOffset) < 0.0005F) {

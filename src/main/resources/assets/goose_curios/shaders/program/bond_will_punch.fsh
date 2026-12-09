@@ -45,8 +45,9 @@ void main() {
         vec2 dir = normalize(baseUv - center);
 
         float caOffset = (0.065 * dashPower) + (0.12 * punchPower);
+        vec4 baseSample = texture(DiffuseSampler, baseUv);
         float r = texture(DiffuseSampler, clamp(baseUv + dir * caOffset, 0.001, 0.999)).r;
-        float g = texture(DiffuseSampler, baseUv).g;
+        float g = baseSample.g;
         float b = texture(DiffuseSampler, clamp(baseUv - dir * caOffset, 0.001, 0.999)).b;
         vec4 caColor = vec4(r, g, b, 1.0);
 
@@ -57,13 +58,12 @@ void main() {
         }
 
         float blurStrength = (0.081 * dashPower) + (0.18 * punchPower);
-        vec4 blurColor = vec4(0.0);
-        blurColor += texture(DiffuseSampler, clamp(baseUv + dir * (blurStrength * 0.00), 0.001, 0.999));
+        vec4 blurColor = baseSample;
         blurColor += texture(DiffuseSampler, clamp(baseUv + dir * (blurStrength * 0.25), 0.001, 0.999));
         blurColor += texture(DiffuseSampler, clamp(baseUv + dir * (blurStrength * 0.50), 0.001, 0.999));
         blurColor += texture(DiffuseSampler, clamp(baseUv + dir * (blurStrength * 0.75), 0.001, 0.999));
         blurColor += texture(DiffuseSampler, clamp(baseUv + dir * (blurStrength * 1.00), 0.001, 0.999));
-        blurColor /= 5.0;
+        blurColor *= 0.2;
 
         finalColor = mix(caColor, blurColor, 0.6);
     } else {

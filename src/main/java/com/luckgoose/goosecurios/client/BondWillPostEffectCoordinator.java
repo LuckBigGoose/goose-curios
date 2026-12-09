@@ -15,6 +15,9 @@ import org.lwjgl.opengl.GL30;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.MethodType;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.EnumMap;
@@ -53,9 +56,9 @@ public final class BondWillPostEffectCoordinator {
         }
     }
 
-    private static Effect loaded;
+    private static final Effect[] EFFECT_VALUES = Effect.values();
 
-    private static Boolean optiFineDetected;
+    private static Effect loaded;
 
     /** 已构建的着色器链缓存（仅渲染线程访问）。 */
     private static final Map<Effect, PostChain> CACHE = new EnumMap<>(Effect.class);
@@ -64,11 +67,12 @@ public final class BondWillPostEffectCoordinator {
     /** 当前由本协调器挂载到 GameRenderer 上的缓存链；若被外部关闭/替换则视为失效。 */
     private static PostChain attachedChain;
 
-    // Iris / OptiFine API 反射句柄缓存，避免每 tick/帧重复 Class.forName / getMethod / getField
+    // Iris / OptiFine API 句柄缓存：避免逐帧 ModList 查询与反射装箱，且实时读取开关状态不引入切换延迟窗口
+    private static byte externalModPresence = -1; // -1=unknown, 0=none, 1=iris/oculus, 2=optifine
     private static boolean irisReflectionResolved;
-    private static Object irisApiInstance;
-    private static Method irisIsShaderPackInUse;
-    private static Field optiFineShaderPackLoadedField;
+    private static boolean optiFineReflectionResolved;
+    private static MethodHandle irisIsShaderPackInUseHandle;
+    private static MethodHandle optiFineShaderPackLoadedGetter;
 
     private BondWillPostEffectCoordinator() {
     }
@@ -78,8 +82,29 @@ public final class BondWillPostEffectCoordinator {
      * 若安装了光影模组但玩家未启用光影包，则仍允许正常渲染顿帧与冲击后处理。
      */
     public static boolean isExternalShaderModLoaded() {
-        ModList modList = ModList.get();
-        if (modList != null && (modList.isLoaded("oculus") || modList.isLoaded("iris"))) {
+        byte presence = externalModPresence;
+        if (presence == 0) {
+            return false;
+        }
+        if (presence < 0) {
+            ModList modList = ModList.get();
+            if (modList != null && (modList.isLoaded("oculus") || modList.isLoaded("iris"))) {
+                presence = 1;
+            } else if ((modList != null && modList.isLoaded("optifine")) || isOptiFinePresent()) {
+                presence = 2;
+            } else {
+                presence = 0;
+            }
+            externalModPresence = presence;
+            if (presence == 0) {
+                return false;
+            }
+        }
+        return probeExternalShaderActive(presence);
+    }
+
+    private static boolean probeExternalShaderActive(byte presence) {
+        if (presence == 1) {
             try {
                 if (!irisReflectionResolved) {
                     irisReflectionResolved = true;
@@ -87,37 +112,43 @@ public final class BondWillPostEffectCoordinator {
                             "net.coderbot.iris.api.v0.IrisApi",
                             "net.irisshaders.iris.api.v0.IrisApi"
                     };
+                    MethodHandles.Lookup lookup = MethodHandles.publicLookup();
                     for (String apiName : apiCandidates) {
                         try {
                             Class<?> apiCls = Class.forName(apiName,
                                     false, BondWillPostEffectCoordinator.class.getClassLoader());
-                            irisApiInstance = apiCls.getMethod("getInstance").invoke(null);
-                            irisIsShaderPackInUse = apiCls.getMethod("isShaderPackInUse");
+                            Object apiInstance = apiCls.getMethod("getInstance").invoke(null);
+                            Method m = apiCls.getMethod("isShaderPackInUse");
+                            irisIsShaderPackInUseHandle = lookup.unreflect(m)
+                                    .bindTo(apiInstance)
+                                    .asType(MethodType.methodType(boolean.class));
                             break;
                         } catch (Throwable ignored) {
                         }
                     }
                 }
-                if (irisIsShaderPackInUse == null) {
+                if (irisIsShaderPackInUseHandle == null) {
                     return true;
                 }
-                Object inUse = irisIsShaderPackInUse.invoke(irisApiInstance);
-                if (inUse instanceof Boolean b) {
-                    return b;
-                }
+                return (boolean) irisIsShaderPackInUseHandle.invokeExact();
             } catch (Throwable ignored) {
                 return true;
             }
-            return true;
         }
-        if ((modList != null && modList.isLoaded("optifine")) || isOptiFinePresent()) {
+        if (presence == 2) {
             try {
-                if (optiFineShaderPackLoadedField == null) {
+                if (!optiFineReflectionResolved) {
+                    optiFineReflectionResolved = true;
                     Class<?> shadersCls = Class.forName("net.optifine.shaders.Shaders",
                             false, BondWillPostEffectCoordinator.class.getClassLoader());
-                    optiFineShaderPackLoadedField = shadersCls.getField("shaderPackLoaded");
+                    Field f = shadersCls.getField("shaderPackLoaded");
+                    optiFineShaderPackLoadedGetter = MethodHandles.publicLookup().unreflectGetter(f)
+                            .asType(MethodType.methodType(boolean.class));
                 }
-                return optiFineShaderPackLoadedField.getBoolean(null);
+                if (optiFineShaderPackLoadedGetter == null) {
+                    return true;
+                }
+                return (boolean) optiFineShaderPackLoadedGetter.invokeExact();
             } catch (Throwable ignored) {
                 return true;
             }
@@ -126,24 +157,31 @@ public final class BondWillPostEffectCoordinator {
     }
 
     private static boolean isOptiFinePresent() {
-        Boolean cached = optiFineDetected;
-        if (cached != null) {
-            return cached;
+        if (!optiFineReflectionResolved) {
+            optiFineReflectionResolved = true;
+            try {
+                Class<?> shadersCls = Class.forName("net.optifine.shaders.Shaders",
+                        false, BondWillPostEffectCoordinator.class.getClassLoader());
+                Field f = shadersCls.getField("shaderPackLoaded");
+                optiFineShaderPackLoadedGetter = MethodHandles.publicLookup().unreflectGetter(f)
+                        .asType(MethodType.methodType(boolean.class));
+            } catch (Throwable ignored) {
+                optiFineShaderPackLoadedGetter = null;
+            }
         }
-        boolean found;
-        try {
-            Class<?> shadersCls = Class.forName("net.optifine.shaders.Shaders",
-                    false, BondWillPostEffectCoordinator.class.getClassLoader());
-            optiFineShaderPackLoadedField = shadersCls.getField("shaderPackLoaded");
-            found = true;
-        } catch (Throwable ignored) {
-            found = false;
-        }
-        optiFineDetected = found;
-        return found;
+        return optiFineShaderPackLoadedGetter != null;
     }
 
     public static void request(Minecraft minecraft, Effect effect) {
+        if (effect.requested
+                && loaded == effect
+                && attachedChain != null
+                && minecraft != null
+                && minecraft.gameRenderer != null
+                && minecraft.gameRenderer.currentEffect() == attachedChain
+                && !isExternalShaderModLoaded()) {
+            return;
+        }
         if (isExternalShaderModLoaded()) {
             if (loaded != null || attachedChain != null) {
                 apply(minecraft);
@@ -163,8 +201,31 @@ public final class BondWillPostEffectCoordinator {
     }
 
     public static boolean isCurrent(Minecraft minecraft, Effect effect) {
+        if (minecraft == null || minecraft.gameRenderer == null) {
+            return false;
+        }
         PostChain current = minecraft.gameRenderer.currentEffect();
-        return current != null && current.getName().contains(effect.nameFragment);
+        if (current == null) {
+            return false;
+        }
+        if (loaded == effect && current == attachedChain) {
+            return true;
+        }
+        return current.getName().contains(effect.nameFragment);
+    }
+
+    public static PostChain currentChainIfMatches(Minecraft minecraft, Effect effect) {
+        if (minecraft == null || minecraft.gameRenderer == null) {
+            return null;
+        }
+        PostChain current = minecraft.gameRenderer.currentEffect();
+        if (current == null) {
+            return null;
+        }
+        if ((loaded == effect && current == attachedChain) || current.getName().contains(effect.nameFragment)) {
+            return current;
+        }
+        return null;
     }
 
     /**
@@ -184,7 +245,7 @@ public final class BondWillPostEffectCoordinator {
     }
 
     public static void clear(Minecraft minecraft) {
-        for (Effect effect : Effect.values()) {
+        for (Effect effect : EFFECT_VALUES) {
             effect.requested = false;
         }
         if (minecraft == null || minecraft.gameRenderer == null) {
@@ -229,7 +290,7 @@ public final class BondWillPostEffectCoordinator {
         }
         CACHE.clear();
         FAILED.clear();
-        for (Effect effect : Effect.values()) {
+        for (Effect effect : EFFECT_VALUES) {
             effect.requested = false;
         }
     }
@@ -394,7 +455,7 @@ public final class BondWillPostEffectCoordinator {
 
     private static Effect desiredEffect() {
         Effect desired = null;
-        for (Effect effect : Effect.values()) {
+        for (Effect effect : EFFECT_VALUES) {
             if (effect.requested && (desired == null || effect.priority > desired.priority)) {
                 desired = effect;
             }
@@ -409,7 +470,7 @@ public final class BondWillPostEffectCoordinator {
         if (current == attachedChain) {
             return true;
         }
-        for (Effect effect : Effect.values()) {
+        for (Effect effect : EFFECT_VALUES) {
             if (current.getName().contains(effect.nameFragment)) {
                 return true;
             }

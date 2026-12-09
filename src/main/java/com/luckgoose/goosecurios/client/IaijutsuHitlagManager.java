@@ -47,7 +47,9 @@ public final class IaijutsuHitlagManager {
 
     private static TextureTarget frozenTarget;
     private static boolean frameCaptured;
+    private static boolean blitProbed;
     private static boolean blitFallbackOnly;
+    private static boolean lastShaderPackState;
     private static long freezeUntilNanos;
     private static final Queue<Runnable> AFTER_FREEZE_QUEUE = new ArrayDeque<>();
 
@@ -59,7 +61,20 @@ public final class IaijutsuHitlagManager {
     private static long strainDurationNanos;
     private static int secondHeartbeatDelayTicks;
 
+    // 缓存 PostChain Uniform 句柄，避免每帧 HashMap 查找
+    private static PostChain cachedImpactChain;
+    private static Uniform uChromatic;
+    private static Uniform uContrast;
+    private static Uniform uStrain;
+
     private IaijutsuHitlagManager() {
+    }
+
+    public static void resetBlitProbe() {
+        blitProbed = false;
+        blitFallbackOnly = false;
+        cachedImpactChain = null;
+        uChromatic = uContrast = uStrain = null;
     }
 
     public static void clear() {
@@ -72,6 +87,10 @@ public final class IaijutsuHitlagManager {
         strainStartNanos = 0L;
         strainDurationNanos = 0L;
         secondHeartbeatDelayTicks = 0;
+        cachedImpactChain = null;
+        uChromatic = uContrast = uStrain = null;
+        blitProbed = false;
+        blitFallbackOnly = false;
         TextureTarget toDestroy = frozenTarget;
         frozenTarget = null;
         if (toDestroy != null) {
@@ -120,7 +139,7 @@ public final class IaijutsuHitlagManager {
     }
 
     public static void triggerParryHitlag(boolean perfect, boolean precise, boolean fullAzure, boolean simplified) {
-        if (!GooseClientConfig.IAIJUTSU_VFX_ENABLED.get() || !GooseClientConfig.IAIJUTSU_HITLAG_ENABLED.get()) {
+        if (!GooseClientConfig.iaijutsuVfxEnabled() || !GooseClientConfig.iaijutsuHitlagEnabled()) {
             return;
         }
         Minecraft mc = Minecraft.getInstance();
@@ -142,7 +161,7 @@ public final class IaijutsuHitlagManager {
      * 在顿帧解冻瞬间触发全强度径向 RGB 色散与高反差冲击帧（零帧浪费于冻结画面背后）。
      */
     public static void triggerImpactChromatic(boolean perfect, boolean precise, boolean fullAzure, boolean simplified) {
-        if (!GooseClientConfig.IAIJUTSU_VFX_ENABLED.get() || !GooseClientConfig.IAIJUTSU_IMPACT_SHADER_ENABLED.get()) {
+        if (!GooseClientConfig.iaijutsuVfxEnabled() || !GooseClientConfig.iaijutsuImpactShaderEnabled()) {
             return;
         }
         Minecraft mc = Minecraft.getInstance();
@@ -177,7 +196,7 @@ public final class IaijutsuHitlagManager {
             secondHeartbeatDelayTicks = 5;
         }
 
-        if (vfxEnabled && GooseClientConfig.IAIJUTSU_VFX_ENABLED.get() && GooseClientConfig.IAIJUTSU_IMPACT_SHADER_ENABLED.get()) {
+        if (vfxEnabled && GooseClientConfig.iaijutsuVfxEnabled() && GooseClientConfig.iaijutsuImpactShaderEnabled()) {
             long now = System.nanoTime();
             strainStartNanos = now;
             strainDurationNanos = simplified ? 500_000_000L : 900_000_000L;
@@ -212,8 +231,8 @@ public final class IaijutsuHitlagManager {
 
         // 佩戴期间预编译冲击着色器链：把首次编译开销移出格挡瞬间（已缓存时为 O(1) 判断）
         if (IaijutsuClientDisplay.isEquipped()
-                && GooseClientConfig.IAIJUTSU_VFX_ENABLED.get()
-                && GooseClientConfig.IAIJUTSU_IMPACT_SHADER_ENABLED.get()) {
+                && GooseClientConfig.iaijutsuVfxEnabled()
+                && GooseClientConfig.iaijutsuImpactShaderEnabled()) {
             BondWillPostEffectCoordinator.prewarm(mc, BondWillPostEffectCoordinator.Effect.IAIJUTSU_IMPACT);
         }
 
@@ -244,6 +263,9 @@ public final class IaijutsuHitlagManager {
         if (event.getStage() != RenderLevelStageEvent.Stage.AFTER_LEVEL) {
             return;
         }
+        if (freezeUntilNanos == 0L && chromaticStartNanos == 0L && strainStartNanos == 0L) {
+            return;
+        }
         updateFreezeExpiry();
         long now = System.nanoTime();
         if (isChromaticActive(now) || isStrainActive(now)) {
@@ -252,6 +274,9 @@ public final class IaijutsuHitlagManager {
     }
 
     public static void onRenderGuiPre(RenderGuiEvent.Pre event) {
+        if (freezeUntilNanos == 0L) {
+            return;
+        }
         Minecraft mc = Minecraft.getInstance();
         if (mc.player == null || !mc.player.isAlive() || mc.screen != null) {
             if (freezeUntilNanos > 0L) {
@@ -345,21 +370,41 @@ public final class IaijutsuHitlagManager {
             if (scissorWasEnabled) {
                 GL11.glDisable(GL11.GL_SCISSOR_TEST);
             }
+            boolean shaderActive = BondWillPostEffectCoordinator.isExternalShaderModLoaded();
+            if (shaderActive != lastShaderPackState) {
+                lastShaderPackState = shaderActive;
+                blitProbed = false;
+                blitFallbackOnly = false;
+            }
             if (!blitFallbackOnly && src.frameBufferId > 0 && dst.frameBufferId > 0) {
-                // 清空前置未知 GL 错误，精准检测当前显卡/光影管线是否支持直接 FBO Blit
-                while (GL11.glGetError() != GL11.GL_NO_ERROR) {
-                    // drain
-                }
-                GL30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, src.frameBufferId);
-                GL30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, dst.frameBufferId);
-                GL30.glBlitFramebuffer(
-                        0, 0, src.width, src.height,
-                        0, 0, dst.width, dst.height,
-                        GL11.GL_COLOR_BUFFER_BIT, GL11.GL_NEAREST);
-                if (GL11.glGetError() == GL11.GL_NO_ERROR) {
+                if (!blitProbed) {
+                    // 仅首帧/光影切换后探测显卡管线是否支持直接 FBO Blit，避免后续每次顿帧调用 glGetError 触发 GPU 同步停顿
+                    for (int i = 0; i < 16 && GL11.glGetError() != GL11.GL_NO_ERROR; i++) {
+                        // drain
+                    }
+                    GL30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, src.frameBufferId);
+                    GL30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, dst.frameBufferId);
+                    GL30.glBlitFramebuffer(
+                            0, 0, src.width, src.height,
+                            0, 0, dst.width, dst.height,
+                            GL11.GL_COLOR_BUFFER_BIT, GL11.GL_NEAREST);
+                    blitProbed = true;
+                    if (GL11.glGetError() == GL11.GL_NO_ERROR) {
+                        return;
+                    }
+                    blitFallbackOnly = true;
+                    for (int i = 0; i < 16 && GL11.glGetError() != GL11.GL_NO_ERROR; i++) {
+                        // drain
+                    }
+                } else {
+                    GL30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, src.frameBufferId);
+                    GL30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, dst.frameBufferId);
+                    GL30.glBlitFramebuffer(
+                            0, 0, src.width, src.height,
+                            0, 0, dst.width, dst.height,
+                            GL11.GL_COLOR_BUFFER_BIT, GL11.GL_NEAREST);
                     return;
                 }
-                blitFallbackOnly = true;
             }
             int guiW = graphics.guiWidth();
             int guiH = graphics.guiHeight();
@@ -379,6 +424,10 @@ public final class IaijutsuHitlagManager {
             buf.vertex(mat, 0.0F, 0.0F, 0.0F).uv(0.0F, 1.0F).endVertex();
             tess.end();
         } finally {
+            BufferBuilder fbBuf = Tesselator.getInstance().getBuilder();
+            if (fbBuf.building()) {
+                fbBuf.discard();
+            }
             RenderSystem.enableDepthTest();
             RenderSystem.enableBlend();
             RenderSystem.defaultBlendFunc();
@@ -421,6 +470,10 @@ public final class IaijutsuHitlagManager {
             buf.vertex(mat, 0.0F, 0.0F, 0.0F).uv(0.0F, 1.0F).endVertex();
             tess.end();
         } finally {
+            BufferBuilder ovBuf = Tesselator.getInstance().getBuilder();
+            if (ovBuf.building()) {
+                ovBuf.discard();
+            }
             RenderSystem.enableDepthTest();
             RenderSystem.enableBlend();
             RenderSystem.defaultBlendFunc();
@@ -432,10 +485,8 @@ public final class IaijutsuHitlagManager {
     }
 
     private static void updateImpactUniforms(Minecraft mc) {
-        if (!BondWillPostEffectCoordinator.isCurrent(mc, BondWillPostEffectCoordinator.Effect.IAIJUTSU_IMPACT)) {
-            return;
-        }
-        PostChain chain = mc.gameRenderer.currentEffect();
+        PostChain chain = BondWillPostEffectCoordinator.currentChainIfMatches(
+                mc, BondWillPostEffectCoordinator.Effect.IAIJUTSU_IMPACT);
         if (chain == null) {
             return;
         }
@@ -455,21 +506,21 @@ public final class IaijutsuHitlagManager {
             strainVal = rem * rem;
         }
 
-        List<PostPass> passes = ((PostChainAccessor) (Object) chain).goose_curios$getPasses();
-        for (PostPass pass : passes) {
-            Uniform uCa = pass.getEffect().getUniform("ChromaticIntensity");
-            if (uCa != null) {
-                uCa.set(caVal);
-            }
-            Uniform uContrast = pass.getEffect().getUniform("ImpactContrast");
-            if (uContrast != null) {
-                uContrast.set(0.0F);
-            }
-            Uniform uStrain = pass.getEffect().getUniform("StrainIntensity");
-            if (uStrain != null) {
-                uStrain.set(strainVal);
+        if (cachedImpactChain != chain) {
+            cachedImpactChain = chain;
+            uChromatic = uContrast = uStrain = null;
+            List<PostPass> passes = ((PostChainAccessor) (Object) chain).goose_curios$getPasses();
+            for (PostPass pass : passes) {
+                var eff = pass.getEffect();
+                Uniform u;
+                if ((u = eff.getUniform("ChromaticIntensity")) != null) uChromatic = u;
+                if ((u = eff.getUniform("ImpactContrast")) != null) uContrast = u;
+                if ((u = eff.getUniform("StrainIntensity")) != null) uStrain = u;
             }
         }
+        if (uChromatic != null) uChromatic.set(caVal);
+        if (uContrast != null) uContrast.set(0.0F);
+        if (uStrain != null) uStrain.set(strainVal);
     }
 
     private static void flushDeferredCallbacks() {

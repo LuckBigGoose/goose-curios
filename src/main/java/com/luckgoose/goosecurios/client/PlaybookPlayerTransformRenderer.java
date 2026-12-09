@@ -52,22 +52,30 @@ public final class PlaybookPlayerTransformRenderer {
     private static final float HAND_SHAKE_SCALE = 0.22F;
     private static final long HAND_SETTLE_MS = 1360L;
 
-    private static final ThreadLocal<Boolean> SLICING = ThreadLocal.withInitial(() -> Boolean.FALSE);
+    private static boolean slicing = false;
     private static RenderTarget depthHold;
     private static final int[] HOLD_VIEW = new int[4];
     private static int heldFbo = -1;
+    private static boolean depthBlitProbed;
+    private static boolean depthBlitSupported = true;
+    private static int lastProbedFbo = -1;
+    private static boolean lastShaderPackState;
     private static long localHandStartMs = -1L;
 
     private PlaybookPlayerTransformRenderer() {
     }
 
     public static boolean isSlicing() {
-        return Boolean.TRUE.equals(SLICING.get());
+        return slicing;
     }
 
     public static void clear() {
+        slicing = false;
         localHandStartMs = -1L;
         heldFbo = -1;
+        depthBlitProbed = false;
+        depthBlitSupported = true;
+        lastProbedFbo = -1;
         RenderTarget toDestroy = depthHold;
         depthHold = null;
         if (toDestroy != null) {
@@ -89,7 +97,8 @@ public final class PlaybookPlayerTransformRenderer {
     }
 
     public static void onRenderPlayerPreHighest(RenderPlayerEvent.Pre event) {
-        if (isSlicing() || !GooseClientConfig.PLAYBOOK_VFX_ENABLED.get()) {
+        if (!PlaybookMaskTransformClient.hasAnyActiveTransform()
+                || slicing || !GooseClientConfig.playbookVfxEnabled()) {
             return;
         }
         Player player = event.getEntity();
@@ -113,7 +122,8 @@ public final class PlaybookPlayerTransformRenderer {
     }
 
     public static void onRenderPlayerPreLow(RenderPlayerEvent.Pre event) {
-        if (isSlicing() || !GooseClientConfig.PLAYBOOK_VFX_ENABLED.get()) {
+        if (!PlaybookMaskTransformClient.hasAnyActiveTransform()
+                || slicing || !GooseClientConfig.playbookVfxEnabled()) {
             return;
         }
         Player player = event.getEntity();
@@ -154,7 +164,8 @@ public final class PlaybookPlayerTransformRenderer {
     }
 
     public static void onRenderPlayerPost(RenderPlayerEvent.Post event) {
-        if (isSlicing() || !GooseClientConfig.PLAYBOOK_VFX_ENABLED.get()) {
+        if (!PlaybookMaskTransformClient.hasAnyActiveTransform()
+                || slicing || !GooseClientConfig.playbookVfxEnabled()) {
             return;
         }
         Player player = event.getEntity();
@@ -170,7 +181,10 @@ public final class PlaybookPlayerTransformRenderer {
     }
 
     public static void onRenderHandHigh(RenderHandEvent event) {
-        if (!GooseClientConfig.PLAYBOOK_VFX_ENABLED.get()) {
+        if (!PlaybookMaskTransformClient.hasAnyActiveTransform() && localHandStartMs < 0L) {
+            return;
+        }
+        if (!GooseClientConfig.playbookVfxEnabled()) {
             return;
         }
         Minecraft mc = Minecraft.getInstance();
@@ -221,7 +235,8 @@ public final class PlaybookPlayerTransformRenderer {
     }
 
     public static void onRenderHandLowest(RenderHandEvent event) {
-        if (!GooseClientConfig.PLAYBOOK_VFX_ENABLED.get()) {
+        if (!PlaybookMaskTransformClient.hasAnyActiveTransform()
+                || !GooseClientConfig.playbookVfxEnabled()) {
             return;
         }
         Minecraft mc = Minecraft.getInstance();
@@ -283,11 +298,11 @@ public final class PlaybookPlayerTransformRenderer {
         if (!(p instanceof AbstractClientPlayer cp)) {
             return;
         }
-        SLICING.set(Boolean.TRUE);
+        slicing = true;
         try {
             pr.render(cp, entityYaw, partialTick, pose, bufs, light);
         } finally {
-            SLICING.set(Boolean.FALSE);
+            slicing = false;
         }
     }
 
@@ -361,84 +376,72 @@ public final class PlaybookPlayerTransformRenderer {
                                   int light, float dist, float baseAlpha,
                                   PlaybookMaskTransformClient.ActiveTransform tx,
                                   int ghostMaskStyle, float r, float g, float b) {
-        for (int i = 0; i < GHOST_COUNT; i++) {
-            float ratio = 1.0F - (float) i / (float) GHOST_COUNT;
-            float d = dist * ratio;
-            float a = baseAlpha * ratio;
-            if (d < 0.01F || a < 0.01F) {
-                continue;
-            }
-            for (float side : SIDES) {
-                drawPlayerGhost(pose, bufs, pr, player, light, d * side, 0.0F, r, g, b, a, tx, ghostMaskStyle);
-            }
-        }
-    }
-
-    private static void drawPlayerGhost(PoseStack pose, MultiBufferSource bufs, PlayerRenderer pr, Player player,
-                                        int light, float offX, float offZ,
-                                        float r, float g, float b, float alpha,
-                                        PlaybookMaskTransformClient.ActiveTransform tx, int ghostMaskStyle) {
         if (!(player instanceof AbstractClientPlayer cp)) {
             return;
         }
-        pose.pushPose();
+        // 将皮肤查询、模型动画计算与设置查询提升至 6 道残影循环外（6x 减少每帧模型骨骼更新与查表）
+        PlayerInfo info = null;
+        ClientPacketListener conn = Minecraft.getInstance().getConnection();
+        if (conn != null) {
+            info = conn.getPlayerInfo(cp.getUUID());
+        }
+        ResourceLocation tex;
+        boolean slim;
+        if (info != null) {
+            tex = info.getSkinLocation();
+            slim = "slim".equals(info.getModelName());
+        } else {
+            tex = DefaultPlayerSkin.getDefaultSkin(cp.getUUID());
+            slim = "slim".equals(DefaultPlayerSkin.getSkinModelName(cp.getUUID()));
+        }
+
+        PlayerRenderer realPr = pickPlayerRenderer(slim);
+        PlayerModel<AbstractClientPlayer> model = realPr != null ? realPr.getModel() : pr.getModel();
+        setupPlayerModel(model, cp);
+        animateModel(model, cp, player);
+
+        boolean renderGhostMask = PlaybookSettings.isWornMaskEnabled(
+                PlaybookMaskTransformClient.getPlayerSettingsMask(player.getUUID()))
+                && model.head.visible && !BondWillCloakRenderState.shouldCloak(cp);
+        float yaw = player.yBodyRot;
+        float yawRad = (float) Math.toRadians(yaw);
+        float cosYaw = Mth.cos(yawRad);
+        float sinYaw = Mth.sin(yawRad);
+
+        boolean oculus = PlaybookOculusCompat.LOADED;
+        RenderType ghostRt = oculus ? PlaybookAlphaBufferSource.ghostType(tex) : RenderType.entityTranslucent(tex);
+        PlaybookAlphaBufferSource sharedOculusBuf = oculus ? PlaybookAlphaBufferSource.plain(1.0F) : null;
         try {
-            float yaw = player.yBodyRot;
-            applyWorldOffset(pose, offX, offZ, yaw);
-            applyGhostVibration(pose, tx, offX);
-            applyPlayerTransform(pose, yaw);
-
-            PlayerInfo info = null;
-            ClientPacketListener conn = Minecraft.getInstance().getConnection();
-            if (conn != null) {
-                info = conn.getPlayerInfo(cp.getUUID());
-            }
-            ResourceLocation tex;
-            boolean slim;
-            if (info != null) {
-                tex = info.getSkinLocation();
-                slim = "slim".equals(info.getModelName());
-            } else {
-                tex = DefaultPlayerSkin.getDefaultSkin(cp.getUUID());
-                slim = "slim".equals(DefaultPlayerSkin.getSkinModelName(cp.getUUID()));
-            }
-
-            PlayerRenderer realPr = pickPlayerRenderer(slim);
-            PlayerModel<AbstractClientPlayer> model = realPr != null ? realPr.getModel() : pr.getModel();
-            setupPlayerModel(model, cp);
-            animateModel(model, cp, player);
-
-            boolean renderGhostMask = PlaybookSettings.isWornMaskEnabled(
-                    PlaybookMaskTransformClient.getPlayerSettingsMask(player.getUUID()));
-            if (PlaybookOculusCompat.LOADED) {
-                RenderType rt = PlaybookAlphaBufferSource.ghostType(tex);
-                PlaybookAlphaBufferSource own = PlaybookAlphaBufferSource.plain(1.0F);
-                try {
-                    VertexConsumer vc = own.getBuffer(rt);
-                    model.renderToBuffer(pose, vc, light, OverlayTexture.NO_OVERLAY, r, g, b, alpha);
-                } finally {
-                    own.flush();
+            for (int i = 0; i < GHOST_COUNT; i++) {
+                float ratio = 1.0F - (float) i / (float) GHOST_COUNT;
+                float d = dist * ratio;
+                float a = baseAlpha * ratio;
+                if (d < 0.01F || a < 0.01F) {
+                    continue;
                 }
-
-                if (renderGhostMask && model.head.visible && !BondWillCloakRenderState.shouldCloak(cp)) {
-                    PlaybookAlphaBufferSource maskOwn = PlaybookAlphaBufferSource.plain(1.0F);
+                for (float side : SIDES) {
+                    float offX = d * side;
+                    pose.pushPose();
                     try {
-                        PlaybookMaskHeadLayer.renderMaskOnHeadPart(pose, model.head, maskOwn, light, ghostMaskStyle, r, g, b, alpha, 1.0F);
-                    } finally {
-                        maskOwn.flush();
-                    }
-                }
-            } else {
-                VertexConsumer vc = bufs.getBuffer(RenderType.entityTranslucent(tex));
-                model.renderToBuffer(pose, vc, light, OverlayTexture.NO_OVERLAY, r, g, b, alpha);
+                        pose.translate(offX * cosYaw, 0.0F, offX * sinYaw);
+                        applyGhostVibration(pose, tx, offX);
+                        applyPlayerTransform(pose, yaw);
 
-                // 同时在半透明残影头部渲染对应闪烁的 3D 戏剧脸谱
-                if (renderGhostMask && model.head.visible && !BondWillCloakRenderState.shouldCloak(cp)) {
-                    PlaybookMaskHeadLayer.renderMaskOnHeadPart(pose, model.head, bufs, light, ghostMaskStyle, r, g, b, alpha, 1.0F);
+                        MultiBufferSource targetBuf = oculus ? sharedOculusBuf : bufs;
+                        VertexConsumer vc = targetBuf.getBuffer(ghostRt);
+                        model.renderToBuffer(pose, vc, light, OverlayTexture.NO_OVERLAY, r, g, b, a);
+                        if (renderGhostMask) {
+                            PlaybookMaskHeadLayer.renderMaskOnHeadPart(pose, model.head, targetBuf, light, ghostMaskStyle, r, g, b, a, 1.0F);
+                        }
+                    } finally {
+                        pose.popPose();
+                    }
                 }
             }
         } finally {
-            pose.popPose();
+            if (sharedOculusBuf != null) {
+                sharedOculusBuf.flush();
+            }
         }
     }
 
@@ -468,14 +471,28 @@ public final class PlaybookPlayerTransformRenderer {
             return false;
         }
         int fbo = GL11.glGetInteger(36006);
+        boolean shaderActive = PlaybookOculusCompat.isShaderPackActive();
+        if (shaderActive != lastShaderPackState || fbo != lastProbedFbo) {
+            lastShaderPackState = shaderActive;
+            lastProbedFbo = fbo;
+            depthBlitProbed = false;
+            depthBlitSupported = true;
+        }
+        if (!depthBlitSupported) {
+            return false;
+        }
         if (depthHold == null) {
             depthHold = new TextureTarget(w, h, true, Minecraft.ON_OSX);
         } else if (depthHold.width != w || depthHold.height != h) {
             depthHold.resize(w, h, Minecraft.ON_OSX);
         }
-        blitDepth(fbo, depthHold.frameBufferId, w, h);
+        boolean blitted = blitDepth(fbo, depthHold.frameBufferId, w, h);
         GlStateManager._glBindFramebuffer(36160, fbo);
         RenderSystem.viewport(HOLD_VIEW[0], HOLD_VIEW[1], w, h);
+        if (!blitted) {
+            heldFbo = -1;
+            return false;
+        }
         heldFbo = fbo;
         return true;
     }
@@ -489,21 +506,42 @@ public final class PlaybookPlayerTransformRenderer {
         }
     }
 
-    private static void blitDepth(int from, int to, int w, int h) {
+    public static void resetBlitProbe() {
+        depthBlitProbed = false;
+        depthBlitSupported = true;
+        lastProbedFbo = -1;
+    }
+
+    private static boolean blitDepth(int from, int to, int w, int h) {
+        if (!depthBlitSupported) {
+            return false;
+        }
         RenderSystem.disableScissor();
         GL11.glDisable(GL11.GL_SCISSOR_TEST);
         RenderSystem.depthMask(false);
         RenderSystem.depthMask(true);
         GL11.glDepthMask(true);
-        while (GL11.glGetError() != GL11.GL_NO_ERROR) {
-            // drain
+        if (!depthBlitProbed) {
+            for (int i = 0; i < 16 && GL11.glGetError() != GL11.GL_NO_ERROR; i++) {
+                // drain once at first probe
+            }
+            GlStateManager._glBindFramebuffer(36008, from);
+            GlStateManager._glBindFramebuffer(36009, to);
+            GlStateManager._glBlitFrameBuffer(0, 0, w, h, 0, 0, w, h, GL11.GL_DEPTH_BUFFER_BIT, GL11.GL_NEAREST);
+            depthBlitProbed = true;
+            if (GL11.glGetError() != GL11.GL_NO_ERROR) {
+                depthBlitSupported = false;
+                for (int i = 0; i < 16 && GL11.glGetError() != GL11.GL_NO_ERROR; i++) {
+                    // drain remaining GL errors
+                }
+                return false;
+            }
+            return true;
         }
         GlStateManager._glBindFramebuffer(36008, from);
         GlStateManager._glBindFramebuffer(36009, to);
         GlStateManager._glBlitFrameBuffer(0, 0, w, h, 0, 0, w, h, GL11.GL_DEPTH_BUFFER_BIT, GL11.GL_NEAREST);
-        while (GL11.glGetError() != GL11.GL_NO_ERROR) {
-            // drain
-        }
+        return true;
     }
 
     private static void noDepthWrites() {
@@ -519,13 +557,6 @@ public final class PlaybookPlayerTransformRenderer {
     private static PlayerRenderer pickPlayerRenderer(boolean slim) {
         EntityRenderer<? extends Player> r = Minecraft.getInstance().getEntityRenderDispatcher().getSkinMap().get(slim ? "slim" : "default");
         return r instanceof PlayerRenderer pr ? pr : null;
-    }
-
-    private static void applyWorldOffset(PoseStack pose, float offX, float offZ, float yaw) {
-        float rad = (float) Math.toRadians(yaw);
-        float wx = offX * Mth.cos(rad) - offZ * Mth.sin(rad);
-        float wz = offX * Mth.sin(rad) + offZ * Mth.cos(rad);
-        pose.translate(wx, 0.0F, wz);
     }
 
     private static void applyGhostVibration(PoseStack pose, PlaybookMaskTransformClient.ActiveTransform tx, float seed) {

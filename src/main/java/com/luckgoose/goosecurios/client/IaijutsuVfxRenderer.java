@@ -82,8 +82,8 @@ public final class IaijutsuVfxRenderer {
             boolean fullAzure = packet.isFullStackAzure();
             boolean vfxAllowed = IaijutsuClientDisplay.isEquipped()
                     ? IaijutsuClientDisplay.isTargetEchoVfxEnabled()
-                    : (GooseClientConfig.IAIJUTSU_VFX_ENABLED.get()
-                    && GooseClientConfig.IAIJUTSU_TARGET_ECHO_ENABLED.get());
+                    : (GooseClientConfig.iaijutsuVfxEnabled()
+                    && GooseClientConfig.iaijutsuTargetEchoEnabled());
             if (vfxAllowed) {
                 int targetId = packet.actorEntityId();
                 boolean simplified = IaijutsuClientDisplay.isEquipped() && IaijutsuClientDisplay.isSimplifiedVfxEnabled();
@@ -160,7 +160,7 @@ public final class IaijutsuVfxRenderer {
                     );
                 });
             } else {
-                boolean remoteVfx = GooseClientConfig.IAIJUTSU_VFX_ENABLED.get()
+                boolean remoteVfx = GooseClientConfig.iaijutsuVfxEnabled()
                         && (!IaijutsuClientDisplay.isEquipped() || IaijutsuClientDisplay.isVfxEnabledForGrade(perfect, precise));
                 if (remoteVfx) {
                     boolean simplified = IaijutsuClientDisplay.isEquipped() && IaijutsuClientDisplay.isSimplifiedVfxEnabled();
@@ -253,16 +253,17 @@ public final class IaijutsuVfxRenderer {
 
     public static void tick() {
         IaijutsuHitlagManager.tick();
+        IaijutsuPoseController.tickPrune();
         if (fovKickTicks > 0) {
             fovKickTicks--;
         }
-        if (!GooseClientConfig.IAIJUTSU_VFX_ENABLED.get()) {
+        if (!GooseClientConfig.iaijutsuVfxEnabled()) {
             IaijutsuParryParticleEngine.clear();
             IaijutsuParryEchoRenderer.clear();
             vignetteTicks = 0;
             return;
         }
-        if (!GooseClientConfig.IAIJUTSU_TARGET_ECHO_ENABLED.get()
+        if (!GooseClientConfig.iaijutsuTargetEchoEnabled()
                 || (IaijutsuClientDisplay.isEquipped() && !IaijutsuClientDisplay.isTargetEchoVfxEnabled())) {
             IaijutsuParryEchoRenderer.clear();
         }
@@ -291,8 +292,11 @@ public final class IaijutsuVfxRenderer {
     }
 
     public static void renderHudOverlay(RenderGuiEvent.Post event) {
+        if (vignetteTicks <= 0) {
+            return;
+        }
         Minecraft mc = Minecraft.getInstance();
-        if (mc.player == null || mc.options.hideGui || vignetteTicks <= 0) {
+        if (mc.player == null || mc.options.hideGui) {
             return;
         }
         float remaining = Math.max(0.0F, vignetteTicks - event.getPartialTick());
@@ -308,15 +312,49 @@ public final class IaijutsuVfxRenderer {
         int bandH = Math.max(24, Math.round(height * 0.24F));
         int bandW = Math.max(28, Math.round(width * 0.18F));
 
-        int rgb = vignetteRgb & 0x00FFFFFF;
-        int solid = (edgeAlpha << 24) | rgb;
-        int trans = rgb;
+        int r = (vignetteRgb >>> 16) & 0xFF;
+        int g = (vignetteRgb >>> 8) & 0xFF;
+        int b = vignetteRgb & 0xFF;
 
-        GuiGraphics g = event.getGuiGraphics();
-        g.fillGradient(0, 0, width, bandH, solid, trans);
-        g.fillGradient(0, height - bandH, width, height, trans, solid);
-        renderHorizontalGradient(g, 0, 0, bandW, height, solid, trans);
-        renderHorizontalGradient(g, width - bandW, 0, width, height, trans, solid);
+        Matrix4f pose = event.getGuiGraphics().pose().last().pose();
+        Tesselator tesselator = Tesselator.getInstance();
+        BufferBuilder buffer = tesselator.getBuilder();
+        RenderSystem.enableBlend();
+        RenderSystem.defaultBlendFunc();
+        RenderSystem.disableDepthTest();
+        RenderSystem.depthMask(false);
+        RenderSystem.setShader(GameRenderer::getPositionColorShader);
+        try {
+            buffer.begin(VertexFormat.Mode.QUADS, DefaultVertexFormat.POSITION_COLOR);
+            // Top band
+            buffer.vertex(pose, 0, bandH, 0.0F).color(r, g, b, 0).endVertex();
+            buffer.vertex(pose, width, bandH, 0.0F).color(r, g, b, 0).endVertex();
+            buffer.vertex(pose, width, 0, 0.0F).color(r, g, b, edgeAlpha).endVertex();
+            buffer.vertex(pose, 0, 0, 0.0F).color(r, g, b, edgeAlpha).endVertex();
+            // Bottom band
+            buffer.vertex(pose, 0, height, 0.0F).color(r, g, b, edgeAlpha).endVertex();
+            buffer.vertex(pose, width, height, 0.0F).color(r, g, b, edgeAlpha).endVertex();
+            buffer.vertex(pose, width, height - bandH, 0.0F).color(r, g, b, 0).endVertex();
+            buffer.vertex(pose, 0, height - bandH, 0.0F).color(r, g, b, 0).endVertex();
+            // Left band
+            buffer.vertex(pose, 0, height, 0.0F).color(r, g, b, edgeAlpha).endVertex();
+            buffer.vertex(pose, bandW, height, 0.0F).color(r, g, b, 0).endVertex();
+            buffer.vertex(pose, bandW, 0, 0.0F).color(r, g, b, 0).endVertex();
+            buffer.vertex(pose, 0, 0, 0.0F).color(r, g, b, edgeAlpha).endVertex();
+            // Right band
+            buffer.vertex(pose, width - bandW, height, 0.0F).color(r, g, b, 0).endVertex();
+            buffer.vertex(pose, width, height, 0.0F).color(r, g, b, edgeAlpha).endVertex();
+            buffer.vertex(pose, width, 0, 0.0F).color(r, g, b, edgeAlpha).endVertex();
+            buffer.vertex(pose, width - bandW, 0, 0.0F).color(r, g, b, 0).endVertex();
+            tesselator.end();
+        } finally {
+            if (buffer.building()) {
+                buffer.discard();
+            }
+            RenderSystem.depthMask(true);
+            RenderSystem.enableDepthTest();
+            RenderSystem.disableBlend();
+        }
     }
 
     public static void renderWorld(RenderLevelStageEvent event) {
@@ -352,31 +390,5 @@ public final class IaijutsuVfxRenderer {
     private static Vec3 computeForward(float yawDeg) {
         float rad = yawDeg * Mth.DEG_TO_RAD;
         return new Vec3(-Mth.sin(rad), 0.0D, Mth.cos(rad));
-    }
-
-    private static void renderHorizontalGradient(GuiGraphics graphics, int x1, int y1, int x2, int y2, int colLeft, int colRight) {
-        Matrix4f pose = graphics.pose().last().pose();
-        float aL = ((colLeft >>> 24) & 0xFF) / 255.0F;
-        float rL = ((colLeft >>> 16) & 0xFF) / 255.0F;
-        float gL = ((colLeft >>> 8) & 0xFF) / 255.0F;
-        float bL = (colLeft & 0xFF) / 255.0F;
-
-        float aR = ((colRight >>> 24) & 0xFF) / 255.0F;
-        float rR = ((colRight >>> 16) & 0xFF) / 255.0F;
-        float gR = ((colRight >>> 8) & 0xFF) / 255.0F;
-        float bR = (colRight & 0xFF) / 255.0F;
-
-        RenderSystem.enableBlend();
-        RenderSystem.defaultBlendFunc();
-        RenderSystem.setShader(GameRenderer::getPositionColorShader);
-        Tesselator tesselator = Tesselator.getInstance();
-        BufferBuilder buffer = tesselator.getBuilder();
-        buffer.begin(VertexFormat.Mode.QUADS, DefaultVertexFormat.POSITION_COLOR);
-        buffer.vertex(pose, x1, y2, 0.0F).color(rL, gL, bL, aL).endVertex();
-        buffer.vertex(pose, x2, y2, 0.0F).color(rR, gR, bR, aR).endVertex();
-        buffer.vertex(pose, x2, y1, 0.0F).color(rR, gR, bR, aR).endVertex();
-        buffer.vertex(pose, x1, y1, 0.0F).color(rL, gL, bL, aL).endVertex();
-        tesselator.end();
-        RenderSystem.disableBlend();
     }
 }

@@ -53,6 +53,12 @@ public final class PlaybookFxOverlay {
     private static final int[] PROTECTED_IDS = new int[8];
     private static int protectedCount;
     private static boolean masking;
+    private static boolean worldDepthBlitProbed;
+    private static boolean worldDepthBlitSupported = true;
+    private static int lastProbedSavedFbo = -1;
+    private static boolean lastShaderPackState;
+    private static final Matrix4f SCRATCH_SAVED_PROJ = new Matrix4f();
+    private static final Matrix4f SCRATCH_ORTHO = new Matrix4f();
 
     private PlaybookFxOverlay() {
     }
@@ -95,7 +101,9 @@ public final class PlaybookFxOverlay {
     }
 
     public static void onRenderStage(RenderLevelStageEvent event) {
-        if (PlaybookOculusCompat.LOADED && event.getStage() == RenderLevelStageEvent.Stage.AFTER_TRANSLUCENT_BLOCKS) {
+        if (PlaybookOculusCompat.OCULUS_LOADED
+                && !DEFERRED.isEmpty()
+                && event.getStage() == RenderLevelStageEvent.Stage.AFTER_TRANSLUCENT_BLOCKS) {
             runDeferred();
         }
     }
@@ -127,6 +135,9 @@ public final class PlaybookFxOverlay {
         worldProj = null;
         worldSorting = null;
         inWorld = false;
+        worldDepthBlitProbed = false;
+        worldDepthBlitSupported = true;
+        lastProbedSavedFbo = -1;
         RenderTarget toDestroy = target;
         target = null;
         if (toDestroy != null) {
@@ -303,20 +314,43 @@ public final class PlaybookFxOverlay {
         return false;
     }
 
+    public static void resetBlitProbe() {
+        worldDepthBlitProbed = false;
+        worldDepthBlitSupported = true;
+        lastProbedSavedFbo = -1;
+    }
+
     private static void copyWorldDepth() {
-        if (target == null || target.frameBufferId <= 0 || savedFbo <= 0 || VIEW[2] <= 0 || VIEW[3] <= 0) {
+        boolean shaderActive = PlaybookOculusCompat.isShaderPackActive();
+        if (shaderActive != lastShaderPackState || savedFbo != lastProbedSavedFbo) {
+            lastShaderPackState = shaderActive;
+            lastProbedSavedFbo = savedFbo;
+            worldDepthBlitProbed = false;
+            worldDepthBlitSupported = true;
+        }
+        if (!worldDepthBlitSupported || target == null || target.frameBufferId <= 0 || savedFbo <= 0 || VIEW[2] <= 0 || VIEW[3] <= 0) {
             return;
         }
-        while (GL11.glGetError() != GL11.GL_NO_ERROR) {
-            // drain prior errors
+        if (!worldDepthBlitProbed) {
+            while (GL11.glGetError() != GL11.GL_NO_ERROR) {
+                // drain once during initial probe
+            }
+            GlStateManager._glBindFramebuffer(36008, savedFbo);
+            GlStateManager._glBindFramebuffer(36009, target.frameBufferId);
+            GlStateManager._glBlitFrameBuffer(0, 0, VIEW[2], VIEW[3], 0, 0, VIEW[2], VIEW[3], GL11.GL_DEPTH_BUFFER_BIT, GL11.GL_NEAREST);
+            worldDepthBlitProbed = true;
+            if (GL11.glGetError() != GL11.GL_NO_ERROR) {
+                worldDepthBlitSupported = false;
+                while (GL11.glGetError() != GL11.GL_NO_ERROR) {
+                    // drain
+                }
+            }
+            target.bindWrite(true);
+            return;
         }
         GlStateManager._glBindFramebuffer(36008, savedFbo);
         GlStateManager._glBindFramebuffer(36009, target.frameBufferId);
         GlStateManager._glBlitFrameBuffer(0, 0, VIEW[2], VIEW[3], 0, 0, VIEW[2], VIEW[3], GL11.GL_DEPTH_BUFFER_BIT, GL11.GL_NEAREST);
-        // 某些光影包深度/模板附件格式与主帧缓冲不同时可能产生 GL_INVALID_OPERATION，清掉错误码防止污染下游渲染管线
-        while (GL11.glGetError() != GL11.GL_NO_ERROR) {
-            // drain
-        }
         target.bindWrite(true);
     }
 
@@ -327,14 +361,14 @@ public final class PlaybookFxOverlay {
         int w = main.width;
         int h = main.height;
 
-        Matrix4f savedProj = new Matrix4f(RenderSystem.getProjectionMatrix());
+        Matrix4f savedProj = SCRATCH_SAVED_PROJ.set(RenderSystem.getProjectionMatrix());
         VertexSorting savedSort = RenderSystem.getVertexSorting();
         PoseStack mv = RenderSystem.getModelViewStack();
         mv.pushPose();
         BufferBuilder buf = Tesselator.getInstance().getBuilder();
         try {
             RenderSystem.setProjectionMatrix(
-                    new Matrix4f().setOrtho(0.0F, w, h, 0.0F, 1000.0F, 3000.0F),
+                    SCRATCH_ORTHO.setOrtho(0.0F, w, h, 0.0F, 1000.0F, 3000.0F),
                     VertexSorting.ORTHOGRAPHIC_Z
             );
             mv.setIdentity();

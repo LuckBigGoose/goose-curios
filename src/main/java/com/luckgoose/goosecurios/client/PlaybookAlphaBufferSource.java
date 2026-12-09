@@ -37,6 +37,8 @@ public final class PlaybookAlphaBufferSource implements MultiBufferSource {
     private static final int MAX_TRANSLUCENT_TYPES = 256;
     private static final Map<RenderType, BufferBuilder> BUILDER_CACHE = new LinkedHashMap<>();
     private static final Map<RenderType, Boolean> PENDING_TYPES = new LinkedHashMap<>();
+    private static final List<RenderType> SCRATCH_FLUSH_TYPES = new ArrayList<>();
+    private static final List<Boolean> SCRATCH_FLUSH_PINS = new ArrayList<>();
     private static final Set<RenderType> TRANSLUCENT_TYPES = Collections.newSetFromMap(new ConcurrentHashMap<>());
     private static final float SHADER_OVERLAY_GAIN = 1.4F;
 
@@ -92,6 +94,8 @@ public final class PlaybookAlphaBufferSource implements MultiBufferSource {
             }
         }
         PENDING_TYPES.clear();
+        SCRATCH_FLUSH_TYPES.clear();
+        SCRATCH_FLUSH_PINS.clear();
         BUILDER_CACHE.clear();
         TRANSLUCENT_TYPES.clear();
         fillingScratch = false;
@@ -132,20 +136,47 @@ public final class PlaybookAlphaBufferSource implements MultiBufferSource {
         if (PENDING_TYPES.isEmpty()) {
             return;
         }
-        List<Map.Entry<RenderType, Boolean>> batch = new ArrayList<>(PENDING_TYPES.entrySet());
-        PENDING_TYPES.clear();
-        for (Map.Entry<RenderType, Boolean> entry : batch) {
-            RenderType type = entry.getKey();
-            boolean pinnedNow = Boolean.TRUE.equals(entry.getValue());
-            BufferBuilder buf = BUILDER_CACHE.get(type);
-            if (buf == null || !buf.building()) {
-                continue;
+        SCRATCH_FLUSH_TYPES.clear();
+        SCRATCH_FLUSH_PINS.clear();
+        boolean anyPinned = false;
+        for (Map.Entry<RenderType, Boolean> entry : PENDING_TYPES.entrySet()) {
+            SCRATCH_FLUSH_TYPES.add(entry.getKey());
+            boolean pin = Boolean.TRUE.equals(entry.getValue());
+            SCRATCH_FLUSH_PINS.add(pin);
+            if (pin) {
+                anyPinned = true;
             }
-            flushBuffer(type, buf, pinnedNow);
+        }
+        PENDING_TYPES.clear();
+        int batchBoundFbo = anyPinned ? GL11.glGetInteger(36006) : 0;
+        int idx = 0;
+        try {
+            for (; idx < SCRATCH_FLUSH_TYPES.size(); idx++) {
+                RenderType type = SCRATCH_FLUSH_TYPES.get(idx);
+                boolean pinnedNow = SCRATCH_FLUSH_PINS.get(idx);
+                BufferBuilder buf = BUILDER_CACHE.get(type);
+                if (buf == null || !buf.building()) {
+                    continue;
+                }
+                flushBuffer(type, buf, pinnedNow, batchBoundFbo);
+            }
+        } finally {
+            // 若中途抛异常，丢弃剩余仍处于 building() 状态的缓冲，防止后续帧崩溃或残留引用
+            for (int j = idx; j < SCRATCH_FLUSH_TYPES.size(); j++) {
+                BufferBuilder leftover = BUILDER_CACHE.get(SCRATCH_FLUSH_TYPES.get(j));
+                if (leftover != null && leftover.building()) {
+                    try {
+                        leftover.discard();
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+            SCRATCH_FLUSH_TYPES.clear();
+            SCRATCH_FLUSH_PINS.clear();
         }
     }
 
-    private static void flushBuffer(RenderType type, BufferBuilder buf, boolean pinnedNow) {
+    private static void flushBuffer(RenderType type, BufferBuilder buf, boolean pinnedNow, int bound) {
         BufferBuilder.RenderedBuffer rendered;
         try {
             if (!type.canConsolidateConsecutiveGeometry()) {
@@ -166,13 +197,12 @@ public final class PlaybookAlphaBufferSource implements MultiBufferSource {
             return;
         }
 
-        int bound = pinnedNow ? GL11.glGetInteger(36006) : 0;
         boolean stateSet = false;
         boolean lifted = false;
         try {
             type.setupRenderState();
             stateSet = true;
-            if (pinnedNow && bound > 0 && GL11.glGetInteger(36006) != bound) {
+            if (pinnedNow && bound > 0) {
                 GlStateManager._glBindFramebuffer(36160, bound);
             }
 
@@ -216,7 +246,7 @@ public final class PlaybookAlphaBufferSource implements MultiBufferSource {
             if (lifted) {
                 RenderSystem.setShaderColor(1.0F, 1.0F, 1.0F, 1.0F);
             }
-            if (pinnedNow && bound > 0 && GL11.glGetInteger(36006) != bound) {
+            if (pinnedNow && bound > 0) {
                 GlStateManager._glBindFramebuffer(36160, bound);
             }
         }

@@ -23,11 +23,53 @@ import java.util.function.BiConsumer;
 /**
  * Shared offscreen {@link TextureTarget} that renders crisp 2D GUI cards (preserving native scissor
  * clipping and 3D item rendering) and projects them as hardware perspective-correct 3D quads.
+ *
+ * <p>Supports {@link #beginFrame}/{@link #endFrame} to capture OpenGL FBO/viewport state once per frame
+ * (21 -> 3 glGetInteger calls) and scissor-clears only the exact card sub-rect instead of clearing
+ * the full window 7 times per frame.
  */
 final class TacticalPanelTarget {
     private static final Logger LOGGER = LoggerFactory.getLogger(TacticalPanelTarget.class);
     private TextureTarget target;
     private boolean failed;
+
+    private boolean inFrame;
+    private boolean frameTargetReady;
+    private boolean lastEnsureMutatedFbo;
+    private int framePrevReadFbo;
+    private int framePrevDrawFbo;
+    private final int[] framePrevViewport = new int[4];
+    private final int[] scratchViewport = new int[4];
+    private final Matrix4f scratchSavedProj = new Matrix4f();
+    private final Matrix4f scratchShadowModel = new Matrix4f();
+
+    void beginFrame(GuiGraphics graphics, Minecraft minecraft, boolean use3D) {
+        if (!use3D || minecraft == null) {
+            inFrame = false;
+            frameTargetReady = false;
+            return;
+        }
+        graphics.flush();
+        framePrevReadFbo = GL11.glGetInteger(GL30.GL_READ_FRAMEBUFFER_BINDING);
+        framePrevDrawFbo = GL11.glGetInteger(GL30.GL_DRAW_FRAMEBUFFER_BINDING);
+        GL11.glGetIntegerv(GL11.GL_VIEWPORT, framePrevViewport);
+        frameTargetReady = ensureTarget(minecraft);
+        // 仅当 ensureTarget() 创建或 resize 了离屏 FBO（触发 clear 并解绑 FBO）时恢复外层 FBO
+        if (lastEnsureMutatedFbo) {
+            restoreFramebuffer(minecraft, framePrevReadFbo, framePrevDrawFbo, framePrevViewport);
+        }
+        inFrame = true;
+    }
+
+    void endFrame(Minecraft minecraft) {
+        if (inFrame) {
+            inFrame = false;
+            if (frameTargetReady && minecraft != null) {
+                restoreFramebuffer(minecraft, framePrevReadFbo, framePrevDrawFbo, framePrevViewport);
+            }
+            frameTargetReady = false;
+        }
+    }
 
     void renderCard(GuiGraphics graphics, Minecraft minecraft, int guiWidth, int guiHeight,
                     TacticalPanelProjection projection,
@@ -43,22 +85,34 @@ final class TacticalPanelTarget {
             return;
         }
 
-        graphics.flush();
-        int prevReadFbo = GL11.glGetInteger(GL30.GL_READ_FRAMEBUFFER_BINDING);
-        int prevDrawFbo = GL11.glGetInteger(GL30.GL_DRAW_FRAMEBUFFER_BINDING);
-        int[] prevViewport = new int[4];
-        GL11.glGetIntegerv(GL11.GL_VIEWPORT, prevViewport);
-
-        if (!ensureTarget(minecraft)) {
-            restoreFramebuffer(minecraft, prevReadFbo, prevDrawFbo, prevViewport);
-            renderFlatFallback(graphics, projection, shadowOffsetX, shadowOffsetY, drawAtOrigin);
-            return;
+        int prevReadFbo;
+        int prevDrawFbo;
+        int[] prevViewport;
+        if (inFrame) {
+            if (!frameTargetReady) {
+                renderFlatFallback(graphics, projection, shadowOffsetX, shadowOffsetY, drawAtOrigin);
+                return;
+            }
+            graphics.flush();
+            prevReadFbo = framePrevReadFbo;
+            prevDrawFbo = framePrevDrawFbo;
+            prevViewport = framePrevViewport;
+        } else {
+            graphics.flush();
+            prevReadFbo = GL11.glGetInteger(GL30.GL_READ_FRAMEBUFFER_BINDING);
+            prevDrawFbo = GL11.glGetInteger(GL30.GL_DRAW_FRAMEBUFFER_BINDING);
+            GL11.glGetIntegerv(GL11.GL_VIEWPORT, scratchViewport);
+            prevViewport = scratchViewport;
+            if (!ensureTarget(minecraft)) {
+                restoreFramebuffer(minecraft, prevReadFbo, prevDrawFbo, prevViewport);
+                renderFlatFallback(graphics, projection, shadowOffsetX, shadowOffsetY, drawAtOrigin);
+                return;
+            }
         }
 
         try {
-            target.setClearColor(0.0F, 0.0F, 0.0F, 0.0F);
-            target.clear(Minecraft.ON_OSX);
             target.bindWrite(true);
+            clearCardSubRect(minecraft, cardW, cardH);
 
             drawAtOrigin.accept(0, 0);
             graphics.flush();
@@ -70,6 +124,27 @@ final class TacticalPanelTarget {
             restoreFramebuffer(minecraft, prevReadFbo, prevDrawFbo, prevViewport);
         }
         blitProjectedCard(guiWidth, guiHeight, projection, shadowOffsetX, shadowOffsetY, cardAlpha);
+    }
+
+    /** 仅清屏卡片实际占用的左上像素区域（+4px 滤波边距），避免每帧 7 次全屏 1440p/4K 帧缓冲清屏。 */
+    private void clearCardSubRect(Minecraft minecraft, int cardW, int cardH) {
+        double guiScale = minecraft != null && minecraft.getWindow() != null
+                ? Math.max(1.0D, minecraft.getWindow().getGuiScale())
+                : 1.0D;
+        int pxW = Math.min(target.width, (int) Math.ceil(cardW * guiScale) + 4);
+        int pxH = Math.min(target.height, (int) Math.ceil(cardH * guiScale) + 4);
+        int scissorY = Math.max(0, target.height - pxH);
+
+        RenderSystem.colorMask(true, true, true, true);
+        RenderSystem.depthMask(true);
+        RenderSystem.clearColor(0.0F, 0.0F, 0.0F, 0.0F);
+        RenderSystem.clearDepth(1.0D);
+        RenderSystem.enableScissor(0, scissorY, pxW, pxH);
+        try {
+            RenderSystem.clear(GL11.GL_COLOR_BUFFER_BIT | GL11.GL_DEPTH_BUFFER_BIT, Minecraft.ON_OSX);
+        } finally {
+            RenderSystem.disableScissor();
+        }
     }
 
     private static void restoreFramebuffer(Minecraft minecraft, int prevReadFbo, int prevDrawFbo, int[] prevViewport) {
@@ -100,6 +175,7 @@ final class TacticalPanelTarget {
     }
 
     private boolean ensureTarget(Minecraft minecraft) {
+        lastEnsureMutatedFbo = false;
         if (failed || minecraft == null || minecraft.getWindow() == null) {
             return false;
         }
@@ -107,15 +183,22 @@ final class TacticalPanelTarget {
         int height = Math.max(1, minecraft.getWindow().getHeight());
         try {
             if (target == null) {
+                lastEnsureMutatedFbo = true;
                 target = new TextureTarget(width, height, true, Minecraft.ON_OSX);
                 target.setFilterMode(GL11.GL_LINEAR);
+                target.setClearColor(0.0F, 0.0F, 0.0F, 0.0F);
+                target.clear(Minecraft.ON_OSX);
             } else if (target.width != width || target.height != height) {
+                lastEnsureMutatedFbo = true;
                 target.resize(width, height, Minecraft.ON_OSX);
                 target.setFilterMode(GL11.GL_LINEAR);
+                target.setClearColor(0.0F, 0.0F, 0.0F, 0.0F);
+                target.clear(Minecraft.ON_OSX);
             }
             return target.frameBufferId > 0 && target.getColorTextureId() > 0;
         } catch (RuntimeException e) {
             LOGGER.warn("Falling back to 2D Lovin's Wrath UI rendering after offscreen target error", e);
+            lastEnsureMutatedFbo = true;
             failed = true;
             close();
             return false;
@@ -152,7 +235,7 @@ final class TacticalPanelTarget {
 
     private void blitProjectedCard(int guiWidth, int guiHeight, TacticalPanelProjection projection,
                                    float shadowOffsetX, float shadowOffsetY, float cardAlpha) {
-        Matrix4f savedProj = new Matrix4f(RenderSystem.getProjectionMatrix());
+        Matrix4f savedProj = scratchSavedProj.set(RenderSystem.getProjectionMatrix());
         VertexSorting savedSorting = RenderSystem.getVertexSorting();
         PoseStack modelView = RenderSystem.getModelViewStack();
         modelView.pushPose();
@@ -160,7 +243,7 @@ final class TacticalPanelTarget {
         try {
             modelView.setIdentity();
             RenderSystem.applyModelViewMatrix();
-            RenderSystem.setProjectionMatrix(projection.perspectiveMatrix(), VertexSorting.ORTHOGRAPHIC_Z);
+            RenderSystem.setProjectionMatrix(projection.perspectiveMatrixRaw(), VertexSorting.ORTHOGRAPHIC_Z);
 
             RenderSystem.enableBlend();
             RenderSystem.defaultBlendFunc();
@@ -169,11 +252,11 @@ final class TacticalPanelTarget {
 
             float w = projection.panelWidth();
             float h = projection.panelHeight();
-            Matrix4f model = projection.modelMatrix();
+            Matrix4f model = projection.modelMatrixRaw();
 
             // Grounded 3D drop shadow behind the tilted card (fades with cardAlpha)
             int shadowAlpha = Math.max(0, Math.min(255, Math.round(130.0F * cardAlpha)));
-            Matrix4f shadowModel = new Matrix4f(model).translate(shadowOffsetX, shadowOffsetY, -4.0F);
+            Matrix4f shadowModel = scratchShadowModel.set(model).translate(shadowOffsetX, shadowOffsetY, -4.0F);
             RenderSystem.setShader(GameRenderer::getPositionColorShader);
             activeBuf.begin(VertexFormat.Mode.QUADS, DefaultVertexFormat.POSITION_COLOR);
             activeBuf.vertex(shadowModel, 0.0F, h, 0.0F).color(0, 0, 0, shadowAlpha).endVertex();
@@ -212,6 +295,8 @@ final class TacticalPanelTarget {
     }
 
     void close() {
+        inFrame = false;
+        frameTargetReady = false;
         if (target != null) {
             target.destroyBuffers();
             target = null;

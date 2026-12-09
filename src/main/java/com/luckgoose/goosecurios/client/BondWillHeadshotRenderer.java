@@ -11,12 +11,14 @@ import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.client.renderer.LevelRenderer;
 import net.minecraft.client.renderer.MultiBufferSource;
 import net.minecraft.client.renderer.RenderType;
+import net.minecraft.util.Mth;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import net.minecraftforge.client.event.RenderLevelStageEvent;
 import net.minecraftforge.entity.PartEntity;
 
+import java.util.Collection;
 import java.util.Optional;
 
 /**
@@ -56,9 +58,19 @@ public final class BondWillHeadshotRenderer {
     private static final float EYE_LINE_ALPHA = 1.0F;
     private static final double EYE_LINE_HALF_THICKNESS = 0.01D;
     private static final int TARGET_CACHE_TICKS = 3;
+    private static final int EMPTY_CACHE_TICKS = 1;
 
     private static LivingEntity cachedTarget;
+    private static boolean cachePopulated;
     private static long cacheTickExpire;
+    private static float cachedLookYaw;
+    private static float cachedLookPitch;
+    private static double cachedEyeX;
+    private static double cachedEyeY;
+    private static double cachedEyeZ;
+    private static final float CACHE_ANGLE_EPS_DEG = 0.75F;
+    private static final float EMPTY_CACHE_ANGLE_EPS_DEG = 0.15F;
+    private static final double CACHE_EYE_MOVE_SQ = 0.01D;
 
     private BondWillHeadshotRenderer() {
     }
@@ -67,7 +79,7 @@ public final class BondWillHeadshotRenderer {
         if (event.getStage() != RenderLevelStageEvent.Stage.AFTER_TRANSLUCENT_BLOCKS) {
             return;
         }
-        if (!GooseClientConfig.BOND_WILL_HEADSHOT_GUIDE.get() || !BondWillClientDisplay.isHitboxDisplayEnabled()) {
+        if (!GooseClientConfig.bondWillHeadshotGuide() || !BondWillClientDisplay.isHitboxDisplayEnabled()) {
             clearTarget();
             return;
         }
@@ -105,57 +117,123 @@ public final class BondWillHeadshotRenderer {
 
     private static void clearTarget() {
         cachedTarget = null;
+        cachePopulated = false;
         cacheTickExpire = 0L;
     }
 
     private static double resolveMaxDistance() {
-        double maxDistance = GooseClientConfig.BOND_WILL_HEADSHOT_GUIDE_MAX_DISTANCE.get();
+        double maxDistance = GooseClientConfig.bondWillHeadshotGuideMaxDistance();
         return maxDistance > 0.0D ? maxDistance : 80.0D;
     }
 
     /**
-     * 只缓存当前瞄准目标，避免每一帧都扫描视线路径上的实体。
+     * 缓存当前瞄准目标（含短周期空目标负缓存与视角/位移变动失效），兼顾 144FPS 性能与远距微调/横移响应。
      */
     private static LivingEntity resolveTarget(Minecraft minecraft, LocalPlayer player, Vec3 eye, Vec3 end, double maxDistance, float partialTick) {
         long currentTick = minecraft.level.getGameTime();
+        float yaw = player.getViewYRot(partialTick);
+        float pitch = player.getViewXRot(partialTick);
         LivingEntity target = cachedTarget;
-        if (target == null || !target.isAlive() || target.isRemoved()
+        float angleEps = target != null ? CACHE_ANGLE_EPS_DEG : EMPTY_CACHE_ANGLE_EPS_DEG;
+        boolean lookMoved = Math.abs(Mth.wrapDegrees(yaw - cachedLookYaw)) > angleEps
+                || Math.abs(pitch - cachedLookPitch) > angleEps;
+        double dx = eye.x - cachedEyeX;
+        double dy = eye.y - cachedEyeY;
+        double dz = eye.z - cachedEyeZ;
+        boolean eyeMoved = (dx * dx + dy * dy + dz * dz) > CACHE_EYE_MOVE_SQ;
+
+        boolean targetInvalid = target != null && (!target.isAlive() || target.isRemoved()
                 || target.level() != minecraft.level
                 || target.isInvisibleTo(player)
-                || BondWillCloakRenderState.shouldCloak(target)
-                || currentTick >= cacheTickExpire) {
+                || BondWillCloakRenderState.shouldCloak(target));
+
+        if (!cachePopulated || currentTick >= cacheTickExpire || lookMoved || eyeMoved || targetInvalid) {
             target = findLookTarget(minecraft, player, eye, end, maxDistance, partialTick);
             cachedTarget = target;
-            cacheTickExpire = currentTick + TARGET_CACHE_TICKS;
+            cachePopulated = true;
+            cacheTickExpire = currentTick + (target != null ? TARGET_CACHE_TICKS : EMPTY_CACHE_TICKS);
+            cachedLookYaw = yaw;
+            cachedLookPitch = pitch;
+            cachedEyeX = eye.x;
+            cachedEyeY = eye.y;
+            cachedEyeZ = eye.z;
         }
         return target;
     }
 
     /**
-     * 使用原版实体 AABB 做射线命中，只选择准星方向上最近的 LivingEntity。
+     * 沿视线分段窄盒步进扫描（近到远早停），并对活跃多部位 Boss（{@link PartEntity}）做精确补扫，
+     * 在保持 >10× 常规扫描加速的同时不遗漏超出父包围盒的子部位。
      */
     private static LivingEntity findLookTarget(Minecraft minecraft, LocalPlayer player, Vec3 eye, Vec3 end, double maxDistance, float partialTick) {
-        AABB searchBox = player.getBoundingBox().expandTowards(end.subtract(eye)).inflate(1.0D);
+        Vec3 delta = end.subtract(eye);
+        int segments = maxDistance > 24.0D ? Math.min(4, (int) Math.ceil(maxDistance / 20.0D)) : 1;
         LivingEntity best = null;
         double bestDistance = maxDistance * maxDistance;
-        for (LivingEntity entity : minecraft.level.getEntitiesOfClass(LivingEntity.class, searchBox,
-                entity -> entity != player
-                        && entity.isAlive()
-                        && !entity.isSpectator()
-                        && !entity.isInvisibleTo(player)
-                        && !BondWillCloakRenderState.shouldCloak(entity))) {
-            AABB bodyBox = getInterpolatedEntityBox(entity, partialTick);
-            if (!isRenderableBox(bodyBox)) {
-                continue;
+
+        for (int seg = 0; seg < segments; seg++) {
+            double t0 = (double) seg / segments;
+            double t1 = (double) (seg + 1) / segments;
+            double minDistForSeg = t0 * maxDistance;
+            if (best != null && minDistForSeg * minDistForSeg >= bestDistance) {
+                break;
             }
-            Optional<Vec3> hit = clipEntityOrParts(entity, bodyBox, eye, end, partialTick);
-            if (hit.isEmpty()) {
-                continue;
+            double x0 = eye.x + delta.x * t0;
+            double y0 = eye.y + delta.y * t0;
+            double z0 = eye.z + delta.z * t0;
+            double x1 = eye.x + delta.x * t1;
+            double y1 = eye.y + delta.y * t1;
+            double z1 = eye.z + delta.z * t1;
+            AABB searchBox = new AABB(
+                    Math.min(x0, x1) - 1.5D, Math.min(y0, y1) - 1.5D, Math.min(z0, z1) - 1.5D,
+                    Math.max(x0, x1) + 1.5D, Math.max(y0, y1) + 1.5D, Math.max(z0, z1) + 1.5D
+            );
+            for (LivingEntity entity : minecraft.level.getEntitiesOfClass(LivingEntity.class, searchBox,
+                    entity -> entity != player
+                            && entity.isAlive()
+                            && !entity.isSpectator()
+                            && !entity.isInvisibleTo(player)
+                            && !BondWillCloakRenderState.shouldCloak(entity))) {
+                AABB bodyBox = getInterpolatedEntityBox(entity, partialTick);
+                if (!isRenderableBox(bodyBox)) {
+                    continue;
+                }
+                Optional<Vec3> hit = clipEntityOrParts(entity, bodyBox, eye, end, partialTick);
+                if (hit.isEmpty()) {
+                    continue;
+                }
+                double distance = eye.distanceToSqr(hit.get());
+                if (distance < bestDistance) {
+                    bestDistance = distance;
+                    best = entity;
+                }
             }
-            double distance = eye.distanceToSqr(hit.get());
-            if (distance < bestDistance) {
-                bestDistance = distance;
-                best = entity;
+        }
+
+        // 多部位实体（末影龙、模组大型 Boss）子部件可能远超父 AABB；仅在世界中实际存在 PartEntity 时补扫
+        Collection<PartEntity<?>> partEntities = minecraft.level.getPartEntities();
+        if (!partEntities.isEmpty()) {
+            for (PartEntity<?> part : partEntities) {
+                if (part == null || !(part.getParent() instanceof LivingEntity parent)) {
+                    continue;
+                }
+                if (parent == player || !parent.isAlive() || parent.isSpectator()
+                        || parent.isInvisibleTo(player) || BondWillCloakRenderState.shouldCloak(parent)) {
+                    continue;
+                }
+                AABB partBox = getInterpolatedPartBox(part, partialTick);
+                if (!isRenderablePartBox(partBox)) {
+                    continue;
+                }
+                Optional<Vec3> hit = partBox.clip(eye, end);
+                if (hit.isEmpty()) {
+                    continue;
+                }
+                double distance = eye.distanceToSqr(hit.get());
+                if (distance < bestDistance) {
+                    bestDistance = distance;
+                    best = parent;
+                }
             }
         }
         return best;

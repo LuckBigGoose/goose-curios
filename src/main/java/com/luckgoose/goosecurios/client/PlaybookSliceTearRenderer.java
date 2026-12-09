@@ -45,6 +45,12 @@ public final class PlaybookSliceTearRenderer {
 
     private static RenderTarget scratch;
     private static int maxDrawBuffers = -1;
+    private static final int[] SCRATCH_VIEW = new int[4];
+    private static final Matrix4f SCRATCH_MVP = new Matrix4f();
+    private static final Matrix4f SCRATCH_SAVED_PROJ = new Matrix4f();
+    private static final Matrix4f SCRATCH_ORTHO = new Matrix4f();
+    private static final Vector4f SCRATCH_V0 = new Vector4f();
+    private static final Vector4f SCRATCH_V1 = new Vector4f();
 
     @FunctionalInterface
     public interface SingleRender {
@@ -75,13 +81,13 @@ public final class PlaybookSliceTearRenderer {
         }
         Minecraft mc = Minecraft.getInstance();
         boolean inGui = mc.screen != null;
-        Matrix4f mvp = new Matrix4f(RenderSystem.getProjectionMatrix());
+        Matrix4f mvp = SCRATCH_MVP.set(RenderSystem.getProjectionMatrix());
         if (inGui) {
             mvp.mul(RenderSystem.getModelViewMatrix());
         }
         mvp.mul(pose.last().pose());
-        Vector4f topV = mvp.transform(new Vector4f(0.0F, topY, 0.0F, 1.0F));
-        Vector4f botV = mvp.transform(new Vector4f(0.0F, botY, 0.0F, 1.0F));
+        Vector4f topV = mvp.transform(SCRATCH_V0.set(0.0F, topY, 0.0F, 1.0F));
+        Vector4f botV = mvp.transform(SCRATCH_V1.set(0.0F, botY, 0.0F, 1.0F));
         if (topV.w <= 0.0F || botV.w <= 0.0F) {
             singleRender.render(bufs);
             return;
@@ -111,8 +117,8 @@ public final class PlaybookSliceTearRenderer {
         float rz = inGui ? 0.0F : -leftV.z();
         float midY = (topY + botY) * 0.5F;
 
-        Vector4f centerV = mvp.transform(new Vector4f(0.0F, midY, 0.0F, 1.0F));
-        Vector4f offsetV = mvp.transform(new Vector4f(rx, midY, rz, 1.0F));
+        Vector4f centerV = mvp.transform(SCRATCH_V0.set(0.0F, midY, 0.0F, 1.0F));
+        Vector4f offsetV = mvp.transform(SCRATCH_V1.set(rx, midY, rz, 1.0F));
         float pixPerWorld = 0.0F;
         if (centerV.w > 0.0F && offsetV.w > 0.0F) {
             pixPerWorld = Math.abs(offsetV.x / offsetV.w - centerV.x / centerV.w) * 0.5F * (float) fbW;
@@ -120,7 +126,7 @@ public final class PlaybookSliceTearRenderer {
 
         float quadZ = 0.0F;
         if (PlaybookOculusCompat.isShaderPackActive()) {
-            Vector4f at = pose.last().pose().transform(new Vector4f(0.0F, midY, 0.0F, 1.0F));
+            Vector4f at = pose.last().pose().transform(SCRATCH_V0.set(0.0F, midY, 0.0F, 1.0F));
             at.z += DEPTH_BIAS;
             Vector4f clip = RenderSystem.getProjectionMatrix().transform(at);
             if (clip.w > 0.0F) {
@@ -232,7 +238,6 @@ public final class PlaybookSliceTearRenderer {
         float maxDispPx = 1.3F * intensity * dispScale * pixPerWorld;
         boolean[] bandVisible = null;
         if (!inGui && who != null && mc.level != null) {
-            bandVisible = new boolean[slices];
             Vec3 cam = mc.gameRenderer.getMainCamera().getPosition();
             double ox;
             double oy;
@@ -248,21 +253,58 @@ public final class PlaybookSliceTearRenderer {
                 oy = origin.y;
                 oz = origin.z;
             }
-            for (int i = 0; i < slices; i++) {
-                float mid = ((float) i + 0.5F) / (float) slices;
-                bandVisible[i] = bandSeen(who, cam, ox, oy + botY + (topY - botY) * mid, oz, rx, rz);
+            // 先以头/胸/脚 3 点快速探测：全可见则直接放行（42 -> 3 次射线）；有遮挡时始终保留左右肩探测防栅栏/立柱误裁
+            double midY = oy + (botY + topY) * 0.50D;
+            boolean seeBot = pointSeen(who, cam, ox, oy + botY + (topY - botY) * 0.15D, oz);
+            boolean seeMid = pointSeen(who, cam, ox, midY, oz);
+            boolean seeTop = pointSeen(who, cam, ox, oy + botY + (topY - botY) * 0.85D, oz);
+            if (!seeBot || !seeMid || !seeTop) {
+                boolean anyVisible = seeBot || seeMid || seeTop;
+                double sideX = 0.0D;
+                double sideZ = 0.0D;
+                double dx = ox - cam.x;
+                double dz = oz - cam.z;
+                double horizLen = Math.hypot(dx, dz);
+                if (horizLen > 1.0E-4D) {
+                    sideX = (-dz / horizLen) * 0.42D;
+                    sideZ = (dx / horizLen) * 0.42D;
+                    if (!anyVisible) {
+                        anyVisible = pointSeen(who, cam, ox + sideX, midY, oz + sideZ)
+                                || pointSeen(who, cam, ox - sideX, midY, oz - sideZ);
+                    }
+                }
+                if (!anyVisible) {
+                    return;
+                }
+                bandVisible = new boolean[slices];
+                boolean anyBand = false;
+                for (int i = 0; i < slices; i++) {
+                    float mid = ((float) i + 0.5F) / (float) slices;
+                    double sy = oy + botY + (topY - botY) * mid;
+                    boolean vis = pointSeen(who, cam, ox, sy, oz)
+                            || (sideX != 0.0D || sideZ != 0.0D)
+                            && (pointSeen(who, cam, ox + sideX, sy, oz + sideZ)
+                            || pointSeen(who, cam, ox - sideX, sy, oz - sideZ));
+                    bandVisible[i] = vis;
+                    if (vis) {
+                        anyBand = true;
+                    }
+                }
+                if (!anyBand) {
+                    return;
+                }
             }
         }
 
         PlaybookFxOverlay.refreshWorldDepth();
-        Matrix4f savedProj = new Matrix4f(RenderSystem.getProjectionMatrix());
+        Matrix4f savedProj = SCRATCH_SAVED_PROJ.set(RenderSystem.getProjectionMatrix());
         VertexSorting savedSort = RenderSystem.getVertexSorting();
         boolean scissorWasEnabled = GL11.glIsEnabled(GL11.GL_SCISSOR_TEST);
         PoseStack mv = RenderSystem.getModelViewStack();
         mv.pushPose();
         BufferBuilder buf = Tesselator.getInstance().getBuilder();
         try {
-            Matrix4f ortho = new Matrix4f().setOrtho(0.0F, (float) fbW, (float) fbH, 0.0F, 1000.0F, 3000.0F);
+            Matrix4f ortho = SCRATCH_ORTHO.setOrtho(0.0F, (float) fbW, (float) fbH, 0.0F, 1000.0F, 3000.0F);
             RenderSystem.setProjectionMatrix(ortho, VertexSorting.ORTHOGRAPHIC_Z);
 
             mv.setIdentity();
@@ -353,9 +395,8 @@ public final class PlaybookSliceTearRenderer {
     }
 
     private static int[] viewport() {
-        int[] v = new int[4];
-        GL11.glGetIntegerv(GL11.GL_VIEWPORT, v);
-        return v;
+        GL11.glGetIntegerv(GL11.GL_VIEWPORT, SCRATCH_VIEW);
+        return SCRATCH_VIEW;
     }
 
     private static void unmaskFully() {
@@ -391,15 +432,10 @@ public final class PlaybookSliceTearRenderer {
         return null;
     }
 
-    private static boolean bandSeen(Entity who, Vec3 cam, double x, double y, double z, float rx, float rz) {
-        for (int s = -1; s <= 1; s++) {
-            Vec3 to = new Vec3(x + rx * 0.45D * s, y, z + rz * 0.45D * s);
-            BlockHitResult hit = who.level().clip(new ClipContext(cam, to, ClipContext.Block.VISUAL, ClipContext.Fluid.NONE, who));
-            if (hit.getType() == HitResult.Type.MISS) {
-                return true;
-            }
-        }
-        return false;
+    private static boolean pointSeen(Entity who, Vec3 cam, double x, double y, double z) {
+        Vec3 to = new Vec3(x, y, z);
+        BlockHitResult hit = who.level().clip(new ClipContext(cam, to, ClipContext.Block.VISUAL, ClipContext.Fluid.NONE, who));
+        return hit.getType() == HitResult.Type.MISS;
     }
 
     public static float waveform(int slice, long seed, long timeMs) {

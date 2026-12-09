@@ -49,7 +49,7 @@ public final class IaijutsuCameraMotion {
     }
 
     public static void triggerClashKick(double sparkX, double sparkZ, boolean perfect, boolean precise, boolean fullAzure) {
-        double userScale = GooseClientConfig.IAIJUTSU_CAMERA_MOTION_STRENGTH.get();
+        double userScale = GooseClientConfig.iaijutsuCameraMotionStrength();
         if (userScale <= 0.001D) {
             return;
         }
@@ -76,19 +76,23 @@ public final class IaijutsuCameraMotion {
         }
 
         float scale = (float) userScale;
+        long now = System.nanoTime();
+        if (lastNanoTime == 0L) {
+            lastNanoTime = now;
+        }
         if (perfect) {
             float tier = fullAzure ? 1.24F : 1.0F;
             pitchVel -= scale * 36.0F * tier;
             yawVel += leanSide * scale * 22.0F * tier;
             rollVel += leanSide * scale * 32.0F * tier;
-            shakeStartNanos = System.nanoTime();
+            shakeStartNanos = now;
             shakeDurationNanos = fullAzure ? 235_000_000L : 185_000_000L;
             shakeStrength = scale * (fullAzure ? 1.02F : 0.78F);
         } else if (precise) {
             pitchVel -= scale * 25.0F;
             yawVel += leanSide * scale * 16.0F;
             rollVel += leanSide * scale * 24.0F;
-            shakeStartNanos = System.nanoTime();
+            shakeStartNanos = now;
             shakeDurationNanos = 145_000_000L;
             shakeStrength = scale * 0.48F;
         } else {
@@ -100,14 +104,18 @@ public final class IaijutsuCameraMotion {
     }
 
     public static void triggerBrokenKick() {
-        double userScale = GooseClientConfig.IAIJUTSU_CAMERA_MOTION_STRENGTH.get();
+        double userScale = GooseClientConfig.iaijutsuCameraMotionStrength();
         if (userScale <= 0.001D) {
             return;
+        }
+        long now = System.nanoTime();
+        if (lastNanoTime == 0L) {
+            lastNanoTime = now;
         }
         float s = (float) userScale;
         pitchVel += 46.0F * s;
         rollVel += (leanSide >= 0.0F ? 1.0F : -1.0F) * 42.0F * s;
-        shakeStartNanos = System.nanoTime();
+        shakeStartNanos = now;
         shakeDurationNanos = 250_000_000L;
         shakeStrength = 0.90F * s;
     }
@@ -130,6 +138,12 @@ public final class IaijutsuCameraMotion {
     }
 
     public static void apply(ViewportEvent.ComputeCameraAngles event) {
+        if (pitchOffset == 0.0F && yawOffset == 0.0F && rollOffset == 0.0F
+                && pitchVel == 0.0F && yawVel == 0.0F && rollVel == 0.0F
+                && shakeDurationNanos == 0L) {
+            lastNanoTime = 0L;
+            return;
+        }
         Minecraft mc = Minecraft.getInstance();
         if (mc.player == null || !mc.player.isAlive() || mc.isPaused()) {
             lastNanoTime = System.nanoTime();
@@ -137,11 +151,12 @@ public final class IaijutsuCameraMotion {
         }
 
         long now = System.nanoTime();
+        float dt;
         if (lastNanoTime == 0L) {
-            lastNanoTime = now;
-            return;
+            dt = 0.0F;
+        } else {
+            dt = Math.min(0.05F, Math.max(0.0F, (now - lastNanoTime) * 1.0E-9F));
         }
-        float dt = Math.min(0.05F, Math.max(0.0F, (now - lastNanoTime) * 1.0E-9F));
         lastNanoTime = now;
 
         if (dt > 0.0F) {

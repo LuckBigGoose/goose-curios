@@ -35,6 +35,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 public final class LovinsWrathScreen extends Screen {
     private static final String PREFIX = "gui.goose_curios.lovins_wrath.";
@@ -70,6 +71,8 @@ public final class LovinsWrathScreen extends Screen {
             {1, 1, 1, 1, 0, 1, 0, 1, 0}, // PACT
             {1, 0, 1, 0, 1, 0, 1, 0, 1}, // BACK
     };
+
+    private static final Map<String, String> MOD_DISPLAY_NAME_CACHE = new ConcurrentHashMap<>();
 
     private final Screen parent;
     private final AbstractContainerMenu menu;
@@ -132,7 +135,11 @@ public final class LovinsWrathScreen extends Screen {
     private final float[] navHoverAnim = new float[4];
     private final float[] navActiveAnim = {1.0F, 0.0F, 0.0F, 0.0F};
     private final float[] filterHoverAnim = new float[3];
-    private final Map<String, Float> rowHoverAnim = new HashMap<>();
+    private float[] rowHoverAnim = new float[0];
+    private int cachedHuntTargetCount;
+    private int cachedPactEntryCount;
+    private List<FormattedCharSequence> cachedCovenantLines = List.of();
+    private int cachedCovenantWrapW = -1;
     private final Map<String, Float> tierRevealAnim = new HashMap<>();
     private float tiltOffsetX;
     private float tiltOffsetY;
@@ -278,13 +285,13 @@ public final class LovinsWrathScreen extends Screen {
 
         // Staggered 3D entrance curves (matching the crisp floating arrival in the reference video)
         float topIn = entranceCurve(0.00F);
-        topProjection = new TacticalPanelProjection(width, height,
+        topProjection = TacticalPanelProjection.reuseOrCreate(topProjection, width, height,
                 topX - (1.0F - topIn) * 18.0F, topY - (1.0F - topIn) * 6.0F,
                 topW, topH, 1.0F, 0.5F,
                 baseLeftYaw + (use3D ? (1.0F - topIn) * 8.0F : 0.0F), basePitch, focal);
 
         float coreIn = entranceCurve(0.04F);
-        coreProjection = new TacticalPanelProjection(width, height,
+        coreProjection = TacticalPanelProjection.reuseOrCreate(coreProjection, width, height,
                 leftX - (1.0F - coreIn) * 20.0F, coreY,
                 leftW, coreH, 1.0F, 0.5F,
                 baseLeftYaw + (use3D ? (1.0F - coreIn) * 8.0F : 0.0F), basePitch, focal);
@@ -296,7 +303,7 @@ public final class LovinsWrathScreen extends Screen {
             float slideRight = navHoverAnim[i] * 3.0F + navActiveAnim[i] * 4.5F;
             float navYaw = baseLeftYaw
                     + (use3D ? (1.0F - navIn) * 9.0F - navHoverAnim[i] * 1.4F - navActiveAnim[i] * 1.6F : 0.0F);
-            navProjections[i] = new TacticalPanelProjection(width, height,
+            navProjections[i] = TacticalPanelProjection.reuseOrCreate(navProjections[i], width, height,
                     leftX - (1.0F - navIn) * 22.0F + slideRight, y,
                     leftW, navCardH, 1.0F, 0.5F, navYaw, basePitch, focal);
         }
@@ -308,7 +315,7 @@ public final class LovinsWrathScreen extends Screen {
         float mainOffsetY = (1.0F - tabEase) * 7.0F;
         float mainYaw = baseMainYaw
                 - (use3D ? (1.0F - mainIn) * 8.0F + (1.0F - tabEase) * 5.0F : 0.0F);
-        mainProjection = new TacticalPanelProjection(width, height,
+        mainProjection = TacticalPanelProjection.reuseOrCreate(mainProjection, width, height,
                 mainX + mainOffsetX, mainY + mainOffsetY,
                 mainW, mainH, 0.0F, 0.5F, mainYaw, basePitch, focal);
     }
@@ -419,6 +426,10 @@ public final class LovinsWrathScreen extends Screen {
     private void rebuildRows() {
         entries.clear();
         totalContentHeight = 0;
+        cachedHuntTargetCount = 0;
+        cachedPactEntryCount = 0;
+        cachedCovenantWrapW = -1;
+        cachedCovenantLines = List.of();
         if (tab == 0) {
             buildHunts();
         } else if (tab == 1) {
@@ -426,12 +437,18 @@ public final class LovinsWrathScreen extends Screen {
         } else {
             buildRules();
         }
+        rowHoverAnim = new float[entries.size()];
         scrollTarget = Mth.clamp(scrollTarget, 0, maxScroll());
         scroll = Mth.clamp(scroll, 0, maxScroll());
     }
 
     private void addEntry(Entry entry) {
         entries.add(entry);
+        if (entry.kind() == EntryKind.HUNT_TARGET) {
+            cachedHuntTargetCount++;
+        } else if (entry.kind() == EntryKind.PACT_ROW) {
+            cachedPactEntryCount += entry.pactSlots().size();
+        }
         totalContentHeight = entry.y() + entry.height() + 4;
     }
 
@@ -599,28 +616,33 @@ public final class LovinsWrathScreen extends Screen {
             filterHoverAnim[i] += (target - filterHoverAnim[i]) * hoverLerp;
         }
 
-        // 1. Top-Left 3D Identity Card
-        float topAlpha = 0.94F * entranceCurve(0.00F);
-        panelTarget.renderCard(graphics, minecraft, width, height, topProjection, -5.0F, 7.0F, topAlpha, use3D,
-                (ox, oy) -> drawTopIdentityCard(graphics, ox, oy));
+        panelTarget.beginFrame(graphics, minecraft, use3D);
+        try {
+            // 1. Top-Left 3D Identity Card
+            float topAlpha = 0.94F * entranceCurve(0.00F);
+            panelTarget.renderCard(graphics, minecraft, width, height, topProjection, -5.0F, 7.0F, topAlpha, use3D,
+                    (ox, oy) -> drawTopIdentityCard(graphics, ox, oy));
 
-        // 2. Left WRATH // CORE 3D Card
-        float coreAlpha = 0.94F * entranceCurve(0.04F);
-        panelTarget.renderCard(graphics, minecraft, width, height, coreProjection, -5.0F, 7.0F, coreAlpha, use3D,
-                (ox, oy) -> drawCoreCard(graphics, ox, oy));
+            // 2. Left WRATH // CORE 3D Card
+            float coreAlpha = 0.94F * entranceCurve(0.04F);
+            panelTarget.renderCard(graphics, minecraft, width, height, coreProjection, -5.0F, 7.0F, coreAlpha, use3D,
+                    (ox, oy) -> drawCoreCard(graphics, ox, oy));
 
-        // 3. Left Module Switcher 3D Cards
-        for (int i = 0; i < 4; i++) {
-            final int index = i;
-            float navAlpha = 0.93F * entranceCurve(0.08F + i * 0.035F);
-            panelTarget.renderCard(graphics, minecraft, width, height, navProjections[i], -4.0F, 6.0F, navAlpha, use3D,
-                    (ox, oy) -> drawNavCard(graphics, ox, oy, index));
+            // 3. Left Module Switcher 3D Cards
+            for (int i = 0; i < 4; i++) {
+                final int index = i;
+                float navAlpha = 0.93F * entranceCurve(0.08F + i * 0.035F);
+                panelTarget.renderCard(graphics, minecraft, width, height, navProjections[i], -4.0F, 6.0F, navAlpha, use3D,
+                        (ox, oy) -> drawNavCard(graphics, ox, oy, index));
+            }
+
+            // 4. Right Main Hero 3D Card
+            float mainAlpha = 0.95F * entranceCurve(0.05F) * (0.35F + 0.65F * easeOutCubic(tabTransition));
+            panelTarget.renderCard(graphics, minecraft, width, height, mainProjection, 6.0F, 8.0F, mainAlpha, use3D,
+                    (ox, oy) -> drawMainCard(graphics, ox, oy, mainMx, mainMy, hoverLerp));
+        } finally {
+            panelTarget.endFrame(minecraft);
         }
-
-        // 4. Right Main Hero 3D Card
-        float mainAlpha = 0.95F * entranceCurve(0.05F) * (0.35F + 0.65F * easeOutCubic(tabTransition));
-        panelTarget.renderCard(graphics, minecraft, width, height, mainProjection, 6.0F, 8.0F, mainAlpha, use3D,
-                (ox, oy) -> drawMainCard(graphics, ox, oy, mainMx, mainMy, hoverLerp));
 
         // 5. Screen-space floating tooltip
         if (pendingTooltip != null && !pendingTooltip.isEmpty()) {
@@ -888,7 +910,8 @@ public final class LovinsWrathScreen extends Screen {
                 drawEmptyState(graphics, ox, oy);
             } else {
                 int entrySlideOffset = (int) ((1.0F - easeOutCubic(contentFade)) * 6.0F);
-                for (Entry entry : entries) {
+                for (int idx = 0; idx < entries.size(); idx++) {
+                    Entry entry = entries.get(idx);
                     int ry = listTop + entry.y() - (int) scroll + entrySlideOffset;
                     if (ry + entry.height() < listTop || ry > listBottom) {
                         continue;
@@ -896,10 +919,11 @@ public final class LovinsWrathScreen extends Screen {
                     boolean hovered = !dropdownBlocksList
                             && localMx >= 9 && localMx < mainW - 12
                             && localMy >= Math.max(ry, listTop) && localMy < Math.min(ry + entry.height(), listBottom);
-                    String hoverKey = entry.kind().name() + ":" + entry.y() + ":" + entry.index();
-                    float hVal = rowHoverAnim.getOrDefault(hoverKey, 0.0F);
+                    float hVal = idx < rowHoverAnim.length ? rowHoverAnim[idx] : 0.0F;
                     hVal += ((hovered ? 1.0F : 0.0F) - hVal) * hoverLerp;
-                    rowHoverAnim.put(hoverKey, hVal);
+                    if (idx < rowHoverAnim.length) {
+                        rowHoverAnim[idx] = hVal;
+                    }
                     drawEntry(graphics, ox, oy + ry, entry, hovered, hVal, ledScale, localMx, localMy - ry);
                 }
             }
@@ -1224,9 +1248,12 @@ public final class LovinsWrathScreen extends Screen {
         drawScaledString(graphics, entry.title().getString(), x + 18, y + 6, ACCENT, 0.78F);
 
         int wrapW = Math.max(60, w - 16);
-        List<FormattedCharSequence> lines = font.split(entry.detail(), wrapW);
+        if (cachedCovenantWrapW != wrapW) {
+            cachedCovenantWrapW = wrapW;
+            cachedCovenantLines = font.split(entry.detail(), wrapW);
+        }
         int ly = y + 17;
-        for (FormattedCharSequence line : lines) {
+        for (FormattedCharSequence line : cachedCovenantLines) {
             graphics.drawString(font, line, x + 8, ly, TEXT, false);
             ly += 10;
         }
@@ -1414,32 +1441,21 @@ public final class LovinsWrathScreen extends Screen {
     }
 
     private int countHuntTargets() {
-        int count = 0;
-        for (Entry e : entries) {
-            if (e.kind() == EntryKind.HUNT_TARGET) {
-                count++;
-            }
-        }
-        return count;
+        return cachedHuntTargetCount;
     }
 
     private int countPactEntries() {
-        int count = 0;
-        for (Entry e : entries) {
-            if (e.kind() == EntryKind.PACT_ROW) {
-                count += e.pactSlots().size();
-            }
-        }
-        return count;
+        return cachedPactEntryCount;
     }
 
     private static String resolveModDisplayName(String namespace) {
         if ("minecraft".equals(namespace)) {
             return "Minecraft";
         }
-        return ModList.get().getModContainerById(namespace)
-                .map(container -> container.getModInfo().getDisplayName())
-                .orElse(namespace);
+        return MOD_DISPLAY_NAME_CACHE.computeIfAbsent(namespace, ns ->
+                ModList.get().getModContainerById(ns)
+                        .map(container -> container.getModInfo().getDisplayName())
+                        .orElse(ns));
     }
 
     private int maxScroll() {

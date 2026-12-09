@@ -63,23 +63,61 @@ public final class IaijutsuPoseController {
         static final PoseSample INACTIVE = new PoseSample(0.0F, 0.0F, false, 0.0F);
     }
 
+    private static final double SPRING_ZETA = 0.6D;
+    private static final double SPRING_OMEGA = 7.0D;
+    private static final double SPRING_A = SPRING_ZETA * SPRING_OMEGA;
+    private static final double SPRING_WD = SPRING_OMEGA * Math.sqrt(1.0D - SPRING_ZETA * SPRING_ZETA);
+    private static final double SPRING_A_OVER_WD = SPRING_A / SPRING_WD;
+    private static final double SPRING_END_VAL = 1.0D - Math.exp(-SPRING_A) * (Math.cos(SPRING_WD) + SPRING_A_OVER_WD * Math.sin(SPRING_WD));
+    private static final double SPRING_END_VEL = (SPRING_OMEGA * SPRING_OMEGA / SPRING_WD) * Math.exp(-SPRING_A) * Math.sin(SPRING_WD);
+
     private static final Map<Integer, StanceTracker> ENTITY_STANCES = new ConcurrentHashMap<>();
     private static long localHurtMuteUntilTick = Long.MIN_VALUE;
 
-    // 渲染线程单帧上下文（由 LayerMainBladeGuardMixin 在 LayerMainBlade.render 期间维护）
+    // 渲染线程单帧上下文与零分配复用矩阵/向量缓冲（仅渲染线程访问）
     private static LivingEntity currentRenderEntity;
     private static boolean currentFirstPerson;
     private static final Matrix4f CURRENT_CHEST_SPACE = new Matrix4f();
     private static boolean chestSpaceValid;
     private static int guardTransformDepth;
 
+    private static final Matrix4f SCRATCH_SHEATHED = new Matrix4f();
+    private static final Matrix4f SCRATCH_GUARD = new Matrix4f();
+    private static final Matrix4f SCRATCH_DEFLECT = new Matrix4f();
+    private static final Matrix4f SCRATCH_TARGET = new Matrix4f();
+    private static final Matrix4f SCRATCH_BLENDED = new Matrix4f();
+    private static final Vector3f SCRATCH_POS_A = new Vector3f();
+    private static final Vector3f SCRATCH_POS_B = new Vector3f();
+    private static final Vector3f SCRATCH_SCALE_A = new Vector3f();
+    private static final Vector3f SCRATCH_SCALE_B = new Vector3f();
+    private static final Quaternionf SCRATCH_ROT_A = new Quaternionf();
+    private static final Quaternionf SCRATCH_ROT_B = new Quaternionf();
+
+    private static int bladeRenderPushDepth;
+    private static int bladeRenderPushMask;
+
     private IaijutsuPoseController() {
+    }
+
+    public static boolean hasActiveStances() {
+        return !ENTITY_STANCES.isEmpty();
     }
 
     public static void clear() {
         ENTITY_STANCES.clear();
         localHurtMuteUntilTick = Long.MIN_VALUE;
         endBladeLayerRender();
+    }
+
+    /** 客户端 tick 周期剪枝：清理未处于渲染视野、已切物品栏或死亡的过期架势条目，确保 {@link #hasActiveStances()} 及时归零。 */
+    public static void tickPrune() {
+        if (ENTITY_STANCES.isEmpty()) {
+            return;
+        }
+        long now = System.currentTimeMillis();
+        for (Map.Entry<Integer, StanceTracker> entry : ENTITY_STANCES.entrySet()) {
+            samplePose(entry.getKey(), entry.getValue(), now, true);
+        }
     }
 
     public static void removeEntity(int entityId) {
@@ -105,9 +143,17 @@ public final class IaijutsuPoseController {
     }
 
     public static void setEntityGuarding(int entityId, boolean guarding) {
+        if (!guarding && ENTITY_STANCES.isEmpty()) {
+            return;
+        }
         long now = System.currentTimeMillis();
-        StanceTracker tracker = ENTITY_STANCES.computeIfAbsent(entityId, id -> new StanceTracker());
-        PoseSample cur = samplePose(entityId, tracker, now);
+        StanceTracker tracker = guarding
+                ? ENTITY_STANCES.computeIfAbsent(entityId, id -> new StanceTracker())
+                : ENTITY_STANCES.get(entityId);
+        if (tracker == null) {
+            return;
+        }
+        PoseSample cur = samplePose(entityId, tracker, now, false);
 
         if (guarding) {
             if (tracker.guarding && !tracker.deflectActive) {
@@ -135,6 +181,9 @@ public final class IaijutsuPoseController {
             return;
         }
         if (!tracker.guarding) {
+            if (cur == PoseSample.INACTIVE) {
+                ENTITY_STANCES.remove(entityId, tracker);
+            }
             return;
         }
         tracker.guarding = false;
@@ -151,6 +200,23 @@ public final class IaijutsuPoseController {
      */
     public static void triggerClashReaction(int entityId, boolean perfect, boolean precise, boolean keepStance) {
         long now = System.currentTimeMillis();
+        if (!perfect && !precise && !keepStance) {
+            StanceTracker existing = ENTITY_STANCES.get(entityId);
+            if (existing == null) {
+                return;
+            }
+            existing.deflectActive = false;
+            existing.waitingForHitlagRelease = false;
+            PoseSample cur = samplePose(entityId, existing, now, false);
+            existing.guarding = false;
+            existing.startWeight = Mth.clamp(cur.activeWeight, 0.0F, 1.0F);
+            existing.transitionStartMs = now;
+            existing.blockRecoilStartMs = 0L;
+            if (existing.startWeight <= 0.001F && cur.deflectFactor <= 0.001F) {
+                ENTITY_STANCES.remove(entityId, existing);
+            }
+            return;
+        }
         StanceTracker tracker = ENTITY_STANCES.computeIfAbsent(entityId, id -> new StanceTracker());
         if (perfect || precise) {
             tracker.guarding = false;
@@ -165,21 +231,13 @@ public final class IaijutsuPoseController {
             return;
         }
 
-        // 普通格挡（保留架势则沉刀受震；若破防则退出架势）
+        // 普通格挡且保留架势：沉刀受震回弹
         tracker.deflectActive = false;
         tracker.waitingForHitlagRelease = false;
-        if (keepStance) {
-            tracker.guarding = true;
-            tracker.startWeight = 1.0F;
-            tracker.transitionStartMs = now - RAISE_DURATION_MS;
-            tracker.blockRecoilStartMs = now;
-        } else {
-            PoseSample cur = samplePose(entityId, tracker, now);
-            tracker.guarding = false;
-            tracker.startWeight = Mth.clamp(cur.activeWeight, 0.0F, 1.0F);
-            tracker.transitionStartMs = now;
-            tracker.blockRecoilStartMs = 0L;
-        }
+        tracker.guarding = true;
+        tracker.startWeight = 1.0F;
+        tracker.transitionStartMs = now - RAISE_DURATION_MS;
+        tracker.blockRecoilStartMs = now;
     }
 
     public static void triggerParriedRecoil(int entityId, boolean perfect) {
@@ -255,6 +313,12 @@ public final class IaijutsuPoseController {
     }
 
     public static void beginBladeLayerRender(LivingEntity entity, float partialTick) {
+        if (ENTITY_STANCES.isEmpty()) {
+            currentRenderEntity = null;
+            chestSpaceValid = false;
+            guardTransformDepth = 0;
+            return;
+        }
         Minecraft mc = Minecraft.getInstance();
         boolean firstPerson = mc.player != null
                 && entity == mc.player
@@ -270,7 +334,7 @@ public final class IaijutsuPoseController {
     }
 
     public static void captureChestSpaceAfterSetUserPose(PoseStack poseStack) {
-        if (currentRenderEntity == null) {
+        if (currentRenderEntity == null || ENTITY_STANCES.isEmpty()) {
             return;
         }
         CURRENT_CHEST_SPACE.set(poseStack.last().pose())
@@ -304,7 +368,36 @@ public final class IaijutsuPoseController {
         currentRenderEntity = null;
         chestSpaceValid = false;
         guardTransformDepth = 0;
+        bladeRenderPushDepth = 0;
+        bladeRenderPushMask = 0;
         currentFirstPerson = false;
+    }
+
+    /** 供拔刀剑刀身绘制 Mixin 成对调用：集中维护递归深度位掩码并在 {@link #endBladeLayerRender()} 自动兜底复位。 */
+    public static void pushBladeRenderGuard(ItemStack stack, String targetPart, PoseStack poseStack) {
+        if (!hasActiveStances() && bladeRenderPushDepth == 0) {
+            return;
+        }
+        int depth = bladeRenderPushDepth++;
+        boolean pushed = depth < 31 && pushGuardBladeTransformIfActive(stack, targetPart, poseStack);
+        if (depth < 31) {
+            if (pushed) {
+                bladeRenderPushMask |= (1 << depth);
+            } else {
+                bladeRenderPushMask &= ~(1 << depth);
+            }
+        }
+    }
+
+    public static void popBladeRenderGuard(PoseStack poseStack) {
+        if (bladeRenderPushDepth <= 0) {
+            return;
+        }
+        int depth = --bladeRenderPushDepth;
+        if (depth < 31 && (bladeRenderPushMask & (1 << depth)) != 0) {
+            bladeRenderPushMask &= ~(1 << depth);
+            popGuardBladeTransform(poseStack);
+        }
     }
 
     /**
@@ -340,23 +433,23 @@ public final class IaijutsuPoseController {
 
         boolean leftHanded = entity.getMainArm() == HumanoidArm.LEFT;
         poseStack.pushPose();
-        Matrix4f sheathedMat = new Matrix4f(poseStack.last().pose());
-        Matrix4f guardMat = buildGuardMatrix(currentFirstPerson, sample.blockRecoil, leftHanded);
+        Matrix4f sheathedMat = SCRATCH_SHEATHED.set(poseStack.last().pose());
+        Matrix4f guardMat = buildGuardMatrix(SCRATCH_GUARD, currentFirstPerson, sample.blockRecoil, leftHanded);
         Matrix4f targetMat = guardMat;
         if (sample.deflectFactor > 0.002F) {
-            Matrix4f deflectMat = buildDeflectMatrix(currentFirstPerson, sample.deflectPerfect, leftHanded);
-            targetMat = blendRigidTransform(guardMat, deflectMat, Mth.clamp(sample.deflectFactor, 0.0F, 1.0F));
+            Matrix4f deflectMat = buildDeflectMatrix(SCRATCH_DEFLECT, currentFirstPerson, sample.deflectPerfect, leftHanded);
+            targetMat = blendRigidTransform(guardMat, deflectMat, Mth.clamp(sample.deflectFactor, 0.0F, 1.0F), SCRATCH_TARGET);
         }
 
         float clampedW = Mth.clamp(sample.activeWeight, 0.0F, 1.0F);
-        Matrix4f blended = blendRigidTransform(sheathedMat, targetMat, clampedW);
+        Matrix4f blended = blendRigidTransform(sheathedMat, targetMat, clampedW, SCRATCH_BLENDED);
 
         // 举刀起手欠阻尼弹簧过冲区间（activeWeight > 1.0）叠加轻微刀尖弹簧张力
         float overshoot = sample.activeWeight - 1.0F;
         if (overshoot > 1.0E-4F && sample.deflectFactor <= 0.01F) {
-            Vector3f p = blended.getTranslation(new Vector3f());
-            Vector3f s = blended.getScale(new Vector3f());
-            Quaternionf q = blended.getUnnormalizedRotation(new Quaternionf()).normalize();
+            Vector3f p = blended.getTranslation(SCRATCH_POS_A);
+            Vector3f s = blended.getScale(SCRATCH_SCALE_A);
+            Quaternionf q = blended.getUnnormalizedRotation(SCRATCH_ROT_A).normalize();
             q.rotateZ((float) Math.toRadians(-6.5D * overshoot));
             p.add(0.0F, 0.04F * overshoot, -0.02F * overshoot);
             blended.translationRotateScale(p, q, s);
@@ -381,22 +474,20 @@ public final class IaijutsuPoseController {
         poseStack.popPose();
     }
 
-    private static Matrix4f blendRigidTransform(Matrix4f a, Matrix4f b, float t) {
-        Vector3f posA = a.getTranslation(new Vector3f());
-        Vector3f posB = b.getTranslation(new Vector3f());
-        Vector3f scaleA = a.getScale(new Vector3f());
-        Vector3f scaleB = b.getScale(new Vector3f());
-        Quaternionf rotA = a.getUnnormalizedRotation(new Quaternionf()).normalize();
-        Quaternionf rotB = b.getUnnormalizedRotation(new Quaternionf()).normalize();
+    private static Matrix4f blendRigidTransform(Matrix4f a, Matrix4f b, float t, Matrix4f out) {
+        Vector3f posA = a.getTranslation(SCRATCH_POS_A);
+        Vector3f posB = b.getTranslation(SCRATCH_POS_B);
+        Vector3f scaleA = a.getScale(SCRATCH_SCALE_A);
+        Vector3f scaleB = b.getScale(SCRATCH_SCALE_B);
+        Quaternionf rotA = a.getUnnormalizedRotation(SCRATCH_ROT_A).normalize();
+        Quaternionf rotB = b.getUnnormalizedRotation(SCRATCH_ROT_B).normalize();
 
-        Matrix4f out = new Matrix4f();
         out.translationRotateScale(posA.lerp(posB, t), rotA.slerp(rotB, t).normalize(), scaleA.lerp(scaleB, t));
         return out;
     }
 
-    private static Matrix4f buildGuardMatrix(boolean firstPerson, float blockRecoil, boolean leftHanded) {
+    private static Matrix4f buildGuardMatrix(Matrix4f m, boolean firstPerson, float blockRecoil, boolean leftHanded) {
         float side = leftHanded ? -1.0F : 1.0F;
-        Matrix4f m = new Matrix4f();
         if (firstPerson) {
             // 第一人称：刀镡位于主手侧下方，刀锋斜向对侧上方 29° 横亘视野正前方；普通格挡受击时向后沉刀卸震
             m.identity()
@@ -417,10 +508,9 @@ public final class IaijutsuPoseController {
         return m;
     }
 
-    private static Matrix4f buildDeflectMatrix(boolean firstPerson, boolean perfect, boolean leftHanded) {
+    private static Matrix4f buildDeflectMatrix(Matrix4f m, boolean firstPerson, boolean perfect, boolean leftHanded) {
         float side = leftHanded ? -1.0F : 1.0F;
         float amp = perfect ? 1.0F : 0.80F;
-        Matrix4f m = new Matrix4f();
         if (firstPerson) {
             // 第一人称居合弹刀极限位：手腕爆发向主手外侧挑开敌刃，刀锋大幅敞开呈残心之势
             m.identity()
@@ -442,10 +532,14 @@ public final class IaijutsuPoseController {
     }
 
     private static PoseSample samplePose(int entityId, StanceTracker tracker, long nowMs) {
+        return samplePose(entityId, tracker, nowMs, true);
+    }
+
+    private static PoseSample samplePose(int entityId, StanceTracker tracker, long nowMs, boolean allowPrune) {
         // 1. 精准/完美格挡三段式弹刀周期（受击锁刀 -> 爆发外挑弹开 -> 残心定势 -> 丝滑归鞘）
         if (tracker.deflectActive) {
             Minecraft mc = Minecraft.getInstance();
-            boolean localActor = mc.player != null && mc.player.getId() == entityId;
+            boolean localActor = mc != null && mc.player != null && mc.player.getId() == entityId;
             if (tracker.waitingForHitlagRelease && localActor && IaijutsuHitlagManager.isFreezeActive()) {
                 // 顿帧冻结期间保持定格在架刀碰撞瞬间，解冻毫秒立刻爆发弹刀！
                 tracker.deflectStartMs = nowMs;
@@ -478,6 +572,9 @@ public final class IaijutsuPoseController {
 
             tracker.deflectActive = false;
             tracker.startWeight = 0.0F;
+            if (allowPrune) {
+                ENTITY_STANCES.remove(entityId, tracker);
+            }
             return PoseSample.INACTIVE;
         }
 
@@ -495,6 +592,13 @@ public final class IaijutsuPoseController {
                 tracker.cancelDeflectFrom = 0.0F;
                 tracker.cancelDeflectStartMs = 0L;
             }
+        }
+        if (!tracker.guarding && weight <= 0.001F && blockRecoil <= 0.001F && cancelDeflect <= 0.001F) {
+            tracker.startWeight = 0.0F;
+            if (allowPrune) {
+                ENTITY_STANCES.remove(entityId, tracker);
+            }
+            return PoseSample.INACTIVE;
         }
         return new PoseSample(weight, cancelDeflect, tracker.cancelDeflectPerfect, blockRecoil);
     }
@@ -538,14 +642,8 @@ public final class IaijutsuPoseController {
         if (t <= 0.0D || t >= 1.0D) {
             return t;
         }
-        double zeta = 0.6D;
-        double omega = 7.0D;
-        double a = zeta * omega;
-        double wd = omega * Math.sqrt(1.0D - zeta * zeta);
-        double resp = 1.0D - Math.exp(-a * t) * (Math.cos(wd * t) + a / wd * Math.sin(wd * t));
-        double endVal = 1.0D - Math.exp(-a) * (Math.cos(wd) + a / wd * Math.sin(wd));
-        double endVel = omega * omega / wd * Math.exp(-a) * Math.sin(wd);
-        return resp - (endVal - 1.0D) * t * t * (3.0D - 2.0D * t) - endVel * t * t * (t - 1.0D);
+        double resp = 1.0D - Math.exp(-SPRING_A * t) * (Math.cos(SPRING_WD * t) + SPRING_A_OVER_WD * Math.sin(SPRING_WD * t));
+        return resp - (SPRING_END_VAL - 1.0D) * t * t * (3.0D - 2.0D * t) - SPRING_END_VEL * t * t * (t - 1.0D);
     }
 
     /**

@@ -77,6 +77,10 @@ public class IaijutsuSettingsScreen extends Screen {
         final int categoryTab;
         final boolean defaultValue;
         final boolean controlledByVfxMaster;
+        final Component labelComponent;
+        final Component hintComponent;
+
+        static final SettingOption[] VALUES = values();
 
         SettingOption(String code, String labelKey, String hintKey, int categoryTab,
                       boolean defaultValue, boolean controlledByVfxMaster) {
@@ -86,6 +90,8 @@ public class IaijutsuSettingsScreen extends Screen {
             this.categoryTab = categoryTab;
             this.defaultValue = defaultValue;
             this.controlledByVfxMaster = controlledByVfxMaster;
+            this.labelComponent = Component.translatable(PREFIX + labelKey);
+            this.hintComponent = Component.translatable(PREFIX + hintKey);
         }
 
         boolean isEnabled(ItemStack stack) {
@@ -150,8 +156,11 @@ public class IaijutsuSettingsScreen extends Screen {
     private float activeRatioAnim;
     private final float[] navHoverAnim = new float[4];
     private final float[] navActiveAnim = {1.0F, 0.0F, 0.0F, 0.0F};
-    private final float[] rowHoverAnim = new float[SettingOption.values().length];
-    private final float[] toggleAnim = new float[SettingOption.values().length];
+    private final float[] rowHoverAnim = new float[SettingOption.VALUES.length];
+    private final float[] toggleAnim = new float[SettingOption.VALUES.length];
+    private final boolean[] cachedOptionEnabled = new boolean[SettingOption.VALUES.length];
+    private int cachedEffectiveEnabledCount;
+    private boolean cachedDefaultProfile;
     private float resetHoverAnim;
     private float tiltOffsetX;
     private float tiltOffsetY;
@@ -178,19 +187,35 @@ public class IaijutsuSettingsScreen extends Screen {
         if (!this.stack.isEmpty()) {
             IaijutsuSettings.writeDefaultsIfMissing(this.stack);
         }
+        refreshOptionCache();
         syncInitialToggleAnimations();
     }
 
-    private void syncInitialToggleAnimations() {
-        int enabled = 0;
-        for (SettingOption option : SettingOption.values()) {
-            boolean on = isOptionEnabled(option);
-            toggleAnim[option.ordinal()] = on ? 1.0F : 0.0F;
-            if (isOptionEffectivelyActive(option)) {
-                enabled++;
+    private void refreshOptionCache() {
+        boolean def = true;
+        for (SettingOption option : SettingOption.VALUES) {
+            boolean on = stack.isEmpty() ? option.defaultValue : option.isEnabled(stack);
+            cachedOptionEnabled[option.ordinal()] = on;
+            if (on != option.defaultValue) {
+                def = false;
             }
         }
-        activeRatioAnim = (float) enabled / SettingOption.values().length;
+        boolean masterOn = cachedOptionEnabled[SettingOption.PARRY_VFX_MASTER.ordinal()];
+        int active = 0;
+        for (SettingOption option : SettingOption.VALUES) {
+            if (cachedOptionEnabled[option.ordinal()] && (!option.controlledByVfxMaster || masterOn)) {
+                active++;
+            }
+        }
+        cachedEffectiveEnabledCount = active;
+        cachedDefaultProfile = def;
+    }
+
+    private void syncInitialToggleAnimations() {
+        for (SettingOption option : SettingOption.VALUES) {
+            toggleAnim[option.ordinal()] = cachedOptionEnabled[option.ordinal()] ? 1.0F : 0.0F;
+        }
+        activeRatioAnim = (float) cachedEffectiveEnabledCount / SettingOption.VALUES.length;
     }
 
     @Override
@@ -272,7 +297,7 @@ public class IaijutsuSettingsScreen extends Screen {
 
     static List<SettingOption> optionsForTab(int tab) {
         List<SettingOption> result = new ArrayList<>();
-        for (SettingOption option : SettingOption.values()) {
+        for (SettingOption option : SettingOption.VALUES) {
             if (tab == 0 || option.categoryTab == tab) {
                 result.add(option);
             }
@@ -287,13 +312,13 @@ public class IaijutsuSettingsScreen extends Screen {
         float basePitch = use3D ? 1.1F + tiltOffsetY : 0.0F;
 
         float topIn = entranceCurve(0.00F);
-        topProjection = new TacticalPanelProjection(width, height,
+        topProjection = TacticalPanelProjection.reuseOrCreate(topProjection, width, height,
                 topX - (1.0F - topIn) * 18.0F, topY - (1.0F - topIn) * 6.0F,
                 topW, topH, 1.0F, 0.5F,
                 baseLeftYaw + (use3D ? (1.0F - topIn) * 8.0F : 0.0F), basePitch, focal);
 
         float coreIn = entranceCurve(0.04F);
-        coreProjection = new TacticalPanelProjection(width, height,
+        coreProjection = TacticalPanelProjection.reuseOrCreate(coreProjection, width, height,
                 leftX - (1.0F - coreIn) * 20.0F, coreY,
                 leftW, coreH, 1.0F, 0.5F,
                 baseLeftYaw + (use3D ? (1.0F - coreIn) * 8.0F : 0.0F), basePitch, focal);
@@ -305,7 +330,7 @@ public class IaijutsuSettingsScreen extends Screen {
             float slideRight = navHoverAnim[i] * 3.0F + navActiveAnim[i] * 4.5F;
             float navYaw = baseLeftYaw
                     + (use3D ? (1.0F - navIn) * 9.0F - navHoverAnim[i] * 1.4F - navActiveAnim[i] * 1.6F : 0.0F);
-            navProjections[i] = new TacticalPanelProjection(width, height,
+            navProjections[i] = TacticalPanelProjection.reuseOrCreate(navProjections[i], width, height,
                     leftX - (1.0F - navIn) * 22.0F + slideRight, y,
                     leftW, navCardH, 1.0F, 0.5F, navYaw, basePitch, focal);
         }
@@ -316,7 +341,7 @@ public class IaijutsuSettingsScreen extends Screen {
         float mainOffsetY = (1.0F - tabEase) * 7.0F;
         float mainYaw = baseMainYaw
                 - (use3D ? (1.0F - mainIn) * 8.0F + (1.0F - tabEase) * 5.0F : 0.0F);
-        mainProjection = new TacticalPanelProjection(width, height,
+        mainProjection = TacticalPanelProjection.reuseOrCreate(mainProjection, width, height,
                 mainX + mainOffsetX, mainY + mainOffsetY, mainW, mainH,
                 0.0F, 0.5F, mainYaw, basePitch, focal);
     }
@@ -364,24 +389,29 @@ public class IaijutsuSettingsScreen extends Screen {
         }
 
         final int hoveredRow = hoveredRowIndex;
-        float topAlpha = 0.94F * entranceCurve(0.00F);
-        panelTarget.renderCard(graphics, minecraft, width, height, topProjection, -4.0F, 6.0F, topAlpha, use3D,
-                (ox, oy) -> drawTopIdentityCard(graphics, ox, oy));
+        panelTarget.beginFrame(graphics, minecraft, use3D);
+        try {
+            float topAlpha = 0.94F * entranceCurve(0.00F);
+            panelTarget.renderCard(graphics, minecraft, width, height, topProjection, -4.0F, 6.0F, topAlpha, use3D,
+                    (ox, oy) -> drawTopIdentityCard(graphics, ox, oy));
 
-        float coreAlpha = 0.94F * entranceCurve(0.04F);
-        panelTarget.renderCard(graphics, minecraft, width, height, coreProjection, -5.0F, 7.0F, coreAlpha, use3D,
-                (ox, oy) -> drawCoreCard(graphics, ox, oy, hoveredRow));
+            float coreAlpha = 0.94F * entranceCurve(0.04F);
+            panelTarget.renderCard(graphics, minecraft, width, height, coreProjection, -5.0F, 7.0F, coreAlpha, use3D,
+                    (ox, oy) -> drawCoreCard(graphics, ox, oy, hoveredRow));
 
-        for (int i = 0; i < 4; i++) {
-            final int idx = i;
-            float navAlpha = 0.93F * entranceCurve(0.08F + i * 0.035F);
-            panelTarget.renderCard(graphics, minecraft, width, height, navProjections[i], -4.0F, 6.0F, navAlpha, use3D,
-                    (ox, oy) -> drawNavCard(graphics, ox, oy, idx));
+            for (int i = 0; i < 4; i++) {
+                final int idx = i;
+                float navAlpha = 0.93F * entranceCurve(0.08F + i * 0.035F);
+                panelTarget.renderCard(graphics, minecraft, width, height, navProjections[i], -4.0F, 6.0F, navAlpha, use3D,
+                        (ox, oy) -> drawNavCard(graphics, ox, oy, idx));
+            }
+
+            float mainAlpha = 0.95F * entranceCurve(0.05F) * (0.35F + 0.65F * easeOutCubic(tabTransition));
+            panelTarget.renderCard(graphics, minecraft, width, height, mainProjection, 6.0F, 8.0F, mainAlpha, use3D,
+                    (ox, oy) -> drawMainCard(graphics, ox, oy));
+        } finally {
+            panelTarget.endFrame(minecraft);
         }
-
-        float mainAlpha = 0.95F * entranceCurve(0.05F) * (0.35F + 0.65F * easeOutCubic(tabTransition));
-        panelTarget.renderCard(graphics, minecraft, width, height, mainProjection, 6.0F, 8.0F, mainAlpha, use3D,
-                (ox, oy) -> drawMainCard(graphics, ox, oy));
     }
 
     private float updateMotion(int mouseX, int mouseY) {
@@ -415,20 +445,14 @@ public class IaijutsuSettingsScreen extends Screen {
             navActiveAnim[i] += (targetActive - navActiveAnim[i]) * smooth;
         }
 
-        int activeCount = 0;
-        for (SettingOption option : SettingOption.values()) {
-            boolean on = isOptionEnabled(option);
-            if (isOptionEffectivelyActive(option)) {
-                activeCount++;
-            }
-            float targetToggle = on ? 1.0F : 0.0F;
-            int idx = option.ordinal();
-            toggleAnim[idx] += (targetToggle - toggleAnim[idx]) * fast;
-            if (Math.abs(targetToggle - toggleAnim[idx]) < 0.004F) {
-                toggleAnim[idx] = targetToggle;
+        for (int i = 0; i < SettingOption.VALUES.length; i++) {
+            float targetToggle = cachedOptionEnabled[i] ? 1.0F : 0.0F;
+            toggleAnim[i] += (targetToggle - toggleAnim[i]) * fast;
+            if (Math.abs(targetToggle - toggleAnim[i]) < 0.004F) {
+                toggleAnim[i] = targetToggle;
             }
         }
-        float targetRatio = (float) activeCount / SettingOption.values().length;
+        float targetRatio = (float) cachedEffectiveEnabledCount / SettingOption.VALUES.length;
         activeRatioAnim += (targetRatio - activeRatioAnim) * (1.0F - (float) Math.exp(-dt * 8.0F));
 
         if (!draggingScrollbar) {
@@ -531,7 +555,7 @@ public class IaijutsuSettingsScreen extends Screen {
         drawAccentBadge(graphics, ox, oy, "MIKIRI // CORE");
 
         int enabled = effectiveEnabledCount();
-        int total = SettingOption.values().length;
+        int total = SettingOption.VALUES.length;
         boolean defaultProfile = isDefaultProfile();
 
         int labelY = oy + 19;
@@ -558,7 +582,7 @@ public class IaijutsuSettingsScreen extends Screen {
     }
 
     private void drawModuleLedBar(GuiGraphics graphics, int x, int y, int w, int h, int hoveredRowIndex) {
-        SettingOption[] all = SettingOption.values();
+        SettingOption[] all = SettingOption.VALUES;
         int segments = all.length;
         int gap = 2;
         int segW = Math.max(3, (w - gap * (segments - 1)) / segments);
@@ -734,8 +758,8 @@ public class IaijutsuSettingsScreen extends Screen {
         int titleY = h >= 31 ? y + 5 : y + 4;
         int hintY = h >= 31 ? y + 18 : y + 15;
         int titleCol = masterMuted ? lerpColor(MUTED, TEXT, hover * 0.6F) : lerpColor(TEXT, 0xFFFFFFFF, hover);
-        drawFitted(graphics, Component.translatable(PREFIX + option.labelKey), textX, titleY, textMaxW, titleCol);
-        drawScaledFitted(graphics, Component.translatable(PREFIX + option.hintKey).getString(),
+        drawFitted(graphics, option.labelComponent, textX, titleY, textMaxW, titleCol);
+        drawScaledFitted(graphics, option.hintComponent.getString(),
                 textX, hintY, textMaxW, masterMuted ? DIM : MUTED, 0.82F);
     }
 
@@ -861,6 +885,7 @@ public class IaijutsuSettingsScreen extends Screen {
             return;
         }
         option.setEnabled(stack, !option.isEnabled(stack));
+        refreshOptionCache();
         notifyChanged();
     }
 
@@ -869,45 +894,28 @@ public class IaijutsuSettingsScreen extends Screen {
             return;
         }
         boolean changed = false;
-        for (SettingOption option : SettingOption.values()) {
+        for (SettingOption option : SettingOption.VALUES) {
             if (option.isEnabled(stack) != option.defaultValue) {
                 option.setEnabled(stack, option.defaultValue);
                 changed = true;
             }
         }
         if (changed) {
+            refreshOptionCache();
             notifyChanged();
         }
     }
 
     boolean isOptionEnabled(SettingOption option) {
-        return stack.isEmpty() ? option.defaultValue : option.isEnabled(stack);
-    }
-
-    private boolean isOptionEffectivelyActive(SettingOption option) {
-        if (!isOptionEnabled(option)) {
-            return false;
-        }
-        return !option.controlledByVfxMaster || isOptionEnabled(SettingOption.PARRY_VFX_MASTER);
+        return cachedOptionEnabled[option.ordinal()];
     }
 
     int effectiveEnabledCount() {
-        int count = 0;
-        for (SettingOption option : SettingOption.values()) {
-            if (isOptionEffectivelyActive(option)) {
-                count++;
-            }
-        }
-        return count;
+        return cachedEffectiveEnabledCount;
     }
 
     boolean isDefaultProfile() {
-        for (SettingOption option : SettingOption.values()) {
-            if (isOptionEnabled(option) != option.defaultValue) {
-                return false;
-            }
-        }
-        return true;
+        return cachedDefaultProfile;
     }
 
     private void notifyChanged() {

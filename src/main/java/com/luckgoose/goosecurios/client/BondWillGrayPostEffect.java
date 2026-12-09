@@ -32,7 +32,20 @@ public final class BondWillGrayPostEffect {
     /** 特效激活的tick数 */
     private static int activeTicks;
 
+    // 按当前 PostChain 实例缓存 Uniform 句柄，避免每帧 HashMap 查找
+    private static PostChain cachedChain;
+    private static Uniform cachedBlur;
+    private static Uniform cachedFallOff;
+    private static Uniform cachedSaturation;
+
     private BondWillGrayPostEffect() {
+    }
+
+    public static void resetUniformCache() {
+        cachedChain = null;
+        cachedBlur = null;
+        cachedFallOff = null;
+        cachedSaturation = null;
     }
 
     /**
@@ -41,6 +54,7 @@ public final class BondWillGrayPostEffect {
     public static void clear() {
         active = false;
         activeTicks = 0;
+        resetUniformCache();
         BondWillPostEffectCoordinator.release(Minecraft.getInstance(), BondWillPostEffectCoordinator.Effect.TIME_STOP_GRAY);
     }
 
@@ -73,35 +87,60 @@ public final class BondWillGrayPostEffect {
             return;
         }
         Minecraft minecraft = Minecraft.getInstance();
-        BondWillPostEffectCoordinator.request(minecraft, BondWillPostEffectCoordinator.Effect.TIME_STOP_GRAY);
-        PostChain current = minecraft.gameRenderer.currentEffect();
-        if (!BondWillPostEffectCoordinator.isCurrent(minecraft, BondWillPostEffectCoordinator.Effect.TIME_STOP_GRAY)) return;
+        PostChain current = BondWillPostEffectCoordinator.currentChainIfMatches(
+                minecraft, BondWillPostEffectCoordinator.Effect.TIME_STOP_GRAY);
+        if (current == null) {
+            BondWillPostEffectCoordinator.request(minecraft, BondWillPostEffectCoordinator.Effect.TIME_STOP_GRAY);
+            current = BondWillPostEffectCoordinator.currentChainIfMatches(
+                    minecraft, BondWillPostEffectCoordinator.Effect.TIME_STOP_GRAY);
+            if (current == null) {
+                return;
+            }
+        }
         float elapsedSeconds = (activeTicks + partialTick) / 20.0F;
         float eased = outCubic(Math.min(elapsedSeconds * 2.5F, 1.0F));
-        float blur = BondWillClientDisplay.isTimeStopDistortionEnabled() ? Mth.lerp(eased, 0.0F, 0.4F) : 0.0F;
-        float fallOff = BondWillClientDisplay.isTimeStopDistortionEnabled() ? Mth.lerp(eased, 12.0F, 3.0F) : 12.0F;
-        float saturation = BondWillClientDisplay.isTimeStopDesaturationEnabled() ? Mth.lerp(eased, 1.0F, 0.1F) : 1.0F;
+        boolean distortion = BondWillClientDisplay.isTimeStopDistortionEnabled();
+        boolean desaturation = BondWillClientDisplay.isTimeStopDesaturationEnabled();
+        float blur = distortion ? Mth.lerp(eased, 0.0F, 0.4F) : 0.0F;
+        float fallOff = distortion ? Mth.lerp(eased, 12.0F, 3.0F) : 12.0F;
+        float saturation = desaturation ? Mth.lerp(eased, 1.0F, 0.1F) : 1.0F;
         try {
-            for (PostPass pass : getPasses(current)) {
-                setUniform(pass, "Blur", blur);
-                setUniform(pass, "FallOff", fallOff);
-                setUniform(pass, "Saturation", saturation);
+            if (cachedChain != current) {
+                resolveUniforms(current);
+            }
+            if (cachedBlur != null) {
+                cachedBlur.set(blur);
+            }
+            if (cachedFallOff != null) {
+                cachedFallOff.set(fallOff);
+            }
+            if (cachedSaturation != null) {
+                cachedSaturation.set(saturation);
             }
         } catch (RuntimeException ignored) {
+            cachedChain = null;
             // 降级：禁用效果但不崩溃
             BondWillPostEffectCoordinator.release(minecraft, BondWillPostEffectCoordinator.Effect.TIME_STOP_GRAY);
         }
     }
 
-    private static List<PostPass> getPasses(PostChain chain) {
-        return ((PostChainAccessor) chain).goose_curios$getPasses();
+    private static void resolveUniforms(PostChain chain) {
+        cachedChain = chain;
+        cachedBlur = null;
+        cachedFallOff = null;
+        cachedSaturation = null;
+        for (PostPass pass : getPasses(chain)) {
+            Uniform uBlur = pass.getEffect().getUniform("Blur");
+            if (uBlur != null) cachedBlur = uBlur;
+            Uniform uFallOff = pass.getEffect().getUniform("FallOff");
+            if (uFallOff != null) cachedFallOff = uFallOff;
+            Uniform uSat = pass.getEffect().getUniform("Saturation");
+            if (uSat != null) cachedSaturation = uSat;
+        }
     }
 
-    private static void setUniform(PostPass pass, String name, float value) {
-        Uniform uniform = pass.getEffect().getUniform(name);
-        if (uniform != null) {
-            uniform.set(value);
-        }
+    private static List<PostPass> getPasses(PostChain chain) {
+        return ((PostChainAccessor) chain).goose_curios$getPasses();
     }
 
     private static float outCubic(float progress) {

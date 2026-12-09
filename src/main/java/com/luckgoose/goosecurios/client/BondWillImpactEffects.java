@@ -63,6 +63,15 @@ public class BondWillImpactEffects {
     /** 去重冷却tick（防止同一开火者短时间内重复触发） */
     private static int duplicateCooldownTicks;
 
+    // 缓存 PostChain Uniform 句柄，避免每帧 HashMap 查找
+    private static PostChain cachedPunchChain;
+    private static Uniform uDash;
+    private static Uniform uPunch;
+    private static Uniform uShake;
+    private static Uniform uGrab;
+    private static Uniform uLock;
+    private static Uniform uTime;
+
     /**
      * 播放射击冲击特效（兼容旧 2 参调用）
      *
@@ -136,9 +145,15 @@ public class BondWillImpactEffects {
         duplicateCooldownTicks = 0;
     }
 
+    public static void resetUniformCache() {
+        cachedPunchChain = null;
+        uDash = uPunch = uShake = uGrab = uLock = uTime = null;
+    }
+
     private static void clearVisuals(Minecraft minecraft) {
         INSTANCES.clear();
         localTicks = 0;
+        resetUniformCache();
         BondWillPostEffectCoordinator.release(minecraft, BondWillPostEffectCoordinator.Effect.PUNCH);
     }
 
@@ -182,7 +197,7 @@ public class BondWillImpactEffects {
     }
 
     public static void renderWorld(RenderLevelStageEvent event) {
-        if (!shouldAllowWorldImpactEffect() || INSTANCES.isEmpty() || event.getStage() != RenderLevelStageEvent.Stage.AFTER_PARTICLES) {
+        if (INSTANCES.isEmpty() || event.getStage() != RenderLevelStageEvent.Stage.AFTER_PARTICLES || !shouldAllowWorldImpactEffect()) {
             return;
         }
         Minecraft minecraft = Minecraft.getInstance();
@@ -193,71 +208,101 @@ public class BondWillImpactEffects {
         Camera camera = event.getCamera();
         Vec3 cameraPos = camera.getPosition();
         PoseStack poseStack = event.getPoseStack();
-        for (PunchInstance instance : INSTANCES) {
-            Entity entity = minecraft.level.getEntity(instance.entityId);
-            if (entity == null) {
-                continue;
+
+        boolean batchStarted = false;
+        Tesselator tesselator = Tesselator.getInstance();
+        BufferBuilder buffer = tesselator.getBuilder();
+        try {
+            for (int idx = 0; idx < INSTANCES.size(); idx++) {
+                PunchInstance instance = INSTANCES.get(idx);
+                float remaining = instance.ticks - partialTick;
+                float progress = Mth.clamp((20.0F - remaining) / 20.0F, 0.0F, 1.0F);
+                if (progress < 0.05F || progress > 0.65F) {
+                    continue;
+                }
+                float ringProgress = (progress - 0.05F) / 0.4F;
+                if (ringProgress > 1.0F) {
+                    continue;
+                }
+                Entity entity = minecraft.level.getEntity(instance.entityId);
+                if (entity == null) {
+                    continue;
+                }
+                if (!batchStarted) {
+                    batchStarted = true;
+                    RenderSystem.enableBlend();
+                    RenderSystem.blendFunc(GlStateManager.SourceFactor.SRC_ALPHA, GlStateManager.DestFactor.ONE);
+                    RenderSystem.disableCull();
+                    RenderSystem.enableDepthTest();
+                    RenderSystem.depthMask(false);
+                    RenderSystem.setShader(GameRenderer::getPositionColorShader);
+                    buffer.begin(VertexFormat.Mode.QUADS, DefaultVertexFormat.POSITION_COLOR);
+                }
+                emitInstanceVertices(poseStack, buffer, cameraPos, entity, ringProgress, partialTick);
             }
-            renderInstance(poseStack, cameraPos, entity, instance.ticks, partialTick);
+            if (batchStarted) {
+                tesselator.end();
+            }
+        } finally {
+            if (batchStarted) {
+                if (buffer.building()) {
+                    try {
+                        buffer.discard();
+                    } catch (Exception ignored) {
+                    }
+                }
+                RenderSystem.depthMask(true);
+                RenderSystem.enableCull();
+                RenderSystem.defaultBlendFunc();
+                RenderSystem.disableBlend();
+            }
         }
     }
 
-    private static void renderInstance(PoseStack poseStack, Vec3 cameraPos, Entity entity, int ticks, float partialTick) {
-        float remaining = ticks - partialTick;
-        float progress = Mth.clamp((20.0F - remaining) / 20.0F, 0.0F, 1.0F);
-        if (progress < 0.05F || progress > 0.65F) {
-            return;
-        }
-        float ringProgress = (progress - 0.05F) / 0.4F;
-        if (ringProgress > 1.0F) {
-            return;
-        }
+    private static void emitInstanceVertices(PoseStack poseStack, BufferBuilder buffer, Vec3 cameraPos,
+                                             Entity entity, float ringProgress, float partialTick) {
         Vec3 interpolated = entity.getPosition(partialTick);
         double eyeHeight = entity instanceof LivingEntity livingEntity ? livingEntity.getEyeHeight() : entity.getBbHeight() * 0.85D;
-        Vec3 playerPos = new Vec3(interpolated.x, interpolated.y + eyeHeight, interpolated.z).add(entity.getViewVector(partialTick).scale(1.5D));
+        Vec3 view = entity.getViewVector(partialTick);
+        double px = interpolated.x + view.x * 1.5D - cameraPos.x;
+        double py = interpolated.y + eyeHeight + view.y * 1.5D - cameraPos.y;
+        double pz = interpolated.z + view.z * 1.5D - cameraPos.z;
         poseStack.pushPose();
-        poseStack.translate(playerPos.x - cameraPos.x, playerPos.y - cameraPos.y, playerPos.z - cameraPos.z);
-        poseStack.mulPose(Axis.YP.rotationDegrees(-entity.getViewYRot(partialTick)));
-        poseStack.mulPose(Axis.XP.rotationDegrees(entity.getViewXRot(partialTick)));
-        RenderSystem.enableBlend();
-        RenderSystem.blendFunc(GlStateManager.SourceFactor.SRC_ALPHA, GlStateManager.DestFactor.ONE);
-        RenderSystem.disableCull();
-        RenderSystem.enableDepthTest();
-        RenderSystem.depthMask(false);
-        RenderSystem.setShader(GameRenderer::getPositionColorShader);
-        Tesselator tesselator = Tesselator.getInstance();
-        BufferBuilder buffer = tesselator.getBuilder();
-        buffer.begin(VertexFormat.Mode.QUADS, DefaultVertexFormat.POSITION_COLOR);
-        Matrix4f matrix = poseStack.last().pose();
-        int alpha = Mth.clamp((int) (255.0F * (1.0F - ringProgress)), 0, 255);
-        float size = Mth.lerp(ringProgress, 0.5F, 6.5F);
-        float pixelCount = Math.max(1.0F, Mth.lerp(ringProgress, 4.0F, 32.0F));
-        float pixelSize = size / pixelCount;
-        float inner = Math.max(0.0F, size - 2.0F);
-        int steps = (int) size + 1;
-        for (int x = 0; x <= steps; x++) {
-            for (int y = 0; y <= steps; y++) {
-                float distance = (float) Math.sqrt(x * x + y * y);
-                if (distance <= size + 0.3F && distance >= inner - 0.3F) {
-                    drawPaintPixel(matrix, buffer, x, y, pixelSize, 240, 250, 255, alpha);
-                    if (x != 0) {
-                        drawPaintPixel(matrix, buffer, -x, y, pixelSize, 240, 250, 255, alpha);
-                    }
-                    if (y != 0) {
-                        drawPaintPixel(matrix, buffer, x, -y, pixelSize, 240, 250, 255, alpha);
-                    }
-                    if (x != 0 && y != 0) {
-                        drawPaintPixel(matrix, buffer, -x, -y, pixelSize, 240, 250, 255, alpha);
+        try {
+            poseStack.translate(px, py, pz);
+            poseStack.mulPose(Axis.YP.rotationDegrees(-entity.getViewYRot(partialTick)));
+            poseStack.mulPose(Axis.XP.rotationDegrees(entity.getViewXRot(partialTick)));
+            Matrix4f matrix = poseStack.last().pose();
+            int alpha = Mth.clamp((int) (255.0F * (1.0F - ringProgress)), 0, 255);
+            float size = Mth.lerp(ringProgress, 0.5F, 6.5F);
+            float pixelCount = Math.max(1.0F, Mth.lerp(ringProgress, 4.0F, 32.0F));
+            float pixelSize = size / pixelCount;
+            float inner = Math.max(0.0F, size - 2.0F);
+            float maxDistSq = (size + 0.3F) * (size + 0.3F);
+            float minDist = Math.max(0.0F, inner - 0.3F);
+            float minDistSq = minDist * minDist;
+            int steps = (int) size + 1;
+            for (int x = 0; x <= steps; x++) {
+                int xSq = x * x;
+                for (int y = 0; y <= steps; y++) {
+                    float distSq = xSq + y * y;
+                    if (distSq <= maxDistSq && distSq >= minDistSq) {
+                        drawPaintPixel(matrix, buffer, x, y, pixelSize, 240, 250, 255, alpha);
+                        if (x != 0) {
+                            drawPaintPixel(matrix, buffer, -x, y, pixelSize, 240, 250, 255, alpha);
+                        }
+                        if (y != 0) {
+                            drawPaintPixel(matrix, buffer, x, -y, pixelSize, 240, 250, 255, alpha);
+                        }
+                        if (x != 0 && y != 0) {
+                            drawPaintPixel(matrix, buffer, -x, -y, pixelSize, 240, 250, 255, alpha);
+                        }
                     }
                 }
             }
+        } finally {
+            poseStack.popPose();
         }
-        tesselator.end();
-        RenderSystem.depthMask(true);
-        RenderSystem.enableCull();
-        RenderSystem.defaultBlendFunc();
-        RenderSystem.disableBlend();
-        poseStack.popPose();
     }
 
     private static void drawPaintPixel(Matrix4f matrix, BufferBuilder buffer, int x, int y, float pixelSize, int r, int g, int b, int a) {
@@ -271,8 +316,9 @@ public class BondWillImpactEffects {
     }
 
     private static void updateShader(Minecraft minecraft, float partialTick) {
-        PostChain current = minecraft.gameRenderer.currentEffect();
-        if (!BondWillPostEffectCoordinator.isCurrent(minecraft, BondWillPostEffectCoordinator.Effect.PUNCH)) {
+        PostChain current = BondWillPostEffectCoordinator.currentChainIfMatches(
+                minecraft, BondWillPostEffectCoordinator.Effect.PUNCH);
+        if (current == null) {
             return;
         }
         float remaining = localTicks - partialTick;
@@ -286,29 +332,39 @@ public class BondWillImpactEffects {
             shake = remaining / 19.0F;
         }
         try {
-            for (PostPass pass : getPasses(current)) {
-                setUniform(pass, "DashIntensity", 0.0F);
-                setUniform(pass, "PunchIntensity", Mth.clamp(punch, 0.0F, 1.0F));
-                setUniform(pass, "ShakeIntensity", Mth.clamp(shake, 0.0F, 1.0F));
-                setUniform(pass, "GrabIntensity", 0.0F);
-                setUniform(pass, "LockIntensity", 0.0F);
-                setUniform(pass, "Time", (System.currentTimeMillis() % 1000000L) / 1000.0F);
+            if (cachedPunchChain != current) {
+                resolvePunchUniforms(current);
             }
+            if (uDash != null) uDash.set(0.0F);
+            if (uPunch != null) uPunch.set(Mth.clamp(punch, 0.0F, 1.0F));
+            if (uShake != null) uShake.set(Mth.clamp(shake, 0.0F, 1.0F));
+            if (uGrab != null) uGrab.set(0.0F);
+            if (uLock != null) uLock.set(0.0F);
+            if (uTime != null) uTime.set((System.currentTimeMillis() % 1000000L) / 1000.0F);
         } catch (RuntimeException ignored) {
+            resetUniformCache();
             // 降级：禁用效果但不崩溃
             BondWillPostEffectCoordinator.release(Minecraft.getInstance(), BondWillPostEffectCoordinator.Effect.PUNCH);
         }
     }
 
-    private static List<PostPass> getPasses(PostChain chain) {
-        return ((PostChainAccessor) chain).goose_curios$getPasses();
+    private static void resolvePunchUniforms(PostChain chain) {
+        cachedPunchChain = chain;
+        uDash = uPunch = uShake = uGrab = uLock = uTime = null;
+        for (PostPass pass : getPasses(chain)) {
+            var eff = pass.getEffect();
+            Uniform u;
+            if ((u = eff.getUniform("DashIntensity")) != null) uDash = u;
+            if ((u = eff.getUniform("PunchIntensity")) != null) uPunch = u;
+            if ((u = eff.getUniform("ShakeIntensity")) != null) uShake = u;
+            if ((u = eff.getUniform("GrabIntensity")) != null) uGrab = u;
+            if ((u = eff.getUniform("LockIntensity")) != null) uLock = u;
+            if ((u = eff.getUniform("Time")) != null) uTime = u;
+        }
     }
 
-    private static void setUniform(PostPass pass, String name, float value) {
-        Uniform uniform = pass.getEffect().getUniform(name);
-        if (uniform != null) {
-            uniform.set(value);
-        }
+    private static List<PostPass> getPasses(PostChain chain) {
+        return ((PostChainAccessor) chain).goose_curios$getPasses();
     }
 
     private static class PunchInstance {
