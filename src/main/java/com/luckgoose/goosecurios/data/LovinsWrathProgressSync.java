@@ -81,10 +81,9 @@ public final class LovinsWrathProgressSync {
             }
             LovinsWrathSavedData data = LovinsWrathSavedData.get(server);
             UUID playerId = player.getUUID();
-            data.ensurePlayer(playerId);
+            long version = data.ensuredVersion(playerId);
             String revision = LovinsWrathConfig.revision();
             boolean full = !revision.equals(subscription.configRevision);
-            long version = data.version(playerId);
             if (!full && subscription.version == version) {
                 continue;
             }
@@ -95,16 +94,16 @@ public final class LovinsWrathProgressSync {
                     continue;
                 }
             }
-            var progress = data.snapshot(playerId, subscription.version, full);
+            LovinsWrathSavedData.ViewSyncData syncData = data.buildSyncSnapshot(playerId, subscription.version, full);
             for (var packet : LovinsWrathProgressPacket.split(subscription.request.viewId(),
-                    subscription.version, version, revision, full, data.wrath(playerId),
-                    data.completed(playerId), progress)) {
+                    subscription.version, syncData.version(), revision, full, syncData.wrath(),
+                    syncData.completed(), syncData.snapshot())) {
                 sender.accept(player, packet);
             }
             if (full) {
                 LAST_FULL_SYNC.put(playerId, new FullSyncStamp(server.getTickCount(), revision));
             }
-            subscription.version = version;
+            subscription.version = syncData.version();
             subscription.configRevision = revision;
         }
     }
@@ -118,9 +117,8 @@ public final class LovinsWrathProgressSync {
             return;
         }
         LovinsWrathSavedData data = LovinsWrathSavedData.get(player.server);
-        data.ensurePlayer(player.getUUID());
-        ModNetwork.sendToPlayer(player,
-                new LovinsWrathSummaryPacket(data.wrath(player.getUUID()), data.completed(player.getUUID())));
+        int[] summary = data.ensuredSummary(player.getUUID());
+        ModNetwork.sendToPlayer(player, new LovinsWrathSummaryPacket(summary[0], summary[1]));
     }
 
     public static void remove(UUID player) {

@@ -6,6 +6,7 @@ import com.luckgoose.goosecurios.util.ClientUtils;
 import com.luckgoose.goosecurios.util.ComponentUtils;
 import net.minecraft.ChatFormatting;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.Style;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.TooltipFlag;
@@ -66,13 +67,15 @@ import java.util.List;
  */
 public class NineDemonsNineCalamitiesRingItem extends Item implements ICurioItem {
 
+    private static final Style NAME_STYLE = Style.EMPTY.withColor(ChatFormatting.RED);
+
     public NineDemonsNineCalamitiesRingItem(Properties properties) {
         super(properties);
     }
 
     @Override
     public Component getName(ItemStack stack) {
-        return super.getName(stack).copy().withStyle(ChatFormatting.RED);
+        return Component.translatable(this.getDescriptionId()).setStyle(NAME_STYLE);
     }
 
     @Override

@@ -5,6 +5,7 @@ import com.luckgoose.goosecurios.util.ClientUtils;
 import com.luckgoose.goosecurios.util.ComponentUtils;
 import net.minecraft.ChatFormatting;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.Style;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.item.Item;
@@ -25,13 +26,15 @@ import java.util.Locale;
  */
 public class IaijutsuIroncladItem extends Item implements ICurioItem {
 
+    private static final Style NAME_STYLE = Style.EMPTY.withColor(ChatFormatting.AQUA);
+
     public IaijutsuIroncladItem(Properties properties) {
         super(properties);
     }
 
     @Override
     public Component getName(ItemStack stack) {
-        return super.getName(stack).copy().withStyle(ChatFormatting.AQUA);
+        return Component.translatable(this.getDescriptionId()).setStyle(NAME_STYLE);
     }
 
     @Override
@@ -64,7 +67,8 @@ public class IaijutsuIroncladItem extends Item implements ICurioItem {
 
     private static void requestRefresh(SlotContext context) {
         LivingEntity entity = context.entity();
-        if (entity != null && !entity.level().isClientSide()) {
+        if (entity != null && !entity.level().isClientSide()
+                && com.luckgoose.goosecurios.compat.slashblade.SlashBladeCompat.isLoaded()) {
             IaijutsuIroncladState.requestEquipmentRefresh(entity.getUUID());
         }
     }

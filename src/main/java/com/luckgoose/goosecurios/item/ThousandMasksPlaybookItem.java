@@ -6,6 +6,7 @@ import com.luckgoose.goosecurios.util.ClientUtils;
 import com.luckgoose.goosecurios.util.ComponentUtils;
 import net.minecraft.ChatFormatting;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.Style;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
@@ -24,13 +25,15 @@ import java.util.Locale;
  */
 public class ThousandMasksPlaybookItem extends Item implements ICurioItem {
 
+    private static final Style NAME_STYLE = Style.EMPTY.withColor(ChatFormatting.GOLD);
+
     public ThousandMasksPlaybookItem(Properties properties) {
         super(properties);
     }
 
     @Override
     public Component getName(ItemStack stack) {
-        return super.getName(stack).copy().withStyle(ChatFormatting.GOLD);
+        return Component.translatable(this.getDescriptionId()).setStyle(NAME_STYLE);
     }
 
     @Override

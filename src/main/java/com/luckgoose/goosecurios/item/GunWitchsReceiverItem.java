@@ -5,6 +5,7 @@ import com.luckgoose.goosecurios.compat.receiver.GunWitchsReceiverState.Params;
 import com.luckgoose.goosecurios.util.ClientUtils;
 import net.minecraft.ChatFormatting;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.Style;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
@@ -22,13 +23,15 @@ import java.util.List;
  */
 public class GunWitchsReceiverItem extends Item implements ICurioItem {
 
+    private static final Style NAME_STYLE = Style.EMPTY.withColor(ChatFormatting.GOLD);
+
     public GunWitchsReceiverItem(Properties properties) {
         super(properties);
     }
 
     @Override
     public Component getName(ItemStack stack) {
-        return super.getName(stack).copy().withStyle(ChatFormatting.GOLD);
+        return Component.translatable(this.getDescriptionId()).setStyle(NAME_STYLE);
     }
 
     @Override

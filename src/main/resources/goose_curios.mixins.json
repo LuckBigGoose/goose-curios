@@ -5,6 +5,7 @@
   "compatibilityLevel": "JAVA_17",
   "refmap": "goose_curios.refmap.json",
   "mixins": [
+    "EntityPersistentDataAccessor",
     "BondVanishingVisibilityMixin",
     "IaijutsuDamageSourceMixin",
     "IaijutsuForgeHooksMixin",

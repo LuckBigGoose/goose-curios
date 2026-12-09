@@ -1,11 +1,11 @@
 package com.luckgoose.goosecurios.item;
 
 import com.luckgoose.goosecurios.compat.malum.UndertakerState;
-import com.luckgoose.goosecurios.config.UndertakerLanternConfig;
 import com.luckgoose.goosecurios.util.ClientUtils;
 import com.luckgoose.goosecurios.util.ComponentUtils;
 import net.minecraft.ChatFormatting;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.Style;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
@@ -24,13 +24,15 @@ import java.util.Locale;
  */
 public class UndertakerLanternItem extends Item implements ICurioItem {
 
+    private static final Style NAME_STYLE = Style.EMPTY.withColor(ChatFormatting.LIGHT_PURPLE);
+
     public UndertakerLanternItem(Properties properties) {
         super(properties);
     }
 
     @Override
     public Component getName(ItemStack stack) {
-        return super.getName(stack).copy().withStyle(ChatFormatting.LIGHT_PURPLE);
+        return Component.translatable(this.getDescriptionId()).setStyle(NAME_STYLE);
     }
 
     @Override
@@ -87,57 +89,58 @@ public class UndertakerLanternItem extends Item implements ICurioItem {
     }
 
     private void addDetailedTooltip(List<Component> tooltip) {
+        UndertakerState.Params p = UndertakerState.Params.fromConfig();
         tooltip.add(Component.translatable("tooltip.goose_curios.undertaker.ability.1"));
         tooltip.add(Component.translatable("tooltip.goose_curios.undertaker.ability.1.detail1",
-                pct(UndertakerLanternConfig.HP_RATIO_PER_EXTRACTION.get()),
-                ComponentUtils.gold(UndertakerLanternConfig.SPIRITS_PER_EXTRACTION.get())));
+                pct(p.hpRatioPerExtraction()),
+                ComponentUtils.gold(p.spiritsPerExtraction())));
         tooltip.add(Component.translatable("tooltip.goose_curios.undertaker.ability.1.detail2",
-                ComponentUtils.gold(UndertakerLanternConfig.MAX_ACTIVE_FIELD_SPIRITS.get())));
+                ComponentUtils.gold(p.maxActiveFieldSpirits())));
         tooltip.add(Component.empty());
 
         tooltip.add(Component.translatable("tooltip.goose_curios.undertaker.ability.2"));
         tooltip.add(Component.translatable("tooltip.goose_curios.undertaker.ability.2.detail1",
-                pct(UndertakerLanternConfig.ATTACK_SPEED_PER_STACK.get()),
-                pct(UndertakerLanternConfig.ARMOR_PENETRATION_PER_STACK.get()),
-                ComponentUtils.gold(UndertakerLanternConfig.MAX_CADENCE_STACKS.get()),
-                ComponentUtils.seconds(UndertakerLanternConfig.CADENCE_DURATION_TICKS.get())));
+                pct(p.attackSpeedPerStack()),
+                pct(p.armorPenetrationPerStack()),
+                ComponentUtils.gold(p.maxCadenceStacks()),
+                ComponentUtils.seconds(p.cadenceDurationTicks())));
         tooltip.add(Component.translatable("tooltip.goose_curios.undertaker.ability.2.detail2",
-                ComponentUtils.gold(String.format(Locale.ROOT, "%.1f", UndertakerLanternConfig.SWEEP_DETONATE_RADIUS.get()))));
+                ComponentUtils.gold(String.format(Locale.ROOT, "%.1f", p.sweepDetonateRadius()))));
         // 九大灵灾精魂专属横扫引爆效果
         tooltip.add(Component.translatable("tooltip.goose_curios.undertaker.spirit.wicked",
-                pct(UndertakerLanternConfig.WICKED_BURST_ATTACK_MULTIPLIER.get()),
-                pct(UndertakerLanternConfig.WICKED_ARMOR_REDUCTION_PER_STACK.get()),
-                pct(UndertakerLanternConfig.WICKED_VULNERABILITY_PER_STACK.get())));
+                pct(p.wickedBurstAttackMultiplier()),
+                pct(p.wickedArmorReductionPerStack()),
+                pct(p.wickedVulnerabilityPerStack())));
         tooltip.add(Component.translatable("tooltip.goose_curios.undertaker.spirit.sacred",
-                pct(UndertakerLanternConfig.SACRED_HEAL_MAX_HP_RATIO.get()),
-                pct(UndertakerLanternConfig.SACRED_TARGET_MAX_HP_DAMAGE_RATIO.get())));
+                pct(p.sacredHealMaxHpRatio()),
+                pct(p.sacredTargetMaxHpDamageRatio())));
         tooltip.add(Component.translatable("tooltip.goose_curios.undertaker.spirit.arcane",
-                pct(UndertakerLanternConfig.ARCANE_BOMBARD_ATTACK_MULTIPLIER.get())));
+                pct(p.arcaneBombardAttackMultiplier())));
         tooltip.add(Component.translatable("tooltip.goose_curios.undertaker.spirit.infernal",
-                pct(UndertakerLanternConfig.INFERNAL_ATTACK_MULTIPLIER.get()),
-                pct(UndertakerLanternConfig.INFERNAL_MISSING_HP_RATIO.get())));
+                pct(p.infernalAttackMultiplier()),
+                pct(p.infernalMissingHpRatio())));
         tooltip.add(Component.translatable("tooltip.goose_curios.undertaker.spirit.earthen",
-                pct(UndertakerLanternConfig.EARTHEN_ATTACK_MULTIPLIER.get()),
-                pct(UndertakerLanternConfig.EARTHEN_SHIELD_MAX_HP_RATIO.get())));
+                pct(p.earthenAttackMultiplier()),
+                pct(p.earthenShieldMaxHpRatio())));
         tooltip.add(Component.translatable("tooltip.goose_curios.undertaker.spirit.aerial",
-                pct(UndertakerLanternConfig.AERIAL_ATTACK_MULTIPLIER.get()),
-                pct(UndertakerLanternConfig.AERIAL_SPEED_PER_STACK.get())));
+                pct(p.aerialAttackMultiplier()),
+                pct(p.aerialSpeedPerStack())));
         tooltip.add(Component.translatable("tooltip.goose_curios.undertaker.spirit.aqueous",
-                pct(UndertakerLanternConfig.AQUEOUS_ATTACK_MULTIPLIER.get()),
-                pct(UndertakerLanternConfig.AQUEOUS_WEAKEN_SLOW_PER_STACK.get())));
+                pct(p.aqueousAttackMultiplier()),
+                pct(p.aqueousWeakenSlowPerStack())));
         tooltip.add(Component.translatable("tooltip.goose_curios.undertaker.spirit.eldritch",
-                pct(UndertakerLanternConfig.ELDRITCH_ATTACK_MULTIPLIER.get())));
+                pct(p.eldritchAttackMultiplier())));
         tooltip.add(Component.translatable("tooltip.goose_curios.undertaker.spirit.umbral",
-                pct(UndertakerLanternConfig.UMBRAL_ATTACK_MULTIPLIER.get()),
-                pct(UndertakerLanternConfig.UMBRAL_TARGET_MAX_HP_RATIO.get())));
+                pct(p.umbralAttackMultiplier()),
+                pct(p.umbralTargetMaxHpRatio())));
         tooltip.add(Component.empty());
 
         tooltip.add(Component.translatable("tooltip.goose_curios.undertaker.ability.3"));
         tooltip.add(Component.translatable("tooltip.goose_curios.undertaker.ability.3.detail1"));
         tooltip.add(Component.translatable("tooltip.goose_curios.undertaker.ability.3.detail2",
-                ComponentUtils.seconds(UndertakerLanternConfig.SPIRIT_EXPIRE_TICKS.get()),
-                pct(UndertakerLanternConfig.HOST_DEVOUR_HEAL_MAX_HP_RATIO.get()),
-                pct(UndertakerLanternConfig.HOST_FRENZY_ATTACK_PER_STACK.get()),
-                pct(UndertakerLanternConfig.HOST_FRENZY_SPEED_PER_STACK.get())));
+                ComponentUtils.seconds(p.spiritExpireTicks()),
+                pct(p.hostDevourHealMaxHpRatio()),
+                pct(p.hostFrenzyAttackPerStack()),
+                pct(p.hostFrenzySpeedPerStack())));
     }
 }

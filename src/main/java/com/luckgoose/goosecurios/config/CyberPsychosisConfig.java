@@ -61,15 +61,21 @@ public class CyberPsychosisConfig extends BaseGooseConfig {
             double initialChanceReductionPerStep,
             int resetAfterTicks
     ) {
+        private static final Params DEFAULTS = new Params(0.50D, 0.10D, 0.80D, 1.00D, 0.10D, 200);
+
         public static Params defaults() {
-            return new Params(0.50D, 0.10D, 0.80D, 1.00D, 0.10D, 200);
+            return DEFAULTS;
         }
 
         public static Params fromConfig() {
-            if (!SPEC.isLoaded()) {
-                return defaults();
+            Params cached = cachedServerParams;
+            if (cached != null) {
+                return cached;
             }
-            return new Params(
+            if (!SPEC.isLoaded()) {
+                return DEFAULTS;
+            }
+            Params loaded = new Params(
                     INITIAL_CHANCE.get(),
                     CHANCE_INCREMENT.get(),
                     MAX_CHANCE.get(),
@@ -77,10 +83,17 @@ public class CyberPsychosisConfig extends BaseGooseConfig {
                     INITIAL_CHANCE_REDUCTION_PER_STEP.get(),
                     RESET_AFTER_TICKS.get()
             );
+            cachedServerParams = loaded;
+            return loaded;
         }
     }
 
+    private static volatile Params cachedServerParams;
     private static volatile Params clientSyncedParams;
+
+    public static void invalidateCache() {
+        cachedServerParams = null;
+    }
 
     public static void setClientSyncedParams(Params params) {
         clientSyncedParams = params;

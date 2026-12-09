@@ -4,8 +4,10 @@ import net.minecraft.resources.ResourceLocation;
 import net.minecraftforge.common.ForgeConfigSpec;
 import org.jetbrains.annotations.Nullable;
 
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 
 /**
  * 寸鞘·明镜见切（iaijutsu_ironclad）配置类
@@ -352,8 +354,80 @@ public class IaijutsuIroncladConfig extends BaseGooseConfig {
         SPEC = build(builder);
     }
 
+    /** 预编译实体规则集：O(1) HashSet 查找、零 String.toLowerCase/拼接分配。 */
+    public static final class CompiledEntityRuleSet {
+        public static final CompiledEntityRuleSet EMPTY = new CompiledEntityRuleSet(false, Set.of(), Set.of());
+
+        private final boolean matchAll;
+        private final Set<ResourceLocation> exactIds;
+        private final Set<String> wildcardNamespaces;
+
+        private CompiledEntityRuleSet(boolean matchAll, Set<ResourceLocation> exactIds, Set<String> wildcardNamespaces) {
+            this.matchAll = matchAll;
+            this.exactIds = exactIds;
+            this.wildcardNamespaces = wildcardNamespaces;
+        }
+
+        public static CompiledEntityRuleSet compile(@Nullable List<? extends String> rules) {
+            if (rules == null || rules.isEmpty()) {
+                return EMPTY;
+            }
+            boolean all = false;
+            Set<ResourceLocation> exact = null;
+            Set<String> wildcards = null;
+            for (String raw : rules) {
+                if (raw == null || raw.isBlank()) {
+                    continue;
+                }
+                String norm = raw.trim().toLowerCase(Locale.ROOT);
+                if ("*".equals(norm)) {
+                    all = true;
+                    break;
+                }
+                if (norm.endsWith(":*")) {
+                    String ns = norm.substring(0, norm.length() - 2);
+                    if (!ns.isEmpty()) {
+                        if (wildcards == null) wildcards = new HashSet<>();
+                        wildcards.add(ns);
+                    }
+                } else if (norm.indexOf(':') > 0) {
+                    ResourceLocation parsed = ResourceLocation.tryParse(norm);
+                    if (parsed != null) {
+                        if (exact == null) exact = new HashSet<>();
+                        exact.add(parsed);
+                    }
+                }
+            }
+            if (!all && exact == null && wildcards == null) {
+                return EMPTY;
+            }
+            return new CompiledEntityRuleSet(
+                    all,
+                    exact == null ? Set.of() : Set.copyOf(exact),
+                    wildcards == null ? Set.of() : Set.copyOf(wildcards)
+            );
+        }
+
+        public boolean isEmpty() {
+            return !matchAll && exactIds.isEmpty() && wildcardNamespaces.isEmpty();
+        }
+
+        public boolean matches(@Nullable ResourceLocation entityTypeId) {
+            if (entityTypeId == null) {
+                return false;
+            }
+            if (matchAll) {
+                return true;
+            }
+            if (!exactIds.isEmpty() && exactIds.contains(entityTypeId)) {
+                return true;
+            }
+            return !wildcardNamespaces.isEmpty() && wildcardNamespaces.contains(entityTypeId.getNamespace());
+        }
+    }
+
     @Nullable
-    private static volatile List<String> cachedAggroBlacklist;
+    private static volatile CompiledEntityRuleSet cachedAggroBlacklist;
 
     public static void invalidateConfigCache() {
         cachedAggroBlacklist = null;
@@ -363,28 +437,21 @@ public class IaijutsuIroncladConfig extends BaseGooseConfig {
         if (entityTypeId == null) {
             return false;
         }
-        List<String> blacklist = getCachedAggroBlacklist();
-        if (blacklist.isEmpty()) {
-            return false;
-        }
-        return matchesEntityRule(entityTypeId, blacklist);
+        CompiledEntityRuleSet blacklist = getCachedAggroBlacklist();
+        return !blacklist.isEmpty() && blacklist.matches(entityTypeId);
     }
 
-    private static List<String> getCachedAggroBlacklist() {
-        List<String> cached = cachedAggroBlacklist;
+    private static CompiledEntityRuleSet getCachedAggroBlacklist() {
+        CompiledEntityRuleSet cached = cachedAggroBlacklist;
         if (cached != null) {
             return cached;
         }
         try {
-            List<? extends String> list = AGGRO_BLACKLIST.get();
-            List<String> normalized = list == null ? List.of() : list.stream()
-                    .filter(s -> s != null && !s.isBlank())
-                    .map(s -> s.trim().toLowerCase(Locale.ROOT))
-                    .toList();
-            cachedAggroBlacklist = normalized;
-            return normalized;
+            CompiledEntityRuleSet compiled = CompiledEntityRuleSet.compile(AGGRO_BLACKLIST.get());
+            cachedAggroBlacklist = compiled;
+            return compiled;
         } catch (IllegalStateException ignored) {
-            return List.of();
+            return CompiledEntityRuleSet.EMPTY;
         }
     }
 

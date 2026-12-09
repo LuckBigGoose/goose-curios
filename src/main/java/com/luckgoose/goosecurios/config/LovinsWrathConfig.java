@@ -356,7 +356,11 @@ public final class LovinsWrathConfig {
             growthById = Map.copyOf(byId);
             growthByTag = List.copyOf(byTag);
             attribute_bonus.prepare();
-            milestoneCount = growthTargets.stream().mapToInt(target -> target.milestones().size()).sum();
+            int totalMilestones = 0;
+            for (int i = 0, n = growthTargets.size(); i < n; i++) {
+                totalMilestones += growthTargets.get(i).milestones().size();
+            }
+            milestoneCount = totalMilestones;
             syncJson = COMPACT_GSON.toJson(this);
             if (syncJson.length() > 262144) {
                 throw new IllegalArgumentException("Prepared config exceeds the network sync limit");
@@ -380,7 +384,7 @@ public final class LovinsWrathConfig {
     public static final class AttributeBonus {
         private List<AttributeEntry> custom = new ArrayList<>();
 
-        private transient List<ConfiguredAttribute> attributes;
+        private transient volatile List<ConfiguredAttribute> attributes;
 
         private void prepare() {
             custom = custom == null ? new ArrayList<>() : custom;
@@ -399,12 +403,20 @@ public final class LovinsWrathConfig {
             return builder.build();
         }
 
-        public synchronized List<ConfiguredAttribute> attributes() {
+        public List<ConfiguredAttribute> attributes() {
             // Config loads during mod construction, before mod attributes are registered.
-            if (attributes == null) {
-                attributes = resolveAttributes();
+            List<ConfiguredAttribute> local = attributes;
+            if (local != null) {
+                return local;
             }
-            return attributes;
+            synchronized (this) {
+                local = attributes;
+                if (local == null) {
+                    local = resolveAttributes();
+                    attributes = local;
+                }
+                return local;
+            }
         }
     }
 
@@ -538,13 +550,14 @@ public final class LovinsWrathConfig {
         }
 
         private boolean matches(ItemStack stack) {
-            ResourceLocation id = BuiltInRegistries.ITEM.getKey(stack.getItem());
-            if (ids.contains(id)) {
+            if (!ids.isEmpty() && ids.contains(BuiltInRegistries.ITEM.getKey(stack.getItem()))) {
                 return true;
             }
-            for (TagKey<Item> tag : tags) {
-                if (stack.is(tag)) {
-                    return true;
+            if (!tags.isEmpty()) {
+                for (TagKey<Item> tag : tags) {
+                    if (stack.is(tag)) {
+                        return true;
+                    }
                 }
             }
             return false;
@@ -593,18 +606,62 @@ public final class LovinsWrathConfig {
                 .toList();
     }
 
-    public record GrowthTarget(ResourceLocation id, boolean tag, List<Milestone> milestones) {
+    public static final class GrowthTarget {
+        private final ResourceLocation id;
+        private final boolean tag;
+        private final List<Milestone> milestones;
+        private final String key;
+        private final TagKey<EntityType<?>> tagKey;
+
+        public GrowthTarget(ResourceLocation id, boolean tag, List<Milestone> milestones) {
+            this.id = id;
+            this.tag = tag;
+            this.milestones = milestones;
+            this.key = tag ? ("#" + id) : id.toString();
+            this.tagKey = tag ? TagKey.create(Registries.ENTITY_TYPE, id) : null;
+        }
+
+        public ResourceLocation id() {
+            return id;
+        }
+
+        public boolean tag() {
+            return tag;
+        }
+
+        public List<Milestone> milestones() {
+            return milestones;
+        }
+
         public String key() {
-            return (tag ? "#" : "") + id;
+            return key;
         }
 
         public boolean matches(EntityType<?> type) {
-            return tag ? type.is(TagKey.create(Registries.ENTITY_TYPE, id)) : id.equals(EntityType.getKey(type));
+            return tag ? type.is(tagKey) : id.equals(EntityType.getKey(type));
         }
 
         public Component label() {
             EntityType<?> type = BuiltInRegistries.ENTITY_TYPE.getOptional(id).orElse(null);
-            return tag || type == null ? Component.literal(key()) : type.getDescription();
+            return tag || type == null ? Component.literal(key) : type.getDescription();
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            return this == o || (o instanceof GrowthTarget other
+                    && tag == other.tag
+                    && java.util.Objects.equals(id, other.id)
+                    && java.util.Objects.equals(milestones, other.milestones));
+        }
+
+        @Override
+        public int hashCode() {
+            return java.util.Objects.hash(id, tag, milestones);
+        }
+
+        @Override
+        public String toString() {
+            return "GrowthTarget[id=" + id + ", tag=" + tag + ", milestones=" + milestones + "]";
         }
     }
 }

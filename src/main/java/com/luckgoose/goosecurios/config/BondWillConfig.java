@@ -76,27 +76,59 @@ public class BondWillConfig extends BaseGooseConfig {
             double timeStopRadius,
             int timeStopDuration
     ) {
+        private static final Params DEFAULTS = new Params(0.10D, 0.50D, 100, 0.90D, 0.90D, 30.0D, 200);
+
         public static Params defaults() {
-            return new Params(0.10D, 0.50D, 100, 0.90D, 0.90D, 30.0D, 200);
+            return DEFAULTS;
         }
 
         public static Params fromConfig() {
-            if (!SPEC.isLoaded()) {
-                return defaults();
+            ServerCache cached = cachedServer;
+            if (cached != null) {
+                return cached.params;
             }
-            return new Params(
-                    BONUS_PER_SECOND.get(),
-                    MAX_BONUS.get(),
-                    OUT_OF_COMBAT_TICKS.get(),
-                    AIMING_PROGRESS_THRESHOLD.get(),
-                    COOLDOWN_DAMAGE_REDUCTION.get(),
-                    TIME_STOP_RADIUS.get(),
-                    TIME_STOP_DURATION.get()
-            );
+            if (!SPEC.isLoaded()) {
+                return DEFAULTS;
+            }
+            return loadServerCache().params;
         }
     }
 
+    private record ServerCache(Params params, int timeStopScanInterval) {
+    }
+
+    private static volatile ServerCache cachedServer;
     private static volatile Params clientSyncedParams;
+
+    private static ServerCache loadServerCache() {
+        Params loaded = new Params(
+                BONUS_PER_SECOND.get(),
+                MAX_BONUS.get(),
+                OUT_OF_COMBAT_TICKS.get(),
+                AIMING_PROGRESS_THRESHOLD.get(),
+                COOLDOWN_DAMAGE_REDUCTION.get(),
+                TIME_STOP_RADIUS.get(),
+                TIME_STOP_DURATION.get()
+        );
+        ServerCache next = new ServerCache(loaded, TIME_STOP_SCAN_INTERVAL.get());
+        cachedServer = next;
+        return next;
+    }
+
+    public static int timeStopScanInterval() {
+        ServerCache cached = cachedServer;
+        if (cached != null) {
+            return cached.timeStopScanInterval;
+        }
+        if (!SPEC.isLoaded()) {
+            return 4;
+        }
+        return loadServerCache().timeStopScanInterval;
+    }
+
+    public static void invalidateCache() {
+        cachedServer = null;
+    }
 
     public static void setClientSyncedParams(Params params) {
         clientSyncedParams = params;

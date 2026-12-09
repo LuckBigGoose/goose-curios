@@ -3,9 +3,9 @@ package com.luckgoose.goosecurios.util;
 import com.ibm.icu.text.Transliterator;
 
 import java.text.Normalizer;
-import java.util.LinkedHashMap;
+import java.util.ArrayDeque;
 import java.util.Locale;
-import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Chinese-to-pinyin conversion helper using Minecraft's bundled ICU4J {@code Han-Latin} transliterator.
@@ -17,13 +17,9 @@ public final class PinyinUtil {
 
     private static final ThreadLocal<Transliterator> HAN_TO_LATIN =
             ThreadLocal.withInitial(() -> Transliterator.getInstance("Han-Latin"));
-    private static final Map<String, SearchForms> CACHE =
-            new LinkedHashMap<>(128, 0.75f, true) {
-                @Override
-                protected boolean removeEldestEntry(Map.Entry<String, SearchForms> eldest) {
-                    return size() > CACHE_LIMIT;
-                }
-            };
+    private static final ConcurrentHashMap<String, SearchForms> CACHE = new ConcurrentHashMap<>(256);
+    private static final ArrayDeque<String> CACHE_ORDER = new ArrayDeque<>(256);
+    private static final Object CACHE_WRITE_LOCK = new Object();
 
     private PinyinUtil() {
     }
@@ -33,7 +29,14 @@ public final class PinyinUtil {
         if (text == null || text.isEmpty()) {
             return false;
         }
-        for (int offset = 0; offset < text.length();) {
+        int len = text.length();
+        for (int offset = 0; offset < len;) {
+            char ch = text.charAt(offset);
+            // ASCII 与常见拉丁/标点区域（< U+2E80 CJK Radicals Supplement）零 UnicodeScript 二分查找短路
+            if (ch < 0x2E80 && !Character.isHighSurrogate(ch)) {
+                offset++;
+                continue;
+            }
             int codePoint = text.codePointAt(offset);
             if (Character.UnicodeScript.of(codePoint) == Character.UnicodeScript.HAN) {
                 return true;
@@ -41,6 +44,11 @@ public final class PinyinUtil {
             offset += Character.charCount(codePoint);
         }
         return false;
+    }
+
+    /** 一次查找同时返回全拼与首字母，避免调用方重复 containsHan 与同步缓存加锁。 */
+    public static SearchForms searchForms(String text) {
+        return formsFor(text);
     }
 
     /** Convert Chinese text to pinyin (no tones, lowercase). Non-Chinese chars pass through unchanged. */
@@ -57,15 +65,14 @@ public final class PinyinUtil {
         if (text == null || text.isEmpty()) {
             return SearchForms.EMPTY;
         }
+        // 热命中无锁读取：仅含汉字的键会被写入 CACHE，因此命中即可跳过 containsHan 扫描与同步锁
+        SearchForms cached = CACHE.get(text);
+        if (cached != null) {
+            return cached;
+        }
         if (!containsHan(text)) {
             String lower = text.toLowerCase(Locale.ROOT);
             return new SearchForms(lower, lower);
-        }
-        synchronized (CACHE) {
-            SearchForms cached = CACHE.get(text);
-            if (cached != null) {
-                return cached;
-            }
         }
 
         SearchForms forms;
@@ -76,32 +83,51 @@ public final class PinyinUtil {
             forms = new SearchForms(fallback, fallback);
         }
 
-        synchronized (CACHE) {
-            SearchForms raced = CACHE.get(text);
+        synchronized (CACHE_WRITE_LOCK) {
+            SearchForms raced = CACHE.putIfAbsent(text, forms);
             if (raced != null) {
                 return raced;
             }
-            CACHE.put(text, forms);
+            CACHE_ORDER.addLast(text);
+            while (CACHE_ORDER.size() > CACHE_LIMIT) {
+                String oldest = CACHE_ORDER.pollFirst();
+                if (oldest != null) {
+                    CACHE.remove(oldest);
+                }
+            }
             return forms;
         }
     }
 
     private static SearchForms transliterate(String text) {
-        StringBuilder full = new StringBuilder(text.length() * 2);
-        StringBuilder initials = new StringBuilder(text.length());
+        int len = text.length();
+        StringBuilder full = new StringBuilder(len * 2);
+        StringBuilder initials = new StringBuilder(len);
 
-        for (int offset = 0; offset < text.length();) {
+        for (int offset = 0; offset < len;) {
+            char ch = text.charAt(offset);
+            if (ch < 0x2E80 && !Character.isHighSurrogate(ch)) {
+                char lower = (ch >= 'A' && ch <= 'Z') ? (char) (ch + 32) : Character.toLowerCase(ch);
+                full.append(lower);
+                initials.append(lower);
+                offset++;
+                continue;
+            }
             int codePoint = text.codePointAt(offset);
             if (Character.UnicodeScript.of(codePoint) != Character.UnicodeScript.HAN) {
-                String literal = new String(Character.toChars(codePoint)).toLowerCase(Locale.ROOT);
-                full.append(literal);
-                initials.append(literal);
+                int lowerCp = Character.toLowerCase(codePoint);
+                full.appendCodePoint(lowerCp);
+                initials.appendCodePoint(lowerCp);
                 offset += Character.charCount(codePoint);
                 continue;
             }
 
             int runEnd = offset + Character.charCount(codePoint);
-            while (runEnd < text.length()) {
+            while (runEnd < len) {
+                char nextCh = text.charAt(runEnd);
+                if (nextCh < 0x2E80 && !Character.isHighSurrogate(nextCh)) {
+                    break;
+                }
                 int next = text.codePointAt(runEnd);
                 if (Character.UnicodeScript.of(next) != Character.UnicodeScript.HAN) {
                     break;
@@ -147,7 +173,7 @@ public final class PinyinUtil {
 
         full.append(normalized);
         int first = normalized.codePointAt(0);
-        if (Character.UnicodeScript.of(first) == Character.UnicodeScript.HAN) {
+        if (first >= 0x2E80 && Character.UnicodeScript.of(first) == Character.UnicodeScript.HAN) {
             // ICU leaves unknown Han characters untouched; retain them instead of losing searchability.
             initials.append(normalized);
         } else {
@@ -180,12 +206,14 @@ public final class PinyinUtil {
             }
             if ((codePoint == 'u' || codePoint == 'U') && hasDiaeresis) {
                 normalized.append('v');
+            } else if (codePoint >= 'A' && codePoint <= 'Z') {
+                normalized.append((char) (codePoint + 32));
             } else {
-                normalized.appendCodePoint(codePoint);
+                normalized.appendCodePoint(Character.toLowerCase(codePoint));
             }
             offset = marksEnd;
         }
-        return normalized.toString().toLowerCase(Locale.ROOT);
+        return normalized.toString();
     }
 
     private static boolean isCombiningMark(int codePoint) {
@@ -196,18 +224,17 @@ public final class PinyinUtil {
     }
 
     static int cacheSizeForTesting() {
-        synchronized (CACHE) {
-            return CACHE.size();
-        }
+        return CACHE.size();
     }
 
     static void clearCacheForTesting() {
-        synchronized (CACHE) {
+        synchronized (CACHE_WRITE_LOCK) {
             CACHE.clear();
+            CACHE_ORDER.clear();
         }
     }
 
-    private record SearchForms(String full, String initials) {
-        private static final SearchForms EMPTY = new SearchForms("", "");
+    public record SearchForms(String full, String initials) {
+        public static final SearchForms EMPTY = new SearchForms("", "");
     }
 }

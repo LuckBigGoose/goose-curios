@@ -6,12 +6,14 @@ import com.luckgoose.goosecurios.advancement.GooseAdvancements;
 import com.luckgoose.goosecurios.config.LovinsWrathConfig;
 import com.luckgoose.goosecurios.init.ModItems;
 import com.luckgoose.goosecurios.util.ClientUtils;
+import com.luckgoose.goosecurios.util.CurioPresenceIndex;
 import com.luckgoose.goosecurios.util.LovinsWrathRules;
 import com.luckgoose.goosecurios.util.LovinsWrathAttributes;
 import net.minecraft.ChatFormatting;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.Tag;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.Style;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.ai.attributes.Attribute;
 import net.minecraft.world.entity.ai.attributes.AttributeModifier;
@@ -35,13 +37,15 @@ public class LovinsWrathItem extends Item implements ICurioItem {
     public static final String NBT_KILL_POINTS = "LovinsWrathKillPoints";
     private static final String NBT_COMPLETED = "LovinsWrathCompleted";
 
+    private static final Style NAME_STYLE = Style.EMPTY.withColor(ChatFormatting.DARK_RED);
+
     public LovinsWrathItem(Properties properties) {
         super(properties);
     }
 
     @Override
     public Component getName(ItemStack stack) {
-        return super.getName(stack).copy().withStyle(ChatFormatting.DARK_RED);
+        return Component.translatable(this.getDescriptionId()).setStyle(NAME_STYLE);
     }
 
     @Override
@@ -56,6 +60,11 @@ public class LovinsWrathItem extends Item implements ICurioItem {
                     GooseAdvancements.trigger(entity, GooseAdvancements.LOVIN_SHED);
                 }
             }
+            if (entity instanceof net.minecraft.server.level.ServerPlayer sp) {
+                CurioPresenceIndex.refreshServerPlayer(sp);
+            } else {
+                CurioPresenceIndex.setNonPlayerLovinsWrath(entity.getUUID(), true);
+            }
             clampHealth(entity);
         }
     }
@@ -64,6 +73,13 @@ public class LovinsWrathItem extends Item implements ICurioItem {
     public void onUnequip(SlotContext slotContext, ItemStack newStack, ItemStack stack) {
         LivingEntity entity = slotContext.entity();
         if (entity != null && !slotContext.cosmetic() && !entity.level().isClientSide() && !newStack.is(this)) {
+            if (entity instanceof net.minecraft.server.level.ServerPlayer sp) {
+                CurioPresenceIndex.refreshServerPlayerExcluding(sp, slotContext.identifier(), slotContext.index());
+            } else {
+                CurioPresenceIndex.setNonPlayerLovinsWrath(entity.getUUID(),
+                        (CurioPresenceIndex.scanCurioMaskExcluding(entity, slotContext.identifier(), slotContext.index())
+                                & CurioPresenceIndex.BIT_LOVINS_WRATH) != 0);
+            }
             clampHealth(entity);
         }
     }

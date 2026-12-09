@@ -3,6 +3,7 @@ package com.luckgoose.goosecurios.util;
 import com.luckgoose.goosecurios.config.LovinsWrathConfig;
 import com.luckgoose.goosecurios.init.ModItems;
 import com.luckgoose.goosecurios.item.LovinsWrathItem;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.item.ItemStack;
@@ -77,6 +78,18 @@ public class LovinsWrathRules {
         return true;
     }
     public static boolean hasLovinsWrath(LivingEntity entity) {
+        if (entity == null) {
+            return false;
+        }
+        if (entity instanceof ServerPlayer serverPlayer && (serverPlayer.level() == null || !serverPlayer.level().isClientSide())) {
+            Boolean cached = CurioPresenceIndex.getCachedServerPlayerBit(serverPlayer.getUUID(), CurioPresenceIndex.BIT_LOVINS_WRATH);
+            if (cached != null) {
+                return cached;
+            }
+            if (serverPlayer.connection != null) {
+                return CurioPresenceIndex.isServerPlayerEquipped(serverPlayer, CurioPresenceIndex.BIT_LOVINS_WRATH);
+            }
+        }
         return getLovinsWrath(entity).isPresent();
     }
 

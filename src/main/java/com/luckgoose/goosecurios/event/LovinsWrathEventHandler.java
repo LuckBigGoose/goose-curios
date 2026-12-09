@@ -119,7 +119,7 @@ public class LovinsWrathEventHandler {
             refreshPendingWearers();
             return;
         }
-        var server = ServerLifecycleHooks.getCurrentServer();
+        var server = event.getServer();
         if (server != null) {
             LovinsWrathProgressSync.tick(server);
         }
@@ -221,7 +221,7 @@ public class LovinsWrathEventHandler {
 
     @SubscribeEvent
     public void onAttackEntity(AttackEntityEvent event) {
-        if (!event.getEntity().level().isClientSide()) {
+        if (!event.getEntity().level().isClientSide() && !lastRightClick.isEmpty()) {
             lastRightClick.remove(event.getEntity().getUUID());
         }
     }
@@ -240,7 +240,7 @@ public class LovinsWrathEventHandler {
 
     @SubscribeEvent
     public void onEntityLeaveLevel(EntityLeaveLevelEvent event) {
-        if (!event.getLevel().isClientSide() && event.getEntity() instanceof Projectile) {
+        if (!event.getLevel().isClientSide() && !trackedProjectiles.isEmpty() && event.getEntity() instanceof Projectile) {
             trackedProjectiles.remove(event.getEntity().getUUID());
         }
     }
@@ -316,7 +316,7 @@ public class LovinsWrathEventHandler {
             return;
         }
 
-        if (blocksDamage(isIronsSpellsDamage(event.getSource()), isAttackWeaponAllowed(attacker, event.getSource()))) {
+        if (shouldBlockDamage(attacker, event.getSource())) {
             showDamageLockMessage(attacker);
             event.setCanceled(true);
             // This event fires before vanilla's own immunity checks, so only
@@ -380,7 +380,7 @@ public class LovinsWrathEventHandler {
 
     @SubscribeEvent
     public void onEquipmentChange(LivingEquipmentChangeEvent event) {
-        if (event.getTo().isEmpty()) {
+        if (event.getTo().isEmpty() || !LovinsWrathRules.isArmorSlot(event.getSlot())) {
             return;
         }
 
@@ -396,7 +396,7 @@ public class LovinsWrathEventHandler {
             return;
         }
 
-        if (!blocksDamage(isIronsSpellsDamage(event.getSource()), isAttackWeaponAllowed(attacker, event.getSource()))) {
+        if (!shouldBlockDamage(attacker, event.getSource())) {
             return;
         }
 
@@ -404,6 +404,13 @@ public class LovinsWrathEventHandler {
         event.setAmount(0.0F);
         showDamageLockMessage(attacker);
         reflectDamage(attacker, reflected);
+    }
+
+    private boolean shouldBlockDamage(Player attacker, DamageSource source) {
+        if (!isAttackWeaponAllowed(attacker, source)) {
+            return true;
+        }
+        return LovinsWrathConfig.blockIronsSpellsDamage() && isIronsSpellsDamage(source);
     }
 
     private boolean isFiringWeaponAllowed(Player player) {

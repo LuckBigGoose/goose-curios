@@ -56,13 +56,38 @@ public final class LovinsWrathSavedData extends SavedData {
     }
 
     public void ensurePlayer(UUID id) {
-        if (!records.containsKey(id)) {
-            records.put(id, new Entry(LovinsWrathConfig.initialWrath()));
+        ensureAndGetEntry(id);
+    }
+
+    private Entry ensureAndGetEntry(UUID id) {
+        Entry entry = records.get(id);
+        if (entry == null) {
+            entry = new Entry(LovinsWrathConfig.initialWrath());
+            records.put(id, entry);
             setDirty();
         }
-        if (records.get(id).refreshConfiguration()) {
+        if (entry.refreshConfiguration()) {
             setDirty();
         }
+        return entry;
+    }
+
+    /** 单次确保玩家记录并返回视图同步所需的全部字段，避免进度同步每次重复 4 次 ensurePlayer + refreshConfiguration。 */
+    record ViewSyncData(long version, int wrath, int completed, CompoundTag snapshot) {
+    }
+
+    long ensuredVersion(UUID id) {
+        return ensureAndGetEntry(id).version;
+    }
+
+    ViewSyncData buildSyncSnapshot(UUID id, long sinceVersion, boolean full) {
+        Entry entry = ensureAndGetEntry(id);
+        return new ViewSyncData(entry.version, entry.wrath, entry.completed, entry.buildSnapshot(sinceVersion, full));
+    }
+
+    int[] ensuredSummary(UUID id) {
+        Entry entry = ensureAndGetEntry(id);
+        return new int[]{entry.wrath, entry.completed};
     }
 
     public boolean updateSummary(ItemStack stack, UUID id) {
@@ -137,26 +162,8 @@ public final class LovinsWrathSavedData extends SavedData {
 
     /** Only active targets and active thresholds are included in network snapshots. */
     public CompoundTag snapshot(UUID id, long sinceVersion, boolean full) {
-        ensurePlayer(id);
-        Entry entry = records.get(id);
-        CompoundTag result = new CompoundTag();
-        for (var target : LovinsWrathConfig.growthTargets()) {
-            if (!entry.progress.contains(target.key(), Tag.TAG_COMPOUND)
-                    || (!full && entry.targetVersions.getOrDefault(target.key(), 0L) <= sinceVersion)) {
-                continue;
-            }
-            CompoundTag state = new CompoundTag();
-            state.putInt("kills", LovinsWrathMilestones.kills(entry.progress, target.key()));
-            CompoundTag claimed = new CompoundTag();
-            for (var milestone : target.milestones()) {
-                if (LovinsWrathMilestones.isClaimed(entry.progress, target.key(), milestone.kills())) {
-                    claimed.putBoolean(Integer.toString(milestone.kills()), true);
-                }
-            }
-            state.put("claimed", claimed);
-            result.put(target.key(), state);
-        }
-        return result;
+        Entry entry = ensureAndGetEntry(id);
+        return entry.buildSnapshot(sinceVersion, full);
     }
 
     /** Changes completion flags rather than adding/subtracting an accumulated reward. */
@@ -182,7 +189,7 @@ public final class LovinsWrathSavedData extends SavedData {
                 if (threshold != null && milestone.kills() != threshold) {
                     continue;
                 }
-                String key = Integer.toString(milestone.kills());
+                String key = milestone.killsKey();
                 if (claimed.getBoolean(key) != complete) {
                     changedMilestones++;
                 }
@@ -246,14 +253,63 @@ public final class LovinsWrathSavedData extends SavedData {
         private void recalculate() {
             completed = 0;
             wrath = LovinsWrathConfig.initialWrath();
-            for (var target : LovinsWrathConfig.growthTargets()) {
-                for (var milestone : target.milestones()) {
-                    if (LovinsWrathMilestones.isClaimed(progress, target.key(), milestone.kills())) {
+            if (progress.isEmpty()) {
+                return;
+            }
+            List<LovinsWrathConfig.GrowthTarget> targets = LovinsWrathConfig.growthTargets();
+            for (int t = 0, tn = targets.size(); t < tn; t++) {
+                LovinsWrathConfig.GrowthTarget target = targets.get(t);
+                String targetKey = target.key();
+                if (!progress.contains(targetKey, Tag.TAG_COMPOUND)) {
+                    continue;
+                }
+                CompoundTag state = progress.getCompound(targetKey);
+                if (!state.contains("claimed", Tag.TAG_COMPOUND)) {
+                    continue;
+                }
+                CompoundTag claimed = state.getCompound("claimed");
+                List<LovinsWrathMilestones.Milestone> milestones = target.milestones();
+                for (int m = 0, mn = milestones.size(); m < mn; m++) {
+                    LovinsWrathMilestones.Milestone milestone = milestones.get(m);
+                    if (claimed.getBoolean(milestone.killsKey())) {
                         completed++;
                         wrath = LovinsWrathMilestones.saturatingAdd(wrath, milestone.wrath());
                     }
                 }
             }
+        }
+
+        private CompoundTag buildSnapshot(long sinceVersion, boolean full) {
+            CompoundTag result = new CompoundTag();
+            if (progress.isEmpty()) {
+                return result;
+            }
+            List<LovinsWrathConfig.GrowthTarget> targets = LovinsWrathConfig.growthTargets();
+            for (int t = 0, tn = targets.size(); t < tn; t++) {
+                LovinsWrathConfig.GrowthTarget target = targets.get(t);
+                String targetKey = target.key();
+                if (!progress.contains(targetKey, Tag.TAG_COMPOUND)
+                        || (!full && targetVersions.getOrDefault(targetKey, 0L) <= sinceVersion)) {
+                    continue;
+                }
+                CompoundTag srcState = progress.getCompound(targetKey);
+                CompoundTag state = new CompoundTag();
+                state.putInt("kills", Math.max(0, srcState.getInt("kills")));
+                CompoundTag claimed = new CompoundTag();
+                if (srcState.contains("claimed", Tag.TAG_COMPOUND)) {
+                    CompoundTag srcClaimed = srcState.getCompound("claimed");
+                    List<LovinsWrathMilestones.Milestone> milestones = target.milestones();
+                    for (int m = 0, mn = milestones.size(); m < mn; m++) {
+                        String killsKey = milestones.get(m).killsKey();
+                        if (srcClaimed.getBoolean(killsKey)) {
+                            claimed.putBoolean(killsKey, true);
+                        }
+                    }
+                }
+                state.put("claimed", claimed);
+                result.put(targetKey, state);
+            }
+            return result;
         }
     }
 }
