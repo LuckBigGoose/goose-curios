@@ -1,8 +1,6 @@
 package com.luckgoose.goosecurios.network;
 
-import com.luckgoose.goosecurios.compat.malum.UndertakerEventHandler;
 import net.minecraft.network.FriendlyByteBuf;
-import net.minecraft.server.level.ServerPlayer;
 import net.minecraftforge.network.NetworkEvent;
 
 import java.util.function.Supplier;
@@ -23,14 +21,6 @@ public record UndertakerSweepPacket(float clientChargeScale) {
     }
 
     public static void handle(UndertakerSweepPacket msg, Supplier<NetworkEvent.Context> ctxSupplier) {
-        NetworkEvent.Context ctx = ctxSupplier.get();
-        ctx.enqueueWork(() -> {
-            // 葬仪师的提灯暂未完成，功能代码先注释停用
-            // ServerPlayer sender = ctx.getSender();
-            // if (sender != null) {
-            //     UndertakerEventHandler.handleAirSweepRequest(sender, msg.clientChargeScale());
-            // }
-        });
-        ctx.setPacketHandled(true);
+        ctxSupplier.get().setPacketHandled(true);
     }
 }

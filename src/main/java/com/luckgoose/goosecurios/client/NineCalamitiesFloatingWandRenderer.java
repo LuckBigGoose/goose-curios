@@ -84,6 +84,7 @@ public final class NineCalamitiesFloatingWandRenderer {
         long lastFrameNanos;
         int idleParticleCounter;
         int missingTicks;
+        int inactiveTicks;
     }
 
     public static void acceptSync(NineCalamitiesFloatingWandsSyncPacket packet) {
@@ -96,12 +97,17 @@ public final class NineCalamitiesFloatingWandRenderer {
         PlayerFloatingState state = STATES.computeIfAbsent(packet.playerUuid(), k -> new PlayerFloatingState());
         state.active = packet.active();
 
-        for (WandAnimSlot slot : state.slots.values()) {
-            slot.present = false;
-        }
-
-        List<FloatingWandEntry> incoming = packet.wands() == null ? List.of() : packet.wands();
-        if (packet.active()) {
+        int activeWandCount;
+        if (!packet.active()) {
+            for (WandAnimSlot slot : state.slots.values()) {
+                slot.present = false;
+            }
+            activeWandCount = 0;
+        } else if (packet.wandsIncluded()) {
+            for (WandAnimSlot slot : state.slots.values()) {
+                slot.present = false;
+            }
+            List<FloatingWandEntry> incoming = packet.wands() == null ? List.of() : packet.wands();
             for (int i = 0; i < incoming.size(); i++) {
                 FloatingWandEntry entry = incoming.get(i);
                 WandAnimSlot existing = state.slots.get(entry.hotbarSlot());
@@ -115,6 +121,9 @@ public final class NineCalamitiesFloatingWandRenderer {
                     existing.targetIndex = i;
                 }
             }
+            activeWandCount = incoming.size();
+        } else {
+            activeWandCount = countPresent(state);
         }
 
         state.chanting = packet.active() && packet.chanting();
@@ -146,7 +155,7 @@ public final class NineCalamitiesFloatingWandRenderer {
                     state.channeling,
                     state.chantTotalTicks,
                     packet.chantElapsedTicks(),
-                    incoming.size()
+                    activeWandCount
             );
         }
     }
@@ -166,11 +175,14 @@ public final class NineCalamitiesFloatingWandRenderer {
      * 每客户端 tick 推进吟唱计时与流派环境微粒（低开销）。
      */
     public static void tick() {
+        if (STATES.isEmpty()) {
+            return;
+        }
         Minecraft mc = Minecraft.getInstance();
         if (mc.level == null || mc.isPaused()) {
             return;
         }
-        boolean vfxEnabled = GooseClientConfig.NINE_CALAMITIES_VFX_ENABLED.get();
+        boolean vfxEnabled = GooseClientConfig.nineCalamitiesVfxEnabled();
 
         Iterator<Map.Entry<UUID, PlayerFloatingState>> it = STATES.entrySet().iterator();
         while (it.hasNext()) {
@@ -186,6 +198,19 @@ public final class NineCalamitiesFloatingWandRenderer {
                 continue;
             }
             state.missingTicks = 0;
+            if (!state.active) {
+                if (state.slots.isEmpty()) {
+                    it.remove();
+                    continue;
+                }
+                // 第一人称本地玩家或视锥外远端玩家不触发 onRenderPlayerPost 衰减 presence，超过 1 秒兜底驱逐以恢复 STATES.isEmpty() 快速路径
+                if (++state.inactiveTicks > 20) {
+                    state.slots.clear();
+                    it.remove();
+                }
+                continue;
+            }
+            state.inactiveTicks = 0;
             if (state.chanting) {
                 state.chantElapsedSmooth = Math.min(Math.max(1, state.chantTotalTicks) + 40.0F, state.chantElapsedSmooth + 1.0F);
                 if (!player.isUsingItem() && state.chantElapsedSmooth > 3.0F) {
@@ -250,8 +275,9 @@ public final class NineCalamitiesFloatingWandRenderer {
      * 在玩家本体渲染完成后，渲染背后悬浮的 3D 魔杖扇阵。
      */
     public static void onRenderPlayerPost(RenderPlayerEvent.Post event) {
-        if (!GooseClientConfig.NINE_CALAMITIES_VFX_ENABLED.get()
-                || PlaybookPlayerTransformRenderer.isSlicing()) {
+        if (STATES.isEmpty()
+                || PlaybookPlayerTransformRenderer.isSlicing()
+                || !GooseClientConfig.nineCalamitiesVfxEnabled()) {
             return;
         }
         Player player = event.getEntity();
@@ -270,9 +296,31 @@ public final class NineCalamitiesFloatingWandRenderer {
             return;
         }
 
-        Vec3 interpPos = player.getPosition(partialTick);
         Vec3 lookDir = player.getViewVector(partialTick);
         float playerPitch = player.getViewXRot(partialTick);
+        float safeTotal = Math.max(1.0F, state.smoothTotalCount);
+        double yawRad = Math.toRadians(state.smoothBodyYaw);
+        double sinYaw = Math.sin(yawRad);
+        double cosYaw = Math.cos(yawRad);
+        double lookLenSq = lookDir.lengthSqr();
+        double aimX, aimY, aimZ;
+        if (lookLenSq > 1.0E-5D) {
+            double invLen = 1.0D / Math.sqrt(lookLenSq);
+            aimX = lookDir.x * invLen;
+            aimY = lookDir.y * invLen;
+            aimZ = lookDir.z * invLen;
+        } else {
+            aimX = -sinYaw;
+            aimY = 0.0D;
+            aimZ = cosYaw;
+        }
+        double baseY = player.isCrouching() ? 1.04D : 1.32D;
+        double arcRadius = 0.72D + 0.038D * Math.min(NineCalamitiesFormationMath.MAX_FLOATING_SLOTS, safeTotal) + 0.14D * state.smoothChantProgress;
+        double bobAmp = 0.052D * (1.0D - 0.45D * state.smoothChantProgress);
+        float chantEase = easeInOutCubic(state.smoothChantProgress);
+        float aimPitch = 84.0F + Mth.clamp(playerPitch, -65.0F, 65.0F);
+        boolean vibrating = state.smoothChantProgress > 0.25F;
+        float vib = vibrating ? (state.smoothChantProgress - 0.25F) * 0.018F : 0.0F;
         int totalDrawCount = Math.max(1, Math.round(state.smoothTotalCount));
 
         PoseStack poseStack = event.getPoseStack();
@@ -285,54 +333,43 @@ public final class NineCalamitiesFloatingWandRenderer {
                 continue;
             }
             float easePresence = easeOutBack(slot.presence);
-            NineCalamitiesFormationMath.FloatingSlotPose fPose = NineCalamitiesFormationMath.computeFloatingPose(
-                    interpPos,
-                    state.smoothBodyYaw,
-                    player.isCrouching(),
-                    Math.round(slot.currentIndex),
-                    totalDrawCount,
-                    state.animTime,
-                    state.smoothChantProgress,
-                    slot.recoil,
-                    lookDir
-            );
+            float discreteFanDeg = computeFanAngleDeg(Math.round(slot.currentIndex), totalDrawCount);
+            float smoothFanDeg = computeFanAngleDeg(slot.currentIndex, safeTotal);
+            double angleRad = Math.toRadians(smoothFanDeg);
+            double cosA = Math.cos(angleRad);
+            double sinA = Math.sin(angleRad);
+            double backDist = 0.78D - 0.20D * (1.0D - cosA) - 0.14D * state.smoothChantProgress;
+            double lateral = sinA * arcRadius;
+            double vertical = cosA * (arcRadius * 0.58D) - 0.06D;
+            double bobY = Math.sin(state.animTime * 2.7D + slot.currentIndex * 1.05D) * bobAmp;
+            double thrust = Math.sin(Mth.clamp(slot.recoil, 0.0F, 1.0F) * Math.PI) * 0.34D;
 
-            // 使用连续索引重新插值平滑槽位，使增减魔杖时零跳变
-            Vec3 rel = computeSmoothRelativeOffset(
-                    state.smoothBodyYaw,
-                    player.isCrouching(),
-                    slot.currentIndex,
-                    state.smoothTotalCount,
-                    state.animTime,
-                    state.smoothChantProgress,
-                    slot.recoil,
-                    lookDir
-            );
+            double relX = sinYaw * backDist - cosYaw * lateral + aimX * thrust;
+            double relY = baseY + vertical + bobY + aimY * thrust;
+            double relZ = -cosYaw * backDist - sinYaw * lateral + aimZ * thrust;
 
             poseStack.pushPose();
             try {
-                poseStack.translate(rel.x, rel.y, rel.z);
+                poseStack.translate(relX, relY, relZ);
 
                 // 对齐玩家身体平滑滞后朝向：本地 +Z = 玩家前方，-X = 玩家右侧
                 poseStack.mulPose(Axis.YP.rotationDegrees(-state.smoothBodyYaw));
 
                 // 扇形径向倾角（吟唱时向准星收敛，待机时如光翼放射展开）
-                float radialTilt = Mth.lerp(state.smoothChantProgress, fPose.fanAngleDeg() * 0.54F, fPose.fanAngleDeg() * 0.14F);
+                float radialTilt = Mth.lerp(state.smoothChantProgress, discreteFanDeg * 0.54F, discreteFanDeg * 0.14F);
                 float idleSway = Mth.sin(state.animTime * 2.1F + slot.currentIndex * 1.3F) * 3.8F * (1.0F - state.smoothChantProgress);
                 poseStack.mulPose(Axis.ZP.rotationDegrees(radialTilt + idleSway));
 
                 // 吟唱/引导时杖尖平滑前倾对准玩家准星方向（+90° 使 +Y 杖尖指向 +Z 前方）
-                float aimPitch = 84.0F + Mth.clamp(playerPitch, -65.0F, 65.0F);
                 float idlePitch = -10.0F + Mth.cos(state.animTime * 1.8F + slot.currentIndex) * 2.8F;
-                float pitchDeg = Mth.lerp(easeInOutCubic(state.smoothChantProgress), idlePitch, aimPitch);
+                float pitchDeg = Mth.lerp(chantEase, idlePitch, aimPitch);
                 // 齐射后坐微微上扬回弹
                 pitchDeg -= Mth.sin(slot.recoil * Mth.PI) * 14.0F;
                 poseStack.mulPose(Axis.XP.rotationDegrees(pitchDeg));
 
                 // 自身绕杖轴轻缓旋转（蓄力越满旋转越快，并伴随轻微高能震颤）
                 poseStack.mulPose(Axis.YP.rotationDegrees(slot.spinAngle));
-                if (state.smoothChantProgress > 0.25F) {
-                    float vib = (state.smoothChantProgress - 0.25F) * 0.018F;
+                if (vibrating) {
                     poseStack.translate(
                             Mth.sin(state.animTime * 58.0F + slot.currentIndex * 3.1F) * vib,
                             0.0F,
@@ -365,9 +402,9 @@ public final class NineCalamitiesFloatingWandRenderer {
      * 在世界粒子之后绘制每根悬浮魔杖背后的微光符文能量环（与 BookburnerClientDisplay 同风格加法混合）。
      */
     public static void renderWorldHalos(RenderLevelStageEvent event) {
-        if (event.getStage() != RenderLevelStageEvent.Stage.AFTER_PARTICLES
-                || !GooseClientConfig.NINE_CALAMITIES_VFX_ENABLED.get()
-                || STATES.isEmpty()) {
+        if (STATES.isEmpty()
+                || event.getStage() != RenderLevelStageEvent.Stage.AFTER_PARTICLES
+                || !GooseClientConfig.nineCalamitiesVfxEnabled()) {
             return;
         }
         Minecraft mc = Minecraft.getInstance();
@@ -536,6 +573,7 @@ public final class NineCalamitiesFloatingWandRenderer {
             state.smoothTotalCount = Mth.lerp(countLerp, state.smoothTotalCount, presentCount);
         }
 
+        float idxLerp = 1.0F - (float) Math.exp(-dt * 11.0D);
         Iterator<WandAnimSlot> it = state.slots.values().iterator();
         while (it.hasNext()) {
             WandAnimSlot slot = it.next();
@@ -548,12 +586,20 @@ public final class NineCalamitiesFloatingWandRenderer {
                     continue;
                 }
             }
-            float idxLerp = 1.0F - (float) Math.exp(-dt * 11.0D);
             slot.currentIndex = Mth.lerp(idxLerp, slot.currentIndex, slot.targetIndex);
             slot.recoil = Math.max(0.0F, slot.recoil - dt * 3.8F);
             float spinSpeed = 34.0F + 260.0F * state.smoothChantProgress + 380.0F * slot.recoil;
             slot.spinAngle = (slot.spinAngle + spinSpeed * dt) % 360.0F;
         }
+    }
+
+    private static float computeFanAngleDeg(float index, float total) {
+        if (total <= 1.05F) {
+            return 0.0F;
+        }
+        float maxSpread = Math.min(74.0F, 20.0F * (total - 1.0F));
+        float norm = Mth.clamp((2.0F * index / (total - 1.0F)) - 1.0F, -1.0F, 1.0F);
+        return norm * maxSpread;
     }
 
     private static Vec3 computeSmoothRelativeOffset(

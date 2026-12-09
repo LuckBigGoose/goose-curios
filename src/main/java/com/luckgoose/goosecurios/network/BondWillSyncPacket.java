@@ -1,5 +1,6 @@
 package com.luckgoose.goosecurios.network;
 
+import com.luckgoose.goosecurios.client.ClientPacketHandlers;
 import com.luckgoose.goosecurios.compat.tacz.bondwill.BondWillSettings;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.FriendlyByteBuf;
@@ -10,13 +11,16 @@ import net.minecraftforge.network.NetworkEvent;
 import java.util.function.Supplier;
 
 /**
- * 邦德的意志状态同步网络包
- *
- * 用于将服务端状态同步到客户端，用于UI显示
+ * 邦德的意志状态同步网络包（协议 v31：3 个状态位 + 5 个设置位打包为单字节，零 CompoundTag 分配）。
  *
  * @author luckgoose
  */
 public class BondWillSyncPacket {
+
+    private static final int FLAG_ACTIVE = 1 << 0;
+    private static final int FLAG_EQUIPPED = 1 << 1;
+    private static final int FLAG_TIME_STOP = 1 << 2;
+    private static final int SETTINGS_SHIFT = 3;
 
     /** 蓄力进度：0.0（未蓄力）到1.0（满蓄力） */
     private final float progress;
@@ -42,65 +46,27 @@ public class BondWillSyncPacket {
     /** 时停倒计时进度：0.0（刚开始）到1.0（即将结束） */
     private final float timeStopCountdownProgress;
 
-    /** 客户端显示设置：特效开关（enableTimeStop, enableGrayScale, enableShotEffect, enableShotSound） */
-    private final CompoundTag settings;
+    /** 客户端显示设置 5-bit 位掩码 */
+    private final int settingsMask;
 
-    /**
-     * 简化构造函数：只包含基本字段
-     *
-     * @param progress 蓄力进度
-     * @param bonus 伤害加成
-     * @param maxBonus 最大加成
-     * @param active 是否隐身
-     */
     public BondWillSyncPacket(float progress, float bonus, float maxBonus, boolean active) {
         this(progress, bonus, maxBonus, active, active, 0);
     }
 
-    /**
-     * 构造函数：包含装备状态和冷却
-     *
-     * @param progress 蓄力进度
-     * @param bonus 伤害加成
-     * @param maxBonus 最大加成
-     * @param active 是否隐身
-     * @param equipped 是否装备
-     * @param cooldownTicks 冷却剩余时间
-     */
     public BondWillSyncPacket(float progress, float bonus, float maxBonus, boolean active, boolean equipped, int cooldownTicks) {
-        this(progress, bonus, maxBonus, active, equipped, cooldownTicks, false, 0.0F);
+        this(progress, bonus, maxBonus, active, equipped, cooldownTicks, false, 0.0F, BondWillSettings.DEFAULT_MASK);
     }
 
-    /**
-     * 构造函数：包含时停状态
-     *
-     * @param progress 蓄力进度
-     * @param bonus 伤害加成
-     * @param maxBonus 最大加成
-     * @param active 是否隐身
-     * @param equipped 是否装备
-     * @param cooldownTicks 冷却剩余时间
-     * @param timeStopActive 时停是否激活
-     * @param timeStopCountdownProgress 时停倒计时进度
-     */
     public BondWillSyncPacket(float progress, float bonus, float maxBonus, boolean active, boolean equipped, int cooldownTicks, boolean timeStopActive, float timeStopCountdownProgress) {
-        this(progress, bonus, maxBonus, active, equipped, cooldownTicks, timeStopActive, timeStopCountdownProgress, new CompoundTag());
+        this(progress, bonus, maxBonus, active, equipped, cooldownTicks, timeStopActive, timeStopCountdownProgress, BondWillSettings.DEFAULT_MASK);
     }
 
-    /**
-     * 完整构造函数：包含所有字段
-     *
-     * @param progress 蓄力进度
-     * @param bonus 伤害加成
-     * @param maxBonus 最大加成
-     * @param active 是否隐身
-     * @param equipped 是否装备
-     * @param cooldownTicks 冷却剩余时间
-     * @param timeStopActive 时停是否激活
-     * @param timeStopCountdownProgress 时停倒计时进度
-     * @param settings 客户端显示设置
-     */
     public BondWillSyncPacket(float progress, float bonus, float maxBonus, boolean active, boolean equipped, int cooldownTicks, boolean timeStopActive, float timeStopCountdownProgress, CompoundTag settings) {
+        this(progress, bonus, maxBonus, active, equipped, cooldownTicks, timeStopActive, timeStopCountdownProgress,
+                BondWillSettings.maskOf(settings));
+    }
+
+    public BondWillSyncPacket(float progress, float bonus, float maxBonus, boolean active, boolean equipped, int cooldownTicks, boolean timeStopActive, float timeStopCountdownProgress, int settingsMask) {
         this.progress = progress;
         this.bonus = bonus;
         this.maxBonus = maxBonus;
@@ -108,86 +74,56 @@ public class BondWillSyncPacket {
         this.equipped = equipped;
         this.cooldownTicks = cooldownTicks;
         this.timeStopActive = timeStopActive;
-        this.timeStopCountdownProgress = timeStopCountdownProgress;
-        this.settings = settings.copy();
+        this.timeStopCountdownProgress = timeStopActive ? timeStopCountdownProgress : 0.0F;
+        this.settingsMask = settingsMask & BondWillSettings.VALID_MASK;
     }
 
-    /**
-     * 序列化网络包到字节缓冲区
-     *
-     * <p>性能优化：
-     * <ul>
-     *   <li>使用VarInt压缩整数：cooldownTicks通常&lt;200，只需1-2字节</li>
-     *   <li>直接序列化布尔值：避免NBT的标签开销</li>
-     * </ul>
-     *
-     * <p>G2 修复：设置字段键名复用 {@link BondWillSettings} 常量，避免硬编码重复
-     *
-     * @param msg 网络包
-     * @param buf 字节缓冲区
-     */
+    public float progress() { return progress; }
+    public float bonus() { return bonus; }
+    public float maxBonus() { return maxBonus; }
+    public boolean active() { return active; }
+    public boolean equipped() { return equipped; }
+    public int cooldownTicks() { return cooldownTicks; }
+    public boolean timeStopActive() { return timeStopActive; }
+    public float timeStopCountdownProgress() { return timeStopCountdownProgress; }
+    public int settingsMask() { return settingsMask; }
+
     public static void encode(BondWillSyncPacket msg, FriendlyByteBuf buf) {
+        int packedFlags = (msg.active ? FLAG_ACTIVE : 0)
+                | (msg.equipped ? FLAG_EQUIPPED : 0)
+                | (msg.timeStopActive ? FLAG_TIME_STOP : 0)
+                | ((msg.settingsMask & BondWillSettings.VALID_MASK) << SETTINGS_SHIFT);
+        buf.writeByte(packedFlags);
         buf.writeFloat(msg.progress);
         buf.writeFloat(msg.bonus);
         buf.writeFloat(msg.maxBonus);
-        buf.writeBoolean(msg.active);
-        buf.writeBoolean(msg.equipped);
         buf.writeVarInt(msg.cooldownTicks);
-        buf.writeBoolean(msg.timeStopActive);
-        buf.writeFloat(msg.timeStopCountdownProgress);
-
-        CompoundTag bondWillSettings = msg.settings.contains(BondWillSettings.ROOT)
-            ? msg.settings.getCompound(BondWillSettings.ROOT)
-            : msg.settings;
-
-        buf.writeBoolean(bondWillSettings.contains(BondWillSettings.TIME_STOP_DESATURATION) ? bondWillSettings.getBoolean(BondWillSettings.TIME_STOP_DESATURATION) : true);
-        buf.writeBoolean(bondWillSettings.contains(BondWillSettings.TIME_STOP_DISTORTION) ? bondWillSettings.getBoolean(BondWillSettings.TIME_STOP_DISTORTION) : true);
-        buf.writeBoolean(bondWillSettings.contains(BondWillSettings.SHOT_SOUND) ? bondWillSettings.getBoolean(BondWillSettings.SHOT_SOUND) : true);
-        buf.writeBoolean(bondWillSettings.contains(BondWillSettings.SHOT_EFFECT) ? bondWillSettings.getBoolean(BondWillSettings.SHOT_EFFECT) : true);
-        buf.writeBoolean(bondWillSettings.contains(BondWillSettings.HITBOX_DISPLAY) ? bondWillSettings.getBoolean(BondWillSettings.HITBOX_DISPLAY) : false);
+        if (msg.timeStopActive) {
+            buf.writeFloat(msg.timeStopCountdownProgress);
+        }
     }
 
-    /**
-     * 从网络缓冲区解码数据包
-     * 
-     * 读取顺序必须与encode()严格一致
-     * 
-     * @param buf 网络缓冲区
-     * @return 解码后的数据包
-     */
     public static BondWillSyncPacket decode(FriendlyByteBuf buf) {
+        int packedFlags = buf.readUnsignedByte();
+        boolean active = (packedFlags & FLAG_ACTIVE) != 0;
+        boolean equipped = (packedFlags & FLAG_EQUIPPED) != 0;
+        boolean timeStopActive = (packedFlags & FLAG_TIME_STOP) != 0;
+        int settingsMask = (packedFlags >>> SETTINGS_SHIFT) & BondWillSettings.VALID_MASK;
         float progress = buf.readFloat();
         float bonus = buf.readFloat();
         float maxBonus = buf.readFloat();
-        boolean active = buf.readBoolean();
-        boolean equipped = buf.readBoolean();
         int cooldownTicks = buf.readVarInt();
-        boolean timeStopActive = buf.readBoolean();
-        float timeStopCountdownProgress = buf.readFloat();
-        
-        // 读取settings：与encode()中的5个布尔值对应
-        CompoundTag rootSettings = new CompoundTag();
-        CompoundTag bondWillSettings = new CompoundTag();
-        
-        bondWillSettings.putBoolean(BondWillSettings.TIME_STOP_DESATURATION, buf.readBoolean());
-        bondWillSettings.putBoolean(BondWillSettings.TIME_STOP_DISTORTION, buf.readBoolean());
-        bondWillSettings.putBoolean(BondWillSettings.SHOT_SOUND, buf.readBoolean());
-        bondWillSettings.putBoolean(BondWillSettings.SHOT_EFFECT, buf.readBoolean());
-        bondWillSettings.putBoolean(BondWillSettings.HITBOX_DISPLAY, buf.readBoolean());
-        
-        rootSettings.put(BondWillSettings.ROOT, bondWillSettings);
-        
-        return new BondWillSyncPacket(progress, bonus, maxBonus, active, equipped, cooldownTicks, timeStopActive, timeStopCountdownProgress, rootSettings);
+        float timeStopCountdownProgress = timeStopActive ? buf.readFloat() : 0.0F;
+        return new BondWillSyncPacket(progress, bonus, maxBonus, active, equipped, cooldownTicks,
+                timeStopActive, timeStopCountdownProgress, settingsMask);
     }
 
-    /**
-     * 处理网络包：在客户端执行
-     *
-     * @param msg 网络包
-     * @param ctx 网络上下文
-     */
     public static void handle(BondWillSyncPacket msg, Supplier<NetworkEvent.Context> ctx) {
-        ctx.get().enqueueWork(() -> DistExecutor.unsafeRunWhenOn(Dist.CLIENT, () -> () -> ClientPacketHandlerInvoker.invoke("handleBondWill", new Class<?>[]{float.class, float.class, float.class, boolean.class, boolean.class, int.class, boolean.class, float.class, CompoundTag.class}, msg.progress, msg.bonus, msg.maxBonus, msg.active, msg.equipped, msg.cooldownTicks, msg.timeStopActive, msg.timeStopCountdownProgress, msg.settings)));
+        ctx.get().enqueueWork(() -> DistExecutor.unsafeRunWhenOn(Dist.CLIENT, () -> () ->
+                ClientPacketHandlers.handleBondWill(
+                        msg.progress, msg.bonus, msg.maxBonus, msg.active, msg.equipped,
+                        msg.cooldownTicks, msg.timeStopActive, msg.timeStopCountdownProgress, msg.settingsMask
+                )));
         ctx.get().setPacketHandled(true);
     }
 }

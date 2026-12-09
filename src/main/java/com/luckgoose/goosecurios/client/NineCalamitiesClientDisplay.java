@@ -7,17 +7,24 @@ import com.luckgoose.goosecurios.config.NineCalamitiesConfig;
 import com.luckgoose.goosecurios.event.NineCalamitiesEventHandler;
 import com.luckgoose.goosecurios.event.NineCalamitiesVolleyManager;
 import com.luckgoose.goosecurios.init.ModItems;
+import com.mojang.blaze3d.systems.RenderSystem;
+import com.mojang.blaze3d.vertex.BufferBuilder;
+import com.mojang.blaze3d.vertex.DefaultVertexFormat;
 import com.mojang.blaze3d.vertex.PoseStack;
+import com.mojang.blaze3d.vertex.Tesselator;
+import com.mojang.blaze3d.vertex.VertexFormat;
 import net.minecraft.ChatFormatting;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.renderer.GameRenderer;
 import net.minecraft.network.chat.Component;
 import net.minecraft.util.Mth;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
 import net.minecraftforge.client.event.RenderGuiEvent;
 import net.minecraftforge.event.entity.player.ItemTooltipEvent;
+import org.joml.Matrix4f;
 
 import java.util.List;
 import java.util.Locale;
@@ -58,6 +65,18 @@ public final class NineCalamitiesClientDisplay {
     private static int popSegmentIndex = -1;
     private static float popSegmentTimer;
     private static float smoothedHudY = -1.0F;
+
+    // 20TPS 客户端 tick 快照缓存，避免 144FPS renderHud 逐帧扫描 Curios 与 9 格快捷栏
+    private static boolean hudSnapshotVisible;
+    private static int hudMaxSlots = 9;
+    private static int hudUniqueHotbarWands;
+    private static int hudReadyFloatingCount;
+    private static final int[] hudFloatingColors = new int[9];
+    private static boolean hudMainHasReadyFocus;
+    private static int hudMainColorRgb = 0xD65CFF;
+    private static long hudRemainingResTicks;
+    private static int hudCastLayers;
+    private static int hudCastDurationTicks = 1;
 
     private NineCalamitiesClientDisplay() {
     }
@@ -125,21 +144,74 @@ public final class NineCalamitiesClientDisplay {
         popSegmentIndex = -1;
         popSegmentTimer = 0.0F;
         smoothedHudY = -1.0F;
+        hudSnapshotVisible = false;
+        hudUniqueHotbarWands = 0;
+        hudReadyFloatingCount = 0;
+        hudMainHasReadyFocus = false;
+        hudRemainingResTicks = 0L;
+        hudCastLayers = 0;
     }
 
     public static void tick() {
         Minecraft mc = Minecraft.getInstance();
-        if (mc.player == null || mc.isPaused()) {
+        Player player = mc.player;
+        if (player == null || mc.isPaused()) {
             return;
         }
         if (localChantActive) {
             localChantElapsed = Math.min(Math.max(1, localChantTotalTicks) + 40.0F, localChantElapsed + 1.0F);
-            if (!mc.player.isUsingItem() && localChantElapsed > 3.0F) {
+            if (!player.isUsingItem() && localChantElapsed > 3.0F) {
                 localChantActive = false;
                 localChanneling = false;
                 localChantElapsed = 0.0F;
             }
         }
+        refreshHudSnapshot(player);
+    }
+
+    private static void refreshHudSnapshot(Player player) {
+        if (!GooseClientConfig.nineCalamitiesHudEnabled()) {
+            hudSnapshotVisible = false;
+            return;
+        }
+        ItemStack mainHand = player.getMainHandItem();
+        if (!NineCalamitiesEventHandler.isGoetyWand(mainHand)
+                || !NineCalamitiesEventHandler.hasNineCalamitiesRing(player)) {
+            hudSnapshotVisible = false;
+            return;
+        }
+        NineCalamitiesConfig.Params params = NineCalamitiesConfig.getClientParams();
+        hudMaxSlots = Mth.clamp(params.maxWands(), 1, 9);
+        hudUniqueHotbarWands = NineCalamitiesEventHandler.getWandTypeCount(player, params);
+        List<NineCalamitiesVolleyManager.ResolvedFloatingWand> floatingWands =
+                NineCalamitiesVolleyManager.collectFloatingWands(player, params);
+        int count = Math.min(hudFloatingColors.length, floatingWands.size());
+        hudReadyFloatingCount = count;
+        for (int i = 0; i < count; i++) {
+            hudFloatingColors[i] = floatingWands.get(i).spellColorRgb();
+        }
+        if (count > lastReadyFloatingCount) {
+            popSegmentIndex = Math.min(hudMaxSlots - 1, count);
+            popSegmentTimer = 1.0F;
+            hudScale = Math.max(hudScale, 1.05F);
+        }
+        lastReadyFloatingCount = count;
+
+        boolean mainReady = false;
+        int mainRgb = 0xD65CFF;
+        if (mainHand.getItem() instanceof IWand mainWand) {
+            ISpell mainSpell = mainWand.getSpell(mainHand);
+            mainRgb = NineCalamitiesVolleyManager.colorForWandAndSpell(mainWand, mainSpell);
+            mainReady = mainSpell != null && !mainWand.isOnCooldown(player, mainHand);
+        }
+        hudMainHasReadyFocus = mainReady;
+        hudMainColorRgb = mainRgb;
+
+        long rem = NineCalamitiesEventHandler.getCastBonusRemainingTicks(player);
+        hudRemainingResTicks = rem;
+        hudCastLayers = rem > 0L ? NineCalamitiesEventHandler.getActiveCastBonusLayerCount(player) : 0;
+        hudCastDurationTicks = Math.max(1, params.castBonusDurationTicks());
+        hudSnapshotVisible = true;
     }
 
     /**
@@ -173,13 +245,17 @@ public final class NineCalamitiesClientDisplay {
      * 渲染右下角极简动效 HUD（主手持魔杖且佩戴九魔·九厄时显示）。
      */
     public static void renderHud(RenderGuiEvent.Post event) {
-        Minecraft mc = Minecraft.getInstance();
-        Player player = mc.player;
-        if (player == null || mc.options.hideGui || !GooseClientConfig.NINE_CALAMITIES_HUD_ENABLED.get()) {
+        if (!hudSnapshotVisible) {
+            smoothedHudY = -1.0F;
             return;
         }
-        if (!NineCalamitiesEventHandler.isGoetyWand(player.getMainHandItem())
-                || !NineCalamitiesEventHandler.hasNineCalamitiesRing(player)) {
+        Minecraft mc = Minecraft.getInstance();
+        Player player = mc.player;
+        if (player == null || mc.options.hideGui || !GooseClientConfig.nineCalamitiesHudEnabled()) {
+            return;
+        }
+        if (!NineCalamitiesEventHandler.isGoetyWand(player.getMainHandItem())) {
+            hudSnapshotVisible = false;
             smoothedHudY = -1.0F;
             return;
         }
@@ -190,33 +266,15 @@ public final class NineCalamitiesClientDisplay {
         int height = mc.getWindow().getGuiScaledHeight();
         float partialTick = event.getPartialTick();
 
-        NineCalamitiesConfig.Params params = NineCalamitiesConfig.getClientParams();
-        int maxSlots = Mth.clamp(params.maxWands(), 1, 9);
-        int uniqueHotbarWands = NineCalamitiesEventHandler.getWandTypeCount(player, params);
-        List<NineCalamitiesVolleyManager.ResolvedFloatingWand> floatingWands =
-                NineCalamitiesVolleyManager.collectFloatingWands(player, params);
-        int readyFloatingCount = floatingWands.size();
-
-        if (readyFloatingCount > lastReadyFloatingCount) {
-            popSegmentIndex = Math.min(maxSlots - 1, readyFloatingCount);
-            popSegmentTimer = 1.0F;
-            hudScale = Math.max(hudScale, 1.05F);
-        }
-        lastReadyFloatingCount = readyFloatingCount;
-
-        ItemStack mainHand = player.getMainHandItem();
-        boolean mainHasReadyFocus = false;
-        int mainColorRgb = 0xD65CFF;
-        if (mainHand.getItem() instanceof IWand mainWand) {
-            ISpell mainSpell = mainWand.getSpell(mainHand);
-            mainColorRgb = NineCalamitiesVolleyManager.colorForWandAndSpell(mainWand, mainSpell);
-            mainHasReadyFocus = mainSpell != null && !mainWand.isOnCooldown(player, mainHand);
-        }
-
-        long remainingResTicks = NineCalamitiesEventHandler.getCastBonusRemainingTicks(player);
-        int castLayers = remainingResTicks > 0L ? NineCalamitiesEventHandler.getActiveCastBonusLayerCount(player) : 0;
+        int maxSlots = hudMaxSlots;
+        int uniqueHotbarWands = hudUniqueHotbarWands;
+        int readyFloatingCount = hudReadyFloatingCount;
+        boolean mainHasReadyFocus = hudMainHasReadyFocus;
+        int mainColorRgb = hudMainColorRgb;
+        long remainingResTicks = hudRemainingResTicks;
+        int castLayers = hudCastLayers;
         float resRatio = remainingResTicks > 0L
-                ? Mth.clamp(Math.max(0.0F, remainingResTicks - partialTick) / Math.max(1, params.castBonusDurationTicks()), 0.0F, 1.0F)
+                ? Mth.clamp(Math.max(0.0F, remainingResTicks - partialTick) / hudCastDurationTicks, 0.0F, 1.0F)
                 : 0.0F;
 
         boolean chantingNow = localChantActive && (player.isUsingItem() || localChantElapsed <= 2.0F);
@@ -229,7 +287,7 @@ public final class NineCalamitiesClientDisplay {
             }
         }
 
-        int yOffset = GooseClientConfig.NINE_CALAMITIES_HUD_Y_OFFSET.get();
+        int yOffset = GooseClientConfig.nineCalamitiesHudYOffset();
         int preferredY = height - 46 - TOTAL_HUD_H + yOffset;
         int allocatedY = BottomRightHudLayout.allocate(preferredY, TOTAL_HUD_H);
         if (smoothedHudY < 0.0F || Math.abs(allocatedY - smoothedHudY) > 64.0F) {
@@ -320,7 +378,7 @@ public final class NineCalamitiesClientDisplay {
                     }
                 } else if (i <= readyFloatingCount) {
                     // 第 1..readyFloatingCount 格：就绪悬浮副魔杖（按流派色点亮，冷却转好时格段弹跳高光）
-                    int wandRgb = floatingWands.get(i - 1).spellColorRgb();
+                    int wandRgb = hudFloatingColors[i - 1];
                     boolean popping = i == popSegmentIndex && popSegmentTimer > 0.05F;
                     int baseCol = 0xFF000000 | wandRgb;
                     int col = popping ? lerpColor(baseCol, 0xFFFFFFFF, popSegmentTimer) : baseCol;
@@ -421,15 +479,27 @@ public final class NineCalamitiesClientDisplay {
         if (width <= 0 || height <= 0) {
             return;
         }
-        if (width <= 2) {
-            graphics.fill(x, y, x + width, y + height, rightArgb);
-            return;
-        }
-        int step = Math.max(1, width / 16);
-        for (int dx = 0; dx < width; dx += step) {
-            int next = Math.min(width, dx + step);
-            float t = (dx + next) * 0.5F / width;
-            graphics.fill(x + dx, y, x + next, y + height, lerpColor(leftArgb, rightArgb, t));
+        graphics.flush();
+        Matrix4f pose = graphics.pose().last().pose();
+        int aL = (leftArgb >>> 24) & 0xFF, rL = (leftArgb >>> 16) & 0xFF, gL = (leftArgb >>> 8) & 0xFF, bL = leftArgb & 0xFF;
+        int aR = (rightArgb >>> 24) & 0xFF, rR = (rightArgb >>> 16) & 0xFF, gR = (rightArgb >>> 8) & 0xFF, bR = rightArgb & 0xFF;
+        Tesselator tess = Tesselator.getInstance();
+        BufferBuilder buf = tess.getBuilder();
+        RenderSystem.enableBlend();
+        RenderSystem.defaultBlendFunc();
+        RenderSystem.setShader(GameRenderer::getPositionColorShader);
+        try {
+            buf.begin(VertexFormat.Mode.QUADS, DefaultVertexFormat.POSITION_COLOR);
+            buf.vertex(pose, x, y + height, 0.0F).color(rL, gL, bL, aL).endVertex();
+            buf.vertex(pose, x + width, y + height, 0.0F).color(rR, gR, bR, aR).endVertex();
+            buf.vertex(pose, x + width, y, 0.0F).color(rR, gR, bR, aR).endVertex();
+            buf.vertex(pose, x, y, 0.0F).color(rL, gL, bL, aL).endVertex();
+            tess.end();
+        } finally {
+            if (buf.building()) {
+                buf.discard();
+            }
+            RenderSystem.disableBlend();
         }
     }
 

@@ -1,28 +1,49 @@
 package com.luckgoose.goosecurios.util;
 
+import com.luckgoose.goosecurios.client.ClientOnlyHooks;
+import net.minecraftforge.api.distmarker.Dist;
+import net.minecraftforge.fml.DistExecutor;
 import net.minecraftforge.fml.loading.FMLEnvironment;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-
-import java.lang.reflect.InvocationTargetException;
-import java.lang.reflect.Method;
-import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * 客户端工具类
  *
- * 提供客户端专用的辅助方法（缓存反射句柄，避免 Tooltip 每帧重复 Class.forName / getMethod）
+ * 通过 Dist-safe 函数接口桥接客户端实现，零反射、零装箱、零 ConcurrentHashMap 查询。
  *
  * @author luckgoose
  */
 public final class ClientUtils {
 
-    private static final Logger LOGGER = LoggerFactory.getLogger(ClientUtils.class);
-    private static volatile Class<?> clientHooksClass;
-    private static final Map<String, Method> HOOK_METHOD_CACHE = new ConcurrentHashMap<>();
+    public interface ClientBridge {
+        default boolean isShiftKeyDown() { return false; }
+        default int getNineCalamitiesWandTypeCount() { return 0; }
+        default double getNineCalamitiesBaseBonusPercent() { return 0.0D; }
+        default double getCyberPsychosisLuck() { return 0.0D; }
+        default int getLovinsWrathWrath() { return 0; }
+        default int getLovinsWrathCompleted() { return 0; }
+        default boolean isIaijutsuEquipped() { return false; }
+    }
+
+    private static final ClientBridge NOOP = new ClientBridge() {};
+    private static volatile ClientBridge bridge;
 
     private ClientUtils() {
+    }
+
+    private static ClientBridge bridge() {
+        ClientBridge current = bridge;
+        if (current != null) {
+            return current;
+        }
+        ClientBridge resolved = NOOP;
+        if (FMLEnvironment.dist != null && FMLEnvironment.dist.isClient()) {
+            ClientBridge clientBridge = DistExecutor.unsafeCallWhenOn(Dist.CLIENT, () -> () -> ClientOnlyHooks.BRIDGE);
+            if (clientBridge != null) {
+                resolved = clientBridge;
+            }
+        }
+        bridge = resolved;
+        return resolved;
     }
 
     /**
@@ -33,61 +54,30 @@ public final class ClientUtils {
      * @return Shift键是否按下
      */
     public static boolean isShiftKeyDown() {
-        return invokeBoolean("isShiftKeyDown", false);
+        return bridge().isShiftKeyDown();
     }
 
     public static int getNineCalamitiesWandTypeCount() {
-        return invokeInt("getNineCalamitiesWandTypeCount", 0);
+        return bridge().getNineCalamitiesWandTypeCount();
     }
 
     public static double getNineCalamitiesBaseBonusPercent() {
-        return invokeDouble("getNineCalamitiesBaseBonusPercent", 0.0D);
+        return bridge().getNineCalamitiesBaseBonusPercent();
     }
 
     public static double getCyberPsychosisLuck() {
-        return invokeDouble("getCyberPsychosisLuck", 0.0D);
+        return bridge().getCyberPsychosisLuck();
     }
 
-    public static int getLovinsWrathWrath() { return invokeInt("getLovinsWrathWrath", 0); }
-    public static int getLovinsWrathCompleted() { return invokeInt("getLovinsWrathCompleted", 0); }
-    public static boolean isIaijutsuEquipped() { return invokeBoolean("isIaijutsuEquipped", false); }
-
-    private static boolean invokeBoolean(String methodName, boolean fallback) {
-        Object result = invokeClientHook(methodName);
-        return result instanceof Boolean value ? value : fallback;
+    public static int getLovinsWrathWrath() {
+        return bridge().getLovinsWrathWrath();
     }
 
-    private static int invokeInt(String methodName, int fallback) {
-        Object result = invokeClientHook(methodName);
-        return result instanceof Integer value ? value : fallback;
+    public static int getLovinsWrathCompleted() {
+        return bridge().getLovinsWrathCompleted();
     }
 
-    private static double invokeDouble(String methodName, double fallback) {
-        Object result = invokeClientHook(methodName);
-        return result instanceof Double value ? value : fallback;
-    }
-
-    private static Object invokeClientHook(String methodName) {
-        if (!FMLEnvironment.dist.isClient()) {
-            return null;
-        }
-        try {
-            Method method = HOOK_METHOD_CACHE.computeIfAbsent(methodName, name -> {
-                try {
-                    Class<?> type = clientHooksClass;
-                    if (type == null) {
-                        type = Class.forName("com.luckgoose.goosecurios.client.ClientOnlyHooks");
-                        clientHooksClass = type;
-                    }
-                    return type.getMethod(name);
-                } catch (ClassNotFoundException | NoSuchMethodException e) {
-                    throw new IllegalStateException("Failed to resolve client hook " + name, e);
-                }
-            });
-            return method.invoke(null);
-        } catch (IllegalAccessException | InvocationTargetException | RuntimeException e) {
-            LOGGER.warn("Failed to invoke client hook {}; falling back to default value", methodName, e);
-            return null;
-        }
+    public static boolean isIaijutsuEquipped() {
+        return bridge().isIaijutsuEquipped();
     }
 }

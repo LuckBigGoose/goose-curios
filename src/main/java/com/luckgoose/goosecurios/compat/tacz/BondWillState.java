@@ -40,7 +40,64 @@ public class BondWillState {
     }
 
     public static boolean consumeEquipmentRefresh(UUID uuid) {
-        return EQUIPMENT_REFRESHES.remove(uuid);
+        return !EQUIPMENT_REFRESHES.isEmpty() && EQUIPMENT_REFRESHES.remove(uuid);
+    }
+
+    private static final Set<UUID> SETTINGS_REFRESHES = ConcurrentHashMap.newKeySet();
+    private static final ConcurrentMap<UUID, Integer> CACHED_SETTINGS_MASK = new ConcurrentHashMap<>();
+    private static final ConcurrentMap<UUID, SyncSnapshot> LAST_SENT_SYNC = new ConcurrentHashMap<>();
+
+    public record SyncSnapshot(
+            int progressBits,
+            int bonusBits,
+            int maxBonusBits,
+            int packedFlagsAndSettings,
+            int cooldownTicks,
+            int timeStopProgressBits
+    ) {}
+
+    public static void requestSettingsRefresh(UUID uuid) {
+        SETTINGS_REFRESHES.add(uuid);
+    }
+
+    public static boolean consumeSettingsRefresh(UUID uuid) {
+        return !SETTINGS_REFRESHES.isEmpty() && SETTINGS_REFRESHES.remove(uuid);
+    }
+
+    public static int getCachedSettingsMask(UUID uuid, int fallback) {
+        Integer mask = CACHED_SETTINGS_MASK.get(uuid);
+        return mask != null ? mask : fallback;
+    }
+
+    public static void setCachedSettingsMask(UUID uuid, int mask) {
+        CACHED_SETTINGS_MASK.put(uuid, mask);
+    }
+
+    public static boolean shouldSendSync(UUID uuid, SyncSnapshot snapshot, boolean force) {
+        if (force) {
+            LAST_SENT_SYNC.put(uuid, snapshot);
+            return true;
+        }
+        SyncSnapshot prev = LAST_SENT_SYNC.get(uuid);
+        if (snapshot.equals(prev)) {
+            return false;
+        }
+        LAST_SENT_SYNC.put(uuid, snapshot);
+        return true;
+    }
+
+    public static void clearSyncCache(UUID uuid) {
+        LAST_SENT_SYNC.remove(uuid);
+    }
+
+    public static boolean hasAnyEquipped() {
+        return !EQUIPPED_COUNTS.isEmpty();
+    }
+
+    public static boolean hasAnyActiveState(UUID uuid) {
+        return (!CLOAKED_SYNCED.isEmpty() && CLOAKED_SYNCED.contains(uuid))
+                || (!BONUSES.isEmpty() && BONUSES.containsKey(uuid))
+                || (!LAST_BONUS_TICKS.isEmpty() && LAST_BONUS_TICKS.containsKey(uuid));
     }
     
     /** 伤害加成：玩家UUID → 加成百分比(0.0-1.0) */
@@ -74,11 +131,11 @@ public class BondWillState {
     }
 
     public static boolean clearCloakSynced(UUID uuid) {
-        return CLOAKED_SYNCED.remove(uuid);
+        return !CLOAKED_SYNCED.isEmpty() && CLOAKED_SYNCED.remove(uuid);
     }
 
     public static boolean isCloakSynced(UUID uuid) {
-        return CLOAKED_SYNCED.contains(uuid);
+        return !CLOAKED_SYNCED.isEmpty() && CLOAKED_SYNCED.contains(uuid);
     }
 
     public static void schedulePendingExposed(UUID uuid, long combatVersion, int triggerTick) {
@@ -86,6 +143,9 @@ public class BondWillState {
     }
 
     public static boolean consumeDuePendingExposed(UUID uuid, int currentTick) {
+        if (PENDING_EXPOSED.isEmpty()) {
+            return false;
+        }
         PendingExposed pending = PENDING_EXPOSED.get(uuid);
         if (pending == null || currentTick < pending.triggerTick()) {
             return false;
@@ -170,7 +230,7 @@ public class BondWillState {
     public static boolean isOutOfCombat(UUID uuid, int currentTick) {
         int lastCombat = getLastCombatTick(uuid);
         long elapsed = (long) currentTick - lastCombat;
-        return elapsed > BondWillConfig.OUT_OF_COMBAT_TICKS.get();
+        return elapsed > BondWillConfig.Params.fromConfig().outOfCombatTicks();
     }
 
     /**
@@ -186,7 +246,7 @@ public class BondWillState {
     public static int getCooldownTicks(UUID uuid, int currentTick) {
         int lastCombat = getLastCombatTick(uuid);
         long elapsed = (long) currentTick - lastCombat;
-        long remaining = BondWillConfig.OUT_OF_COMBAT_TICKS.get() - elapsed + 1;
+        long remaining = BondWillConfig.Params.fromConfig().outOfCombatTicks() - elapsed + 1;
         return (int) Math.max(0, Math.min(remaining, Integer.MAX_VALUE));
     }
 
@@ -238,7 +298,7 @@ public class BondWillState {
      * @return 加成进度（0.0到1.0）
      */
     public static double getProgress(UUID uuid) {
-        double max = BondWillConfig.MAX_BONUS.get();
+        double max = BondWillConfig.Params.fromConfig().maxBonus();
         return max <= 0.0D ? 0.0D : Math.min(1.0D, getBonus(uuid) / max);
     }
 
@@ -247,21 +307,24 @@ public class BondWillState {
      * 每20tick增加一次，支持跳帧，使用原子操作保证线程安全
      */
     public static double tickBonus(UUID uuid, int currentTick) {
-        int lastTick = LAST_BONUS_TICKS.computeIfAbsent(uuid, k -> currentTick);
-        
+        Integer existingTick = LAST_BONUS_TICKS.get(uuid);
+        if (existingTick == null) {
+            LAST_BONUS_TICKS.put(uuid, currentTick);
+            return getBonus(uuid);
+        }
+        int lastTick = existingTick;
         if (lastTick == currentTick) {
             return getBonus(uuid);
         }
-        
         if (currentTick - lastTick >= 20) {
             int steps = (currentTick - lastTick) / 20;
-            
-            double newBonus = BONUSES.compute(uuid, (k, oldBonus) -> {
-                double current = oldBonus != null ? oldBonus : 0.0;
-                return Math.min(current + BondWillConfig.BONUS_PER_SECOND.get() * steps, 
-                              BondWillConfig.MAX_BONUS.get());
-            });
-            
+            BondWillConfig.Params cfg = BondWillConfig.Params.fromConfig();
+            double perSecond = cfg.bonusPerSecond();
+            double maxBonus = cfg.maxBonus();
+            Double prev = BONUSES.get(uuid);
+            double current = prev != null ? prev : 0.0D;
+            double newBonus = Math.min(current + perSecond * steps, maxBonus);
+            BONUSES.put(uuid, newBonus);
             LAST_BONUS_TICKS.put(uuid, lastTick + steps * 20);
             return newBonus;
         }
@@ -407,6 +470,9 @@ public class BondWillState {
         LAST_DAMAGE_DEALT_TICKS.remove(uuid);
         EQUIPMENT_REFRESHES.remove(uuid);
         COMBAT_VERSIONS.remove(uuid);
+        SETTINGS_REFRESHES.remove(uuid);
+        CACHED_SETTINGS_MASK.remove(uuid);
+        LAST_SENT_SYNC.remove(uuid);
         SHOT_CONTEXTS.remove(uuid);
         CLOAKED_SYNCED.remove(uuid);
         PENDING_EXPOSED.remove(uuid);
@@ -416,6 +482,9 @@ public class BondWillState {
     public static void clearAll() {
         EQUIPPED_COUNTS.clear();
         EQUIPMENT_REFRESHES.clear();
+        SETTINGS_REFRESHES.clear();
+        CACHED_SETTINGS_MASK.clear();
+        LAST_SENT_SYNC.clear();
         BONUSES.clear();
         LAST_BONUS_TICKS.clear();
         LAST_DAMAGE_DEALT_TICKS.clear();
@@ -442,8 +511,11 @@ public class BondWillState {
         COMBAT_VERSIONS.keySet().removeIf(uuid ->
                 !LAST_DAMAGE_DEALT_TICKS.containsKey(uuid) && !SHOT_CONTEXTS.containsKey(uuid));
         
-        // 清理没有装备但仍有数据的UUID（玩家已卸下装备）
+        // 清理没有装备但仍有数据的UUID（玩家已卸下装备或假人未触发登出）
         BONUSES.keySet().removeIf(uuid -> !EQUIPPED_COUNTS.containsKey(uuid));
+        CACHED_SETTINGS_MASK.keySet().removeIf(uuid -> !EQUIPPED_COUNTS.containsKey(uuid));
+        LAST_SENT_SYNC.keySet().removeIf(uuid -> !EQUIPPED_COUNTS.containsKey(uuid));
+        SETTINGS_REFRESHES.removeIf(uuid -> !EQUIPPED_COUNTS.containsKey(uuid));
     }
 
     /** 清理已经不可能继续命中的射击上下文。 */

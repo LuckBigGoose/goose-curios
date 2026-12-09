@@ -15,6 +15,8 @@ import com.luckgoose.goosecurios.network.CurioConfigSyncPacket;
 import com.luckgoose.goosecurios.network.ModNetwork;
 import com.luckgoose.goosecurios.network.NineCalamitiesCastBonusSyncPacket;
 import com.luckgoose.goosecurios.network.ShortStatusMessagePacket;
+import com.luckgoose.goosecurios.util.CurioPresenceIndex;
+import com.luckgoose.goosecurios.util.EntityPersistentDataPeek;
 import net.minecraft.ChatFormatting;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.nbt.CompoundTag;
@@ -128,9 +130,9 @@ public class NineCalamitiesEventHandler {
     /** 追踪副魔杖生成的实体（投射物、法术云、召唤物等）的伤害倍率与批次号。 */
     private final Map<UUID, SecondaryEntityTag> trackedSecondaryEntities = new ConcurrentHashMap<>();
 
-    /** 记录每个（攻击者, 受害者）对最近一次被九魔·九厄齐射命中的来源批次，用于跨魔杖无敌帧隔离。 */
+    /** 记录每个受害者最近一次被各攻击者九魔·九厄齐射命中的来源批次，按 victimUuid 主键索引实现 O(1) 离场清理。 */
     private static final UUID DEFAULT_ATTACKER_KEY = new UUID(0L, 0L);
-    private final Map<VictimAttackerKey, LastVolleyHit> lastVolleyHitByVictim = new ConcurrentHashMap<>();
+    private final Map<UUID, VictimVolleyHits> lastVolleyHitByVictim = new ConcurrentHashMap<>();
 
     /** 联合齐射中批处理施法共振同步的脏标记（防止一次齐射发多次同步包）。 */
     private static final Set<UUID> DIRTY_CAST_BONUS_SYNC = ConcurrentHashMap.newKeySet();
@@ -144,10 +146,50 @@ public class NineCalamitiesEventHandler {
     record SecondaryEntityTag(UUID casterUuid, float damageScale, long castNonce) {
     }
 
-    private record VictimAttackerKey(UUID attackerUuid, UUID victimUuid) {
+    private record LastVolleyHit(long gameTime, long sourceKey) {
     }
 
-    private record LastVolleyHit(long gameTime, long sourceKey) {
+    /** 绝大多数受害者仅被 1 名施法者攻击，单槽内联存储避免二级 Map 分配；多人同打时自动升级。 */
+    private static final class VictimVolleyHits {
+        UUID singleAttacker;
+        long singleGameTime;
+        long singleSourceKey;
+        long latestGameTime;
+        @Nullable
+        Map<UUID, LastVolleyHit> multi;
+
+        VictimVolleyHits(UUID attacker, long gameTime, long sourceKey) {
+            this.singleAttacker = attacker;
+            this.singleGameTime = gameTime;
+            this.singleSourceKey = sourceKey;
+            this.latestGameTime = gameTime;
+        }
+
+        boolean shouldResetInvul(UUID attacker, long gameTime, long sourceKey) {
+            if (multi == null) {
+                return singleAttacker.equals(attacker)
+                        && (gameTime - singleGameTime) <= 20L
+                        && singleSourceKey != sourceKey;
+            }
+            LastVolleyHit prev = multi.get(attacker);
+            return prev != null && (gameTime - prev.gameTime()) <= 20L && prev.sourceKey() != sourceKey;
+        }
+
+        void put(UUID attacker, long gameTime, long sourceKey) {
+            if (gameTime > latestGameTime) {
+                latestGameTime = gameTime;
+            }
+            if (multi == null) {
+                if (singleAttacker.equals(attacker)) {
+                    singleGameTime = gameTime;
+                    singleSourceKey = sourceKey;
+                    return;
+                }
+                multi = new ConcurrentHashMap<>(4);
+                multi.put(singleAttacker, new LastVolleyHit(singleGameTime, singleSourceKey));
+            }
+            multi.put(attacker, new LastVolleyHit(gameTime, sourceKey));
+        }
     }
 
     // ==================== 玩家同步与弹射物追踪 ====================
@@ -155,6 +197,7 @@ public class NineCalamitiesEventHandler {
     @SubscribeEvent
     public void onPlayerLoggedIn(PlayerEvent.PlayerLoggedInEvent event) {
         if (event.getEntity() instanceof ServerPlayer serverPlayer && serverPlayer.connection != null) {
+            NineCalamitiesVolleyManager.clearPlayer(serverPlayer.getUUID());
             CurioConfigSyncPacket.sendTo(serverPlayer);
             syncActiveCastBonusIfPresent(serverPlayer);
         }
@@ -163,6 +206,8 @@ public class NineCalamitiesEventHandler {
     @SubscribeEvent
     public void onPlayerChangedDimension(PlayerEvent.PlayerChangedDimensionEvent event) {
         if (event.getEntity() instanceof ServerPlayer serverPlayer && serverPlayer.connection != null) {
+            // 客户端切维度会通过 LevelEvent.Unload 清空浮空法杖状态，必须重置服务端增量同步指纹以触发全量重发
+            NineCalamitiesVolleyManager.clearPlayer(serverPlayer.getUUID());
             CurioConfigSyncPacket.sendTo(serverPlayer);
             syncActiveCastBonusIfPresent(serverPlayer);
         }
@@ -171,6 +216,7 @@ public class NineCalamitiesEventHandler {
     @SubscribeEvent
     public void onPlayerRespawn(PlayerEvent.PlayerRespawnEvent event) {
         if (event.getEntity() instanceof ServerPlayer serverPlayer && serverPlayer.connection != null) {
+            NineCalamitiesVolleyManager.clearPlayer(serverPlayer.getUUID());
             CurioConfigSyncPacket.sendTo(serverPlayer);
             syncActiveCastBonusIfPresent(serverPlayer);
         }
@@ -220,7 +266,7 @@ public class NineCalamitiesEventHandler {
 
     @SubscribeEvent
     public void onAttackEntity(AttackEntityEvent event) {
-        if (!event.getEntity().level().isClientSide()) {
+        if (!event.getEntity().level().isClientSide() && !lastRightClick.isEmpty()) {
             lastRightClick.remove(event.getEntity().getUUID());
         }
     }
@@ -240,8 +286,10 @@ public class NineCalamitiesEventHandler {
             tagSecondaryEntity(entity, secCtx.casterUuid(), secCtx.damageScale(), secCtx.castNonce());
             if (entity instanceof Projectile projectile) {
                 trackedProjectiles.put(projectile.getUUID(), true);
-                Player caster = event.getLevel().getPlayerByUUID(secCtx.casterUuid());
-                if (caster != null) {
+                Player caster = event.getLevel() instanceof net.minecraft.server.level.ServerLevel sl && sl.getServer() != null
+                        ? sl.getServer().getPlayerList().getPlayer(secCtx.casterUuid())
+                        : event.getLevel().getPlayerByUUID(secCtx.casterUuid());
+                if (caster != null && caster.level() == event.getLevel()) {
                     NineCalamitiesVolleyManager.relocateProjectileToFloatingWand(projectile, caster, secCtx);
                 }
             }
@@ -268,12 +316,22 @@ public class NineCalamitiesEventHandler {
     @SubscribeEvent
     public void onEntityLeaveLevel(EntityLeaveLevelEvent event) {
         if (!event.getLevel().isClientSide()) {
+            boolean needProj = !trackedProjectiles.isEmpty() && event.getEntity() instanceof Projectile;
+            boolean needSec = !trackedSecondaryEntities.isEmpty();
+            boolean needVolley = !lastVolleyHitByVictim.isEmpty();
+            if (!needProj && !needSec && !needVolley) {
+                return;
+            }
             UUID uuid = event.getEntity().getUUID();
-            if (event.getEntity() instanceof Projectile) {
+            if (needProj) {
                 trackedProjectiles.remove(uuid);
             }
-            trackedSecondaryEntities.remove(uuid);
-            lastVolleyHitByVictim.keySet().removeIf(k -> k.victimUuid().equals(uuid) || k.attackerUuid().equals(uuid));
+            if (needSec) {
+                trackedSecondaryEntities.remove(uuid);
+            }
+            if (needVolley) {
+                lastVolleyHitByVictim.remove(uuid);
+            }
         }
     }
 
@@ -314,19 +372,22 @@ public class NineCalamitiesEventHandler {
         if (entity == null || entity instanceof Player) {
             return null;
         }
-        UUID uuid = entity.getUUID();
-        if (uuid != null) {
-            SecondaryEntityTag cached = trackedSecondaryEntities.get(uuid);
-            if (cached != null) {
-                return cached;
+        if (!trackedSecondaryEntities.isEmpty()) {
+            UUID uuid = entity.getUUID();
+            if (uuid != null) {
+                SecondaryEntityTag cached = trackedSecondaryEntities.get(uuid);
+                if (cached != null) {
+                    return cached;
+                }
             }
         }
-        CompoundTag data = entity.getPersistentData();
+        CompoundTag data = EntityPersistentDataPeek.peek(entity);
         if (data != null && data.contains(SECONDARY_DAMAGE_SCALE_TAG)) {
             float scale = data.getFloat(SECONDARY_DAMAGE_SCALE_TAG);
             long nonce = data.getLong(SECONDARY_CAST_NONCE_TAG);
             UUID caster = data.hasUUID(SECONDARY_CASTER_UUID_TAG) ? data.getUUID(SECONDARY_CASTER_UUID_TAG) : null;
             SecondaryEntityTag tag = new SecondaryEntityTag(caster, scale, nonce);
+            UUID uuid = entity.getUUID();
             if (uuid != null) {
                 trackedSecondaryEntities.put(uuid, tag);
             }
@@ -372,21 +433,19 @@ public class NineCalamitiesEventHandler {
             return;
         }
         if (lastVolleyHitByVictim.size() > 2048) {
-            lastVolleyHitByVictim.entrySet().removeIf(e -> (gameTime - e.getValue().gameTime()) > 40L);
+            lastVolleyHitByVictim.entrySet().removeIf(e -> (gameTime - e.getValue().latestGameTime) > 40L);
         }
-        VictimAttackerKey key = new VictimAttackerKey(
-                attackerUuid != null ? attackerUuid : DEFAULT_ATTACKER_KEY,
-                victim.getUUID()
-        );
-        if (victim.invulnerableTime <= 10) {
-            lastVolleyHitByVictim.put(key, new LastVolleyHit(gameTime, sourceKey));
+        UUID attacker = attackerUuid != null ? attackerUuid : DEFAULT_ATTACKER_KEY;
+        UUID victimId = victim.getUUID();
+        VictimVolleyHits hits = lastVolleyHitByVictim.get(victimId);
+        if (hits == null) {
+            lastVolleyHitByVictim.put(victimId, new VictimVolleyHits(attacker, gameTime, sourceKey));
             return;
         }
-        LastVolleyHit prev = lastVolleyHitByVictim.get(key);
-        if (prev != null && (gameTime - prev.gameTime()) <= 20L && prev.sourceKey() != sourceKey) {
+        if (victim.invulnerableTime > 10 && hits.shouldResetInvul(attacker, gameTime, sourceKey)) {
             victim.invulnerableTime = 0;
         }
-        lastVolleyHitByVictim.put(key, new LastVolleyHit(gameTime, sourceKey));
+        hits.put(attacker, gameTime, sourceKey);
     }
 
     static long resolveVolleyHitSourceKey(DamageSource source, @Nullable SecondaryEntityTag secTag) {
@@ -452,20 +511,19 @@ public class NineCalamitiesEventHandler {
      * @return 是否为 Irons Spells 的伤害
      */
     private static boolean isIronsSpellsDamage(DamageSource source) {
-        if (IronsCompat.isLoaded() && IronsCompat.isIronsSpellDamage(source)) {
-            return true;
+        if (IronsCompat.isLoaded()) {
+            return IronsCompat.isIronsSpellDamage(source);
         }
-        // 检查伤害类型的注册名是否来自 irons_spellbooks
+        // 未加载 Iron's Spells 时走纯注册表回退（供无 Iron's Spells 测试或自定义伤害类型兼容）
         ResourceLocation damageTypeLocation = source.typeHolder() == null ? null
                 : source.typeHolder().unwrapKey()
                 .map(key -> key.location())
                 .orElse(null);
-        
+
         if (damageTypeLocation != null && "irons_spellbooks".equals(damageTypeLocation.getNamespace())) {
             return true;
         }
-        
-        // 检查直接伤害实体是否来自 irons_spellbooks
+
         Entity directEntity = source.getDirectEntity();
         if (directEntity != null) {
             ResourceLocation entityType = BuiltInRegistries.ENTITY_TYPE.getKey(directEntity.getType());
@@ -473,7 +531,7 @@ public class NineCalamitiesEventHandler {
                 return true;
             }
         }
-        
+
         return false;
     }
 
@@ -666,36 +724,32 @@ public class NineCalamitiesEventHandler {
             return;
         }
 
-        List<String> previousTypes = getCastBonusTypes(player);
-        long previousUntil = player.getPersistentData().getLong(CAST_BONUS_UNTIL);
-        List<SpellType> matchedSpellTypes = getMatchingSpellTypes(stack, spell);
-        if (matchedSpellTypes.isEmpty()) {
+        SpellType matchedSpellType = getMatchingSpellType(stack, spell);
+        if (matchedSpellType == null) {
             return;
         }
 
         long gameTime = player.level().getGameTime();
+        long previousUntil = player.getPersistentData().getLong(CAST_BONUS_UNTIL);
+        List<String> types = getCastBonusTypes(player);
+        boolean typesChanged = addCastBonusTypeIfAbsent(player, types, matchedSpellType);
+
         NineCalamitiesConfig.Params params = NineCalamitiesConfig.Params.fromConfig();
-        
-        for (SpellType spellType : matchedSpellTypes) {
-            addCastBonusType(player, spellType);
-        }
-        
         long until = gameTime + params.castBonusDurationTicks();
         player.getPersistentData().putLong(CAST_BONUS_UNTIL, until);
-        List<String> currentTypes = getCastBonusTypes(player);
         // 成就：施法共振达到 3 层（流派变化时检查，避免持续施法每 tick 触发）
-        if (!previousTypes.equals(currentTypes)) {
-            if (currentTypes.size() >= 3) {
+        if (typesChanged) {
+            if (types.size() >= 3) {
                 GooseAdvancements.trigger(player, GooseAdvancements.NINE_RESONANCE);
             }
             checkNineWands(player, getWandTypeCount(player, params), params);
         }
-        if (!shouldSyncCastBonus(gameTime, previousUntil, previousTypes, currentTypes, forceSync)) {
+        if (!(forceSync || typesChanged || previousUntil <= gameTime || gameTime % 10L == 0L)) {
             return;
         }
-        
+
         long version = nextCastBonusVersion(player);
-        syncCastBonusToClient(player, until, currentTypes, version);
+        syncCastBonusToClient(player, until, types, version);
     }
 
     /**
@@ -705,26 +759,23 @@ public class NineCalamitiesEventHandler {
         if (player == null || spell == null || !isWand(wandStack) || !hasRing(player)) {
             return;
         }
-        List<String> previousTypes = getCastBonusTypes(player);
-        List<SpellType> matchedSpellTypes = getMatchingSpellTypes(wandStack, spell);
-        if (matchedSpellTypes.isEmpty()) {
+        SpellType matchedSpellType = getMatchingSpellType(wandStack, spell);
+        if (matchedSpellType == null) {
             return;
         }
         long gameTime = player.level().getGameTime();
         NineCalamitiesConfig.Params params = NineCalamitiesConfig.Params.fromConfig();
-        for (SpellType spellType : matchedSpellTypes) {
-            addCastBonusType(player, spellType);
-        }
+        List<String> types = getCastBonusTypes(player);
+        boolean typesChanged = addCastBonusTypeIfAbsent(player, types, matchedSpellType);
         long until = gameTime + params.castBonusDurationTicks();
         player.getPersistentData().putLong(CAST_BONUS_UNTIL, until);
-        List<String> currentTypes = getCastBonusTypes(player);
-        if (!previousTypes.equals(currentTypes)) {
-            if (currentTypes.size() >= 3) {
+        if (typesChanged) {
+            if (types.size() >= 3) {
                 GooseAdvancements.trigger(player, GooseAdvancements.NINE_RESONANCE);
             }
             checkNineWands(player, getWandTypeCount(player, params), params);
         }
-        if (forceSync || !previousTypes.equals(currentTypes) || gameTime % 10L == 0L) {
+        if (forceSync || typesChanged || gameTime % 10L == 0L) {
             DIRTY_CAST_BONUS_SYNC.add(player.getUUID());
         }
     }
@@ -781,6 +832,18 @@ public class NineCalamitiesEventHandler {
      * @return 是否装备戒指
      */
     public static boolean hasNineCalamitiesRing(Player player) {
+        if (player == null) {
+            return false;
+        }
+        if (player instanceof ServerPlayer serverPlayer && (serverPlayer.level() == null || !serverPlayer.level().isClientSide())) {
+            Boolean cached = CurioPresenceIndex.getCachedServerPlayerBit(serverPlayer.getUUID(), CurioPresenceIndex.BIT_NINE_CALAMITIES);
+            if (cached != null) {
+                return cached;
+            }
+            if (serverPlayer.connection != null) {
+                return CurioPresenceIndex.isServerPlayerEquipped(serverPlayer, CurioPresenceIndex.BIT_NINE_CALAMITIES);
+            }
+        }
         return top.theillusivec4.curios.api.CuriosApi.getCuriosInventory(player)
                 .map(handler -> handler.findFirstCurio(ModItems.NINE_DEMONS_NINE_CALAMITIES.get()).isPresent())
                 .orElse(false);
@@ -965,30 +1028,14 @@ public class NineCalamitiesEventHandler {
 
     // ==================== 匹配逻辑 ====================
     
-    /**
-     * 获取匹配的法术类型（魔杖流派与施法流派必须一致）
-     */
-    private static List<SpellType> getMatchingSpellTypes(ItemStack wandStack, ISpell spell) {
-        List<SpellType> matchedSpellTypes = new ArrayList<>();
+    @Nullable
+    private static SpellType getMatchingSpellType(ItemStack wandStack, ISpell spell) {
         SpellType castSpellType = spell.getSpellType();
-        if (castSpellType == null) {
-            return matchedSpellTypes;
+        if (castSpellType == null || !(wandStack.getItem() instanceof IWand wand)) {
+            return null;
         }
-        
-        // 获取魔杖本身的流派（不是聚晶的流派）
-        if (!(wandStack.getItem() instanceof IWand wand)) {
-            return matchedSpellTypes;
-        }
-        
-        // 检查魔杖的流派类型
         SpellType wandSpellType = wand.getSpellType();
-        
-        // 只有当魔杖流派与施法流派一致时才匹配
-        if (wandSpellType != null && wandSpellType == castSpellType) {
-            matchedSpellTypes.add(castSpellType);
-        }
-        
-        return matchedSpellTypes;
+        return (wandSpellType != null && wandSpellType == castSpellType) ? castSpellType : null;
     }
 
     // ==================== 伤害来源解析 ====================
@@ -1026,14 +1073,14 @@ public class NineCalamitiesEventHandler {
 
     // ==================== 施法加成数据管理 ====================
     
-    private static void addCastBonusType(Player player, SpellType spellType) {
-        List<String> types = getCastBonusTypes(player);
+    private static boolean addCastBonusTypeIfAbsent(Player player, List<String> types, SpellType spellType) {
         String key = getSpellTypeKey(spellType);
-        // 防止同一流派多次叠加：只添加一次
-        if (!types.contains(key)) {
-            types.add(key);
+        if (types.contains(key)) {
+            return false;
         }
+        types.add(key);
         setCastBonusTypes(player, types);
+        return true;
     }
 
     private static String getSpellTypeKey(SpellType spellType) {

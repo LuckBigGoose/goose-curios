@@ -21,7 +21,7 @@ import java.util.Optional;
  */
 public class ModNetwork {
 
-    private static final String PROTOCOL_VERSION = "30";
+    private static final String PROTOCOL_VERSION = "31";
     private static final Logger LOGGER = LoggerFactory.getLogger(ModNetwork.class);
 
     public static final SimpleChannel CHANNEL = NetworkRegistry.newSimpleChannel(

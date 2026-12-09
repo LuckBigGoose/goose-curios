@@ -1,5 +1,6 @@
 package com.luckgoose.goosecurios.network;
 
+import com.luckgoose.goosecurios.client.ClientPacketHandlers;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraftforge.api.distmarker.Dist;
 import net.minecraftforge.fml.DistExecutor;
@@ -41,11 +42,12 @@ public record PlaybookFxPacket(
         GRAND_FINALE,
         FATIGUE_BUZZ,
         FINALE_MASK_FLIP,
-        FINALE_RETRACT
+        FINALE_RETRACT;
+        static final Kind[] VALUES = values();
     }
 
     public static void encode(PlaybookFxPacket msg, FriendlyByteBuf buf) {
-        buf.writeEnum(msg.kind);
+        buf.writeByte(msg.kind.ordinal());
         buf.writeDouble(msg.x);
         buf.writeDouble(msg.y);
         buf.writeDouble(msg.z);
@@ -57,8 +59,9 @@ public record PlaybookFxPacket(
     }
 
     public static PlaybookFxPacket decode(FriendlyByteBuf buf) {
+        int ord = Math.max(0, Math.min(Kind.VALUES.length - 1, buf.readUnsignedByte()));
         return new PlaybookFxPacket(
-                buf.readEnum(Kind.class),
+                Kind.VALUES[ord],
                 buf.readDouble(),
                 buf.readDouble(),
                 buf.readDouble(),
@@ -72,11 +75,8 @@ public record PlaybookFxPacket(
 
     public static void handle(PlaybookFxPacket msg, Supplier<NetworkEvent.Context> ctxSupplier) {
         NetworkEvent.Context ctx = ctxSupplier.get();
-        ctx.enqueueWork(() -> DistExecutor.unsafeRunWhenOn(Dist.CLIENT, () -> () -> ClientPacketHandlerInvoker.invoke(
-                "handlePlaybookFx",
-                new Class<?>[]{PlaybookFxPacket.class},
-                msg
-        )));
+        ctx.enqueueWork(() -> DistExecutor.unsafeRunWhenOn(Dist.CLIENT, () -> () ->
+                ClientPacketHandlers.handlePlaybookFx(msg)));
         ctx.setPacketHandled(true);
     }
 }

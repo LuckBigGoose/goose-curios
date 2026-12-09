@@ -110,6 +110,7 @@ public class ClientForgeEvents {
         // UndertakerClientDisplay.tick();
         // GunWitchsReceiverClientDisplay.tick();
         PlaybookClientDisplay.tick();
+        PlaybookMaskTransformClient.tick();
         NineCalamitiesFloatingWandRenderer.tick();
         NineCalamitiesClientDisplay.tick();
     }
@@ -168,22 +169,24 @@ public class ClientForgeEvents {
 
     @SubscribeEvent
     public static void onRenderLevel(RenderLevelStageEvent event) {
-        if (event.getStage() == RenderLevelStageEvent.Stage.AFTER_LEVEL) {
+        RenderLevelStageEvent.Stage stage = event.getStage();
+        if (stage == RenderLevelStageEvent.Stage.AFTER_PARTICLES) {
+            BondWillImpactEffects.renderWorld(event);
+            IaijutsuVfxRenderer.renderWorld(event);
+            BookburnerClientDisplay.renderWorld(event);
+            PlaybookClientDisplay.renderWorld(event);
+            PlaybookFinaleFeedback.onRenderLevel(event);
+            NineCalamitiesFloatingWandRenderer.renderWorldHalos(event);
+        } else if (stage == RenderLevelStageEvent.Stage.AFTER_TRANSLUCENT_BLOCKS) {
+            PlaybookFxOverlay.onRenderStage(event);
+            TaczClientCompat.renderHeadshot(event);
+        } else if (stage == RenderLevelStageEvent.Stage.AFTER_LEVEL) {
             // 在 GameRenderer.postEffect.process() 执行前同步当帧 Uniform，消除 1 帧滞后且 F1 隐藏 HUD 时仍平滑推进
             BondWillImpactEffects.updateFrame(event.getPartialTick());
             BondWillGrayPostEffect.updateFrame(event.getPartialTick());
+            IaijutsuHitlagManager.onRenderLevel(event);
+            PlaybookFinaleFeedback.onRenderLevel(event);
         }
-        BondWillImpactEffects.renderWorld(event);
-        IaijutsuVfxRenderer.renderWorld(event);
-        IaijutsuHitlagManager.onRenderLevel(event);
-        BookburnerClientDisplay.renderWorld(event);
-        // UndertakerClientDisplay.renderWorld(event);
-        // GunWitchsReceiverClientDisplay.renderWorld(event);
-        PlaybookClientDisplay.renderWorld(event);
-        PlaybookFinaleFeedback.onRenderLevel(event);
-        PlaybookFxOverlay.onRenderStage(event);
-        NineCalamitiesFloatingWandRenderer.renderWorldHalos(event);
-        TaczClientCompat.renderHeadshot(event);
     }
 
     @SubscribeEvent

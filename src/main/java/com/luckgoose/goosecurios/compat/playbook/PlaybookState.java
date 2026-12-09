@@ -238,6 +238,36 @@ public final class PlaybookState {
         private int wornMaskStyleOrdinal = -1;
         // 缓存当前佩戴千面戏谱的设置位掩码（用于卸下瞬间仍遵守原饰品的变身/音效开关）
         private int equippedSettingsMask = PlaybookSettings.DEFAULT_MASK;
+        // 缓存同一 tick 同一 DamageSource 在 LivingAttack -> LivingHurt 之间的归类结果，避免双次全桥接判定
+        private long cachedClassifyTick = Long.MIN_VALUE;
+        @Nullable
+        private net.minecraft.world.damagesource.DamageSource cachedClassifySource;
+        private int cachedClassifyTargetId = -1;
+        @Nullable
+        private PlaybookStyleResolver.Classification cachedClassifyResult;
+
+        public void cacheClassification(long tick, net.minecraft.world.damagesource.DamageSource source,
+                                        int targetId, PlaybookStyleResolver.Classification result) {
+            this.cachedClassifyTick = tick;
+            this.cachedClassifySource = source;
+            this.cachedClassifyTargetId = targetId;
+            this.cachedClassifyResult = result;
+        }
+
+        @Nullable
+        public PlaybookStyleResolver.Classification consumeCachedClassification(
+                long tick, net.minecraft.world.damagesource.DamageSource source, int targetId) {
+            if (this.cachedClassifyResult != null
+                    && this.cachedClassifyTick == tick
+                    && this.cachedClassifySource == source
+                    && this.cachedClassifyTargetId == targetId) {
+                PlaybookStyleResolver.Classification result = this.cachedClassifyResult;
+                this.cachedClassifySource = null;
+                this.cachedClassifyResult = null;
+                return result;
+            }
+            return null;
+        }
 
         public PlayerData() {
             Arrays.fill(litStyleOrder, -1);
@@ -266,6 +296,10 @@ public final class PlaybookState {
             speedBoostAmount = 0.0D;
             clearQuickSwap();
             clearPendingQuickSwap();
+            cachedClassifyTick = Long.MIN_VALUE;
+            cachedClassifySource = null;
+            cachedClassifyTargetId = -1;
+            cachedClassifyResult = null;
         }
 
         public void recordValidMeleeSwing(long tick, int targetEntityId) {

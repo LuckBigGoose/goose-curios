@@ -60,6 +60,9 @@ public final class BondWillTimeStopManager {
     /** 被冻结的实体：实体UUID → 冻结状态快照 */
     private static final Map<UUID, BondWillFrozenEntityState> FROZEN = new HashMap<>();
 
+    private static volatile boolean touhouMaidTypeResolved;
+    private static net.minecraft.world.entity.EntityType<?> touhouMaidType;
+
     private BondWillTimeStopManager() {
     }
 
@@ -75,16 +78,12 @@ public final class BondWillTimeStopManager {
         ResourceKey<Level> dimension = player.serverLevel().dimension();
         Vec3 position = player.position();
 
-        INSTANCES.compute(uuid, (id, existingInstance) -> {
-            if (existingInstance != null) {
-                // 实例已存在，更新位置（玩家移动时）
-                existingInstance.update(dimension, position);
-                return existingInstance;
-            } else {
-                // 创建新实例
-                return new BondWillTimeStopInstance(uuid, dimension, position, BondWillConfig.TIME_STOP_RADIUS.get());
-            }
-        });
+        BondWillTimeStopInstance existingInstance = INSTANCES.get(uuid);
+        if (existingInstance != null) {
+            existingInstance.update(dimension, position);
+        } else {
+            INSTANCES.put(uuid, new BondWillTimeStopInstance(uuid, dimension, position, BondWillConfig.Params.fromConfig().timeStopRadius()));
+        }
     }
 
     /**
@@ -122,6 +121,9 @@ public final class BondWillTimeStopManager {
     }
 
     public static void onEntityLeave(Entity entity) {
+        if (FROZEN.isEmpty() || entity == null) {
+            return;
+        }
         BondWillFrozenEntityState state = FROZEN.remove(entity.getUUID());
         if (state != null) {
             entity.setDeltaMovement(state.motion());
@@ -130,7 +132,7 @@ public final class BondWillTimeStopManager {
     }
 
     public static void syncToTracker(ServerPlayer player, Entity entity) {
-        if (shouldCancelEntityTick(entity)) {
+        if (!FROZEN.isEmpty() && shouldCancelEntityTick(entity)) {
             ModNetwork.sendToPlayer(player, freezePacket(entity, true));
         }
     }
@@ -151,7 +153,7 @@ public final class BondWillTimeStopManager {
             return;
         }
         lockFrozenEntities(server);
-        int scanInterval = BondWillConfig.TIME_STOP_SCAN_INTERVAL.get();
+        int scanInterval = BondWillConfig.timeStopScanInterval();
         if (server.getTickCount() % scanInterval == 0) {
             updateFrozenEntities(server);
         }
@@ -166,7 +168,7 @@ public final class BondWillTimeStopManager {
      * @return true表示应该取消该实体的tick
      */
     public static boolean shouldCancelEntityTick(Entity entity) {
-        return entity != null && entity.isAlive() && FROZEN.containsKey(entity.getUUID());
+        return !FROZEN.isEmpty() && entity != null && entity.isAlive() && FROZEN.containsKey(entity.getUUID());
     }
 
     /**
@@ -247,8 +249,15 @@ public final class BondWillTimeStopManager {
     }
 
     private static boolean isTouhouMaid(Entity entity) {
-        ResourceLocation id = ForgeRegistries.ENTITY_TYPES.getKey(entity.getType());
-        return id != null && "touhou_little_maid".equals(id.getNamespace()) && "maid".equals(id.getPath());
+        if (!touhouMaidTypeResolved) {
+            ResourceLocation maidId = new ResourceLocation("touhou_little_maid", "maid");
+            touhouMaidType = ForgeRegistries.ENTITY_TYPES.containsKey(maidId)
+                    ? ForgeRegistries.ENTITY_TYPES.getValue(maidId)
+                    : null;
+            touhouMaidTypeResolved = true;
+        }
+        net.minecraft.world.entity.EntityType<?> maidType = touhouMaidType;
+        return maidType != null && entity.getType() == maidType;
     }
 
     static void freezeEntity(Entity entity) {

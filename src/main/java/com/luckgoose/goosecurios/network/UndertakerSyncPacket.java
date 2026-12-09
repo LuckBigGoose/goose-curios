@@ -1,8 +1,6 @@
 package com.luckgoose.goosecurios.network;
 
 import net.minecraft.network.FriendlyByteBuf;
-import net.minecraftforge.api.distmarker.Dist;
-import net.minecraftforge.fml.DistExecutor;
 import net.minecraftforge.network.NetworkEvent;
 
 import java.util.function.Supplier;
@@ -43,12 +41,6 @@ public record UndertakerSyncPacket(
     }
 
     public static void handle(UndertakerSyncPacket msg, Supplier<NetworkEvent.Context> ctxSupplier) {
-        NetworkEvent.Context ctx = ctxSupplier.get();
-        ctx.enqueueWork(() -> DistExecutor.unsafeRunWhenOn(Dist.CLIENT, () -> () -> ClientPacketHandlerInvoker.invoke(
-                "handleUndertakerSync",
-                new Class<?>[]{UndertakerSyncPacket.class},
-                msg
-        )));
-        ctx.setPacketHandled(true);
+        ctxSupplier.get().setPacketHandled(true);
     }
 }

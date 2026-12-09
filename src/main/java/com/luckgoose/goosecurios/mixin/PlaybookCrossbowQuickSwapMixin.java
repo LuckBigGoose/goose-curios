@@ -46,10 +46,10 @@ public abstract class PlaybookCrossbowQuickSwapMixin {
         if (CrossbowItem.isCharged(stack)) {
             return;
         }
-        if (player.getProjectile(stack).isEmpty()) {
+        if (!PlaybookQuickSwapHooks.isQuickSwapReady(player, CombatStyle.VANILLA_ARROW)) {
             return;
         }
-        if (!PlaybookQuickSwapHooks.isQuickSwapReady(player, CombatStyle.VANILLA_ARROW)) {
+        if (player.getProjectile(stack).isEmpty()) {
             return;
         }
         if (tryLoadProjectiles(player, stack)) {

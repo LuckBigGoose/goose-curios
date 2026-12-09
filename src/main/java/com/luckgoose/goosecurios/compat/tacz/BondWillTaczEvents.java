@@ -12,6 +12,7 @@ import com.luckgoose.goosecurios.network.BondWillSyncPacket;
 import com.luckgoose.goosecurios.network.CurioConfigSyncPacket;
 import com.luckgoose.goosecurios.network.ModNetwork;
 import com.luckgoose.goosecurios.config.BondWillConfig;
+import com.luckgoose.goosecurios.util.EntityPersistentDataPeek;
 import com.tacz.guns.api.entity.IGunOperator;
 import com.tacz.guns.api.item.IGun;
 import com.tacz.guns.entity.EntityKineticBullet;
@@ -87,16 +88,30 @@ public class BondWillTaczEvents {
         if (!BondWillState.isStealthActive(player) && BondWillState.clearCloakSynced(uuid)) {
             syncCloak(player, false);
         }
+        boolean settingsRefresh = BondWillState.consumeSettingsRefresh(uuid);
         if (BondWillState.consumeEquipmentRefresh(uuid)) {
-            BondWillState.setEquippedCount(uuid, countEquipped(player));
-            if (!BondWillState.isEquipped(uuid)) {
+            int equippedCount = countEquipped(player);
+            BondWillState.setEquippedCount(uuid, equippedCount);
+            if (equippedCount <= 0) {
+                BondWillState.setCachedSettingsMask(uuid, BondWillSettings.DEFAULT_MASK);
                 cancel(player, false);
                 BondWillState.clearShotContexts(uuid);
+            } else {
+                refreshCachedSettingsMask(player);
             }
-            sync(player, BondWillState.isStealthActive(player));
+            sync(player, BondWillState.isStealthActive(player), true);
+        } else if (settingsRefresh) {
+            if (BondWillState.isEquipped(uuid)) {
+                refreshCachedSettingsMask(player);
+                sync(player, BondWillState.isStealthActive(player), true);
+            }
         }
         if (!BondWillState.isEquipped(uuid)) {
-            cancel(player, true);
+            if (BondWillState.isStealthActive(player)
+                    || BondWillState.hasAnyActiveState(uuid)
+                    || BondWillTimeStopState.isTimeStopActive(uuid)) {
+                cancel(player, true);
+            }
             return;
         }
 
@@ -124,14 +139,17 @@ public class BondWillTaczEvents {
     /** 为一次扳机生成的全部弹丸写入相同ID。 */
     @SubscribeEvent
     public void onEntityJoinLevel(EntityJoinLevelEvent event) {
-        if (event.getLevel().isClientSide() || event.loadedFromDisk()) {
+        if (event.getLevel().isClientSide() || event.loadedFromDisk() || !BondWillState.hasAnyEquipped()) {
             return;
         }
         Entity entity = event.getEntity();
         if (!(entity instanceof Projectile projectile)
                 || !(projectile.getOwner() instanceof ServerPlayer player)
-                || !BondWillState.isEquipped(player.getUUID())
-                || entity.getPersistentData().contains(SHOT_ID_TAG)) {
+                || !BondWillState.isEquipped(player.getUUID())) {
+            return;
+        }
+        CompoundTag existingTag = EntityPersistentDataPeek.peek(entity);
+        if (existingTag != null && existingTag.contains(SHOT_ID_TAG)) {
             return;
         }
         if (!(entity instanceof EntityKineticBullet) && !isTaczEntity(entity)) {
@@ -245,7 +263,7 @@ public class BondWillTaczEvents {
     }
 
     private static void applyCooldownDamageReduction(LivingDamageEvent event) {
-        double multiplier = 1.0D - BondWillConfig.COOLDOWN_DAMAGE_REDUCTION.get();
+        double multiplier = 1.0D - BondWillConfig.Params.fromConfig().cooldownDamageReduction();
         event.setAmount((float) (event.getAmount() * multiplier));
     }
 
@@ -314,8 +332,9 @@ public class BondWillTaczEvents {
         if (directEntity == null) {
             return Long.MIN_VALUE;
         }
-        if (directEntity.getPersistentData().contains(SHOT_ID_TAG)) {
-            return directEntity.getPersistentData().getLong(SHOT_ID_TAG);
+        CompoundTag tag = EntityPersistentDataPeek.peek(directEntity);
+        if (tag != null && tag.contains(SHOT_ID_TAG)) {
+            return tag.getLong(SHOT_ID_TAG);
         }
         UUID entityUuid = directEntity.getUUID();
         long fallback = entityUuid.getLeastSignificantBits() ^ entityUuid.getMostSignificantBits();
@@ -351,7 +370,7 @@ public class BondWillTaczEvents {
             // 旧弹丸不能清除它之后的新战斗记录。
             BondWillState.clearCombatHistory(playerUuid, context.combatVersion());
             // 满值加成只可能在隐匿中蓄成，故满值射击击杀即“隐匿中的满值击杀”
-            double maxBonus = BondWillConfig.MAX_BONUS.get();
+            double maxBonus = BondWillConfig.Params.fromConfig().maxBonus();
             if (maxBonus > 0.0D && context.bonus() >= maxBonus - 1.0E-6D) {
                 GooseAdvancements.trigger(player, GooseAdvancements.BOND_UNSEEN_KILL);
             }
@@ -387,9 +406,14 @@ public class BondWillTaczEvents {
         if (event.getEntity() instanceof ServerPlayer player) {
             UUID uuid = player.getUUID();
             BondWillState.clearShotContexts(uuid);
-            BondWillState.setEquippedCount(uuid, countEquipped(player));
+            BondWillState.clearSyncCache(uuid);
+            int count = countEquipped(player);
+            BondWillState.setEquippedCount(uuid, count);
+            if (count > 0) {
+                refreshCachedSettingsMask(player);
+            }
             cancel(player, false);
-            sync(player, false);
+            sync(player, false, true);
         }
     }
 
@@ -411,8 +435,14 @@ public class BondWillTaczEvents {
     @SubscribeEvent
     public void onPlayerLoggedIn(PlayerEvent.PlayerLoggedInEvent event) {
         if (event.getEntity() instanceof ServerPlayer player) {
-            BondWillState.setEquippedCount(player.getUUID(), countEquipped(player));
-            sync(player, false);
+            UUID uuid = player.getUUID();
+            BondWillState.clearSyncCache(uuid);
+            int count = countEquipped(player);
+            BondWillState.setEquippedCount(uuid, count);
+            if (count > 0) {
+                refreshCachedSettingsMask(player);
+            }
+            sync(player, false, true);
         }
     }
 
@@ -421,9 +451,14 @@ public class BondWillTaczEvents {
         if (event.getEntity() instanceof ServerPlayer player) {
             UUID uuid = player.getUUID();
             BondWillState.clearShotContexts(uuid);
-            BondWillState.setEquippedCount(uuid, countEquipped(player));
+            BondWillState.clearSyncCache(uuid);
+            int count = countEquipped(player);
+            BondWillState.setEquippedCount(uuid, count);
+            if (count > 0) {
+                refreshCachedSettingsMask(player);
+            }
             cancel(player, false);
-            sync(player, false);
+            sync(player, false, true);
         }
     }
 
@@ -496,7 +531,7 @@ public class BondWillTaczEvents {
         return player.isAlive()
                 && !player.isSpectator()
                 && IGun.mainhandHoldGun(player)
-                && IGunOperator.fromLivingEntity(player).getSynAimingProgress() >= BondWillConfig.AIMING_PROGRESS_THRESHOLD.get()
+                && IGunOperator.fromLivingEntity(player).getSynAimingProgress() >= BondWillConfig.Params.fromConfig().aimingProgressThreshold()
                 && BondWillState.isOutOfCombat(uuid, currentTick);
     }
 
@@ -558,35 +593,63 @@ public class BondWillTaczEvents {
         BondWillTimeStopManager.removeInstance(player);
     }
 
-    /** 向客户端同步当前状态 */
+    /** 向客户端同步当前状态（带变更抑制与零 NBT 分配）。 */
     private static void sync(ServerPlayer player, boolean active) {
+        sync(player, active, false);
+    }
+
+    private static void sync(ServerPlayer player, boolean active, boolean force) {
         UUID uuid = player.getUUID();
         boolean equipped = BondWillState.isEquipped(uuid);
         int cooldownTicks = equipped ? BondWillState.getCooldownTicks(uuid, player.server.getTickCount()) : 0;
         boolean timeStopActive = BondWillTimeStopState.isTimeStopActive(uuid);
         float countdownProgress = timeStopActive ? BondWillTimeStopState.getCountdownProgress(uuid) : 0.0F;
+        float progress = (float) BondWillState.getProgress(uuid);
+        float bonus = (float) BondWillState.getBonus(uuid);
+        float maxBonus = (float) BondWillConfig.Params.fromConfig().maxBonus();
+        int settingsMask = equipped
+                ? BondWillState.getCachedSettingsMask(uuid, BondWillSettings.DEFAULT_MASK)
+                : BondWillSettings.DEFAULT_MASK;
+
+        int packedFlags = (active ? 1 : 0)
+                | (equipped ? 2 : 0)
+                | (timeStopActive ? 4 : 0)
+                | ((settingsMask & BondWillSettings.VALID_MASK) << 3);
+        BondWillState.SyncSnapshot snapshot = new BondWillState.SyncSnapshot(
+                Float.floatToRawIntBits(progress),
+                Float.floatToRawIntBits(bonus),
+                Float.floatToRawIntBits(maxBonus),
+                packedFlags,
+                cooldownTicks,
+                timeStopActive ? Float.floatToRawIntBits(countdownProgress) : 0
+        );
+        if (!BondWillState.shouldSendSync(uuid, snapshot, force)) {
+            return;
+        }
         ModNetwork.sendToPlayer(player,
             new BondWillSyncPacket(
-                (float) BondWillState.getProgress(uuid),
-                (float) BondWillState.getBonus(uuid),
-                BondWillConfig.MAX_BONUS.get().floatValue(),
+                progress,
+                bonus,
+                maxBonus,
                 active,
                 equipped,
                 cooldownTicks,
                 timeStopActive,
                 countdownProgress,
-                getEquippedSettings(player)
+                settingsMask
             )
         );
     }
 
-    /** 获取玩家装备的邦德的意志物品的设置 */
-    private static CompoundTag getEquippedSettings(ServerPlayer player) {
-        return CuriosApi.getCuriosInventory(player)
+    /** 刷新并缓存玩家装备的邦德的意志设置掩码（仅在装备/设置变更或登录时扫描 Curios）。 */
+    private static int refreshCachedSettingsMask(ServerPlayer player) {
+        int mask = CuriosApi.getCuriosInventory(player)
             .resolve()
             .flatMap(handler -> handler.findCurios(ModItems.BOND_WILL.get()).stream().findFirst())
-            .map(result -> BondWillSettings.copySettings(result.stack()))
-            .orElse(new CompoundTag());
+            .map(result -> BondWillSettings.maskOf(result.stack()))
+            .orElse(BondWillSettings.DEFAULT_MASK);
+        BondWillState.setCachedSettingsMask(player.getUUID(), mask);
+        return mask;
     }
 
     /** 统计玩家装备的邦德的意志数量 */

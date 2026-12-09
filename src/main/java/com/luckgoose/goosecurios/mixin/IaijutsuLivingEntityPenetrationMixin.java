@@ -63,11 +63,17 @@ public abstract class IaijutsuLivingEntityPenetrationMixin {
 
     @Inject(method = "checkTotemDeathProtection(Lnet/minecraft/world/damagesource/DamageSource;)Z", at = @At("HEAD"))
     private void goose_curios$onCheckTotemHead(DamageSource source, CallbackInfoReturnable<Boolean> cir) {
-        IaijutsuPenetrationHandler.onTotemCheckHead();
+        LivingEntity self = (LivingEntity) (Object) this;
+        if (!self.level().isClientSide()) {
+            IaijutsuPenetrationHandler.onTotemCheckHead();
+        }
     }
 
     @Inject(method = "checkTotemDeathProtection(Lnet/minecraft/world/damagesource/DamageSource;)Z", at = @At("RETURN"))
     private void goose_curios$onCheckTotemReturn(DamageSource source, CallbackInfoReturnable<Boolean> cir) {
-        IaijutsuPenetrationHandler.onTotemCheckReturn();
+        LivingEntity self = (LivingEntity) (Object) this;
+        if (!self.level().isClientSide()) {
+            IaijutsuPenetrationHandler.onTotemCheckReturn();
+        }
     }
 }

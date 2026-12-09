@@ -38,12 +38,12 @@ public abstract class TaczLivingEntityShootMixin {
     private ShooterDataHolder data;
 
     @Unique
-    private static final ThreadLocal<Boolean> GOOSE_CURIOS$SKIPPED_DRAW = new ThreadLocal<>();
+    private boolean goose_curios$skippedDraw;
 
     @Inject(method = "shoot", at = @At("HEAD"), require = 0)
     private void goose_curios$resetSkippedDrawFlag(Supplier<Float> pitch, Supplier<Float> yaw, long timestamp,
                                                    CallbackInfoReturnable<ShootResult> cir) {
-        GOOSE_CURIOS$SKIPPED_DRAW.remove();
+        this.goose_curios$skippedDraw = false;
     }
 
     @Redirect(
@@ -55,9 +55,12 @@ public abstract class TaczLivingEntityShootMixin {
             require = 0
     )
     private long goose_curios$checkAndBypassRealDrawCooldown(LivingEntityDrawGun drawGun) {
+        if (!PlaybookQuickSwapHooks.isQuickSwapReady(this.shooter, CombatStyle.TACZ)) {
+            return drawGun.getDrawCoolDown();
+        }
         long realCooldown = PlaybookQuickSwapHooks.readRawTaczDrawCooldown(drawGun::getDrawCoolDown);
-        if (realCooldown > 0L && PlaybookQuickSwapHooks.isQuickSwapReady(this.shooter, CombatStyle.TACZ)) {
-            GOOSE_CURIOS$SKIPPED_DRAW.set(Boolean.TRUE);
+        if (realCooldown > 0L) {
+            this.goose_curios$skippedDraw = true;
             return 0L;
         }
         return realCooldown;
@@ -66,10 +69,11 @@ public abstract class TaczLivingEntityShootMixin {
     @Inject(method = "shoot", at = @At("RETURN"), require = 0)
     private void goose_curios$consumeQuickSwapOnTaczShoot(Supplier<Float> pitch, Supplier<Float> yaw, long timestamp,
                                                           CallbackInfoReturnable<ShootResult> cir) {
-        Boolean skippedDraw = GOOSE_CURIOS$SKIPPED_DRAW.get();
-        GOOSE_CURIOS$SKIPPED_DRAW.remove();
-        if (Boolean.TRUE.equals(skippedDraw)
-                && cir.getReturnValue() == ShootResult.SUCCESS
+        if (!this.goose_curios$skippedDraw) {
+            return;
+        }
+        this.goose_curios$skippedDraw = false;
+        if (cir.getReturnValue() == ShootResult.SUCCESS
                 && PlaybookQuickSwapHooks.consumeQuickSwap(this.shooter, CombatStyle.TACZ)) {
             this.data.drawTimestamp = 0L;
         }

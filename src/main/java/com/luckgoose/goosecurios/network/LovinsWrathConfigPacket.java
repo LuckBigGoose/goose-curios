@@ -1,5 +1,6 @@
 package com.luckgoose.goosecurios.network;
 
+import com.luckgoose.goosecurios.client.ClientPacketHandlers;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraftforge.api.distmarker.Dist;
 import net.minecraftforge.fml.DistExecutor;
@@ -18,8 +19,7 @@ public record LovinsWrathConfigPacket(String json) {
 
     public static void handle(LovinsWrathConfigPacket message, Supplier<NetworkEvent.Context> context) {
         context.get().enqueueWork(() -> DistExecutor.unsafeRunWhenOn(Dist.CLIENT,
-                () -> () -> ClientPacketHandlerInvoker.invoke("handleLovinsWrathConfig",
-                        new Class<?>[]{String.class}, message.json())));
+                () -> () -> ClientPacketHandlers.handleLovinsWrathConfig(message.json())));
         context.get().setPacketHandled(true);
     }
 }

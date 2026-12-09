@@ -2,11 +2,12 @@ package com.luckgoose.goosecurios.compat.playbook;
 
 import com.luckgoose.goosecurios.combat.CombatStyle;
 import com.luckgoose.goosecurios.compat.malum.UndertakerHooks;
-import com.luckgoose.goosecurios.compat.receiver.GunWitchsReceiverEventHandler;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.resources.ResourceKey;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.damagesource.DamageSource;
+import net.minecraft.world.damagesource.DamageType;
 import net.minecraft.world.damagesource.DamageTypes;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
@@ -16,10 +17,19 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraftforge.fml.ModList;
 import org.jetbrains.annotations.Nullable;
 
+import java.util.Optional;
+
 /**
  * 千面戏谱全模组伤害归类器与防逃课一票否决过滤门（严格通过 ModList 软桥接可选模组）。
  */
 public final class PlaybookStyleResolver {
+
+    private static final boolean GOETY_LOADED = isModLoaded("goety");
+    private static final boolean IRONS_LOADED = isModLoaded("irons_spellbooks");
+    private static final boolean TACZ_LOADED = isModLoaded("tacz");
+    private static final boolean SLASHBLADE_LOADED = isModLoaded("slashblade");
+    private static final boolean MALUM_LOADED = isModLoaded("malum");
+    private static final boolean ROUGH_BLADE_LOADED = isModLoaded("rough_blade") || isModLoaded("legendary_slash");
 
     public enum Kind {
         /** 彻底排除（自身反噬、召唤兽/女仆、荆棘、本模组其他饰品的链式派生、持续毒火 DoT） */
@@ -34,8 +44,17 @@ public final class PlaybookStyleResolver {
         public static final Classification EXCLUDED = new Classification(Kind.EXCLUDED, null);
         public static final Classification PASSIVE = new Classification(Kind.PASSIVE_PROC, null);
 
+        private static final Classification[] ACTIVE_SINGLETONS;
+        static {
+            CombatStyle[] styles = CombatStyle.VALUES;
+            ACTIVE_SINGLETONS = new Classification[styles.length];
+            for (int i = 0; i < styles.length; i++) {
+                ACTIVE_SINGLETONS[i] = new Classification(Kind.ACTIVE_STYLE, styles[i]);
+            }
+        }
+
         public static Classification active(CombatStyle style) {
-            return new Classification(Kind.ACTIVE_STYLE, style);
+            return style == null ? PASSIVE : ACTIVE_SINGLETONS[style.ordinal()];
         }
     }
 
@@ -43,7 +62,7 @@ public final class PlaybookStyleResolver {
     }
 
     public static void registerModBridges() {
-        if (isModLoaded("goety")) {
+        if (GOETY_LOADED) {
             try {
                 PlaybookGoetyBridge.registerEvents();
             } catch (LinkageError | RuntimeException ignored) {
@@ -52,13 +71,13 @@ public final class PlaybookStyleResolver {
     }
 
     public static void clearPlayerModState(java.util.UUID playerUuid) {
-        if (isModLoaded("goety")) {
+        if (GOETY_LOADED) {
             PlaybookGoetyBridge.clearPlayer(playerUuid);
         }
     }
 
     public static void clearAllModState() {
-        if (isModLoaded("goety")) {
+        if (GOETY_LOADED) {
             PlaybookGoetyBridge.clearAll();
         }
     }
@@ -79,38 +98,35 @@ public final class PlaybookStyleResolver {
     }
 
     public static void restoreIronsFinaleMana(ServerPlayer player, double manaRatio) {
-        if (isModLoaded("irons_spellbooks")) {
+        if (IRONS_LOADED) {
             PlaybookIronsBridge.restoreMana(player, manaRatio);
         }
     }
 
     public static void restoreGoetySouls(ServerPlayer player, int amount) {
-        if (isModLoaded("goety")) {
+        if (GOETY_LOADED) {
             PlaybookGoetyBridge.restoreSoulEnergy(player, amount);
         }
     }
 
     public static void restoreRoughBladeIntent(ServerPlayer player, double maxRatio) {
-        if (isModLoaded("rough_blade") || isModLoaded("legendary_slash")) {
+        if (ROUGH_BLADE_LOADED) {
             PlaybookRoughBladeBridge.restoreSwordIntent(player, maxRatio);
         }
     }
 
     public static boolean isSlashBladeItem(@Nullable ItemStack stack) {
-        return stack != null && !stack.isEmpty()
-                && isModLoaded("slashblade")
+        return SLASHBLADE_LOADED && stack != null && !stack.isEmpty()
                 && PlaybookSlashBladeBridge.isSlashBladeItem(stack);
     }
 
     public static boolean isTaczGunItem(@Nullable ItemStack stack) {
-        return stack != null && !stack.isEmpty()
-                && isModLoaded("tacz")
+        return TACZ_LOADED && stack != null && !stack.isEmpty()
                 && PlaybookTaczBridge.isTaczGunItem(stack);
     }
 
     public static boolean isGoetyWandItem(@Nullable ItemStack stack) {
-        return stack != null && !stack.isEmpty()
-                && isModLoaded("goety")
+        return GOETY_LOADED && stack != null && !stack.isEmpty()
                 && PlaybookGoetyBridge.isGoetyWandItem(stack);
     }
 
@@ -127,47 +143,60 @@ public final class PlaybookStyleResolver {
         if (source.is(DamageTypes.THORNS)) {
             return Classification.EXCLUDED;
         }
-        // 枪巫的机匣与葬仪师的提灯暂未完成，相关链式伤害拦截先注释停用
-        // if (GunWitchsReceiverEventHandler.isChainSpellDamage(source)
-        //         || UndertakerHooks.isInChainDamage()) {
-        //     return Classification.EXCLUDED;
-        // }
 
         Entity direct = source.getDirectEntity();
         // 一行通杀全模组生物型召唤兽、车万女仆与宠物，仅保留玩家自身与投射物
         if (direct instanceof LivingEntity && direct != player) {
             return Classification.EXCLUDED;
         }
-        if (isModLoaded("goety") && PlaybookGoetyBridge.isSummonOrOwnedDamage(source)) {
+        if (GOETY_LOADED && PlaybookGoetyBridge.isSummonOrOwnedDamage(source)) {
             return Classification.EXCLUDED;
         }
-        if (isModLoaded("irons_spellbooks") && PlaybookIronsBridge.isIronsSummon(source)) {
+        if (IRONS_LOADED && PlaybookIronsBridge.isIronsSummon(source)) {
             return Classification.EXCLUDED;
         }
 
+        // 单次提取伤害类型键与非玩家直接实体命名空间，供全模组桥接复用（零重复 unwrapKey / Registry 查询）
+        Optional<ResourceKey<DamageType>> dmgKeyOpt = source.typeHolder() != null
+                ? source.typeHolder().unwrapKey()
+                : Optional.empty();
+        ResourceLocation damageKey = dmgKeyOpt.isPresent() ? dmgKeyOpt.get().location() : null;
+        String damageNs = damageKey != null ? damageKey.getNamespace() : null;
+        String directEntityNs = null;
+        if (direct != null && direct != player) {
+            ResourceLocation entityKey = BuiltInRegistries.ENTITY_TYPE.getKey(direct.getType());
+            if (entityKey != null) {
+                directEntityNs = entityKey.getNamespace();
+            }
+        }
+
         // 1. 火器（TACZ）
-        if (isModLoaded("tacz") && PlaybookTaczBridge.isTaczDamage(source)) {
+        if (TACZ_LOADED && PlaybookTaczBridge.isTaczDamage(source, damageNs, directEntityNs)) {
             return Classification.active(CombatStyle.TACZ);
         }
 
         // 2. 铁咒（铁之咒语及附属）
-        if (isModLoaded("irons_spellbooks") && PlaybookIronsBridge.isIronsSpellDamage(source)) {
+        if (IRONS_LOADED && PlaybookIronsBridge.isIronsSpellDamage(source, damageNs)) {
             return Classification.active(CombatStyle.IRONS_SPELLS);
         }
 
         // 3. 诡术（诡厄巫法聚晶 / 幻梦 / 巫师重生秘术）
-        if (isOccultSpellDamage(player, source, nowTick)) {
+        if (isOccultSpellDamage(player, source, nowTick, damageKey, directEntityNs)) {
             return Classification.active(CombatStyle.GOETY_FOCUS);
         }
 
         // 4. 居合（拔刀剑及其全部附属斩击与幻影剑）
-        if (isModLoaded("slashblade")
-                && PlaybookSlashBladeBridge.isSlashBladeDamage(player, source, data, nowTick, target.getId(), consumeMeleeToken)) {
+        if (SLASHBLADE_LOADED
+                && PlaybookSlashBladeBridge.isSlashBladeDamage(
+                        player, source, data, nowTick, target.getId(), consumeMeleeToken, damageNs, directEntityNs)) {
             return Classification.active(CombatStyle.SLASHBLADE);
         }
 
-        // 5. 远矢（弓、弩、三叉戟、灾变加特林/肩炮等非魔法物理投射物）
-        if (direct instanceof Projectile && !UndertakerHooks.isScytheProjectile(direct)) {
+        // 5. 远矢（弓、弩、三叉戟、灾变加特林/肩炮等非魔法物理投射物）与 6a. 灵灾飞镰（Malum 回旋镰投射物归类白刃）
+        if (direct instanceof Projectile) {
+            if (MALUM_LOADED && UndertakerHooks.isScytheProjectile(direct)) {
+                return Classification.active(CombatStyle.VANILLA_MELEE);
+            }
             if (direct instanceof AbstractArrow arrow) {
                 double minSpd = params.minArrowSpeed();
                 if (arrow.getDeltaMovement().lengthSqr() < minSpd * minSpd) {
@@ -177,12 +206,9 @@ public final class PlaybookStyleResolver {
             return Classification.active(CombatStyle.VANILLA_ARROW);
         }
 
-        // 6. 白刃（灵灾飞镰战技 或 持有真实满蓄挥砍令牌的非拔刀近战）
-        if (UndertakerHooks.isScytheProjectile(direct)) {
-            return Classification.active(CombatStyle.VANILLA_MELEE);
-        }
+        // 6b. 白刃（持有真实满蓄挥砍令牌的非拔刀近战）
         if (direct == player) {
-            if (isModLoaded("slashblade") && PlaybookSlashBladeBridge.isHoldingSlashBlade(player)) {
+            if (SLASHBLADE_LOADED && PlaybookSlashBladeBridge.isHoldingSlashBlade(player)) {
                 // 断刀状态或未持有效攻击凭据的被动追伤不计入有效居合剧目
                 return Classification.PASSIVE;
             }
@@ -201,20 +227,16 @@ public final class PlaybookStyleResolver {
         return Classification.EXCLUDED;
     }
 
-    private static boolean isOccultSpellDamage(ServerPlayer player, DamageSource source, long nowTick) {
-        if (isModLoaded("goety") && PlaybookGoetyBridge.isGoetySpellDamage(player, source, nowTick)) {
+    private static boolean isOccultSpellDamage(ServerPlayer player, DamageSource source, long nowTick,
+                                               @Nullable ResourceLocation damageKey,
+                                               @Nullable String directEntityNs) {
+        if (GOETY_LOADED && PlaybookGoetyBridge.isGoetySpellDamage(player, source, nowTick, damageKey, directEntityNs)) {
             return true;
         }
-        Entity direct = source.getDirectEntity();
-        if (direct != null && direct != player && !(direct instanceof LivingEntity)) {
-            ResourceLocation key = BuiltInRegistries.ENTITY_TYPE.getKey(direct.getType());
-            if (key != null && isExtraOccultNamespace(key.getNamespace())) {
-                return true;
-            }
+        if (directEntityNs != null && isExtraOccultNamespace(directEntityNs)) {
+            return true;
         }
-        return source.typeHolder().unwrapKey()
-                .map(k -> isExtraOccultNamespace(k.location().getNamespace()))
-                .orElse(false);
+        return damageKey != null && isExtraOccultNamespace(damageKey.getNamespace());
     }
 
     private static boolean isExtraOccultNamespace(String namespace) {

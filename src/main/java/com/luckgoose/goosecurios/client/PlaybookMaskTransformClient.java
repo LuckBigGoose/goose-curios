@@ -94,6 +94,18 @@ public final class PlaybookMaskTransformClient {
 
     private static final Map<UUID, PlayerMaskState> STATES = new ConcurrentHashMap<>();
 
+    private static final int STEADY_SAMPLE_OFFSET = 1; // index 0 = ordinal -1
+    private static final MaskRenderSample[] STEADY_SAMPLES;
+
+    static {
+        int count = CombatStyle.values().length + STEADY_SAMPLE_OFFSET;
+        STEADY_SAMPLES = new MaskRenderSample[count];
+        for (int i = 0; i < count; i++) {
+            STEADY_SAMPLES[i] = new MaskRenderSample(i - STEADY_SAMPLE_OFFSET, 1.0F, 1.0F);
+        }
+    }
+
+    private static volatile int activeTransformCount = 0;
     private static long hudEquipStartMs = -1L;
     private static int hudEquipStyleOrdinal = -1;
     private static long faceChangeEdgeStartMs = -1L;
@@ -103,8 +115,70 @@ public final class PlaybookMaskTransformClient {
     private PlaybookMaskTransformClient() {
     }
 
+    public static boolean hasAnyActiveTransform() {
+        return activeTransformCount > 0;
+    }
+
+    public static boolean hasAnyHudEffect() {
+        return activeTransformCount > 0 || hudEquipStartMs >= 0L || faceChangeEdgeStartMs >= 0L;
+    }
+
+    /** 客户端 tick 周期过期清理：防止视锥外远端玩家、关闭 VFX 或 F5 第三人称时活跃计数与 HUD 计时器长期滞留。 */
+    public static void tick() {
+        if (!hasAnyHudEffect()) {
+            return;
+        }
+        long now = System.currentTimeMillis();
+        if (activeTransformCount > 0) {
+            for (Map.Entry<UUID, PlayerMaskState> entry : STATES.entrySet()) {
+                PlayerMaskState state = entry.getValue();
+                if (state.activeKind != TransformKind.NONE && state.transformStartMs >= 0L) {
+                    getActiveTransform(entry.getKey(), now);
+                }
+            }
+        }
+        if (hudEquipStartMs >= 0L) {
+            long elapsed = now - hudEquipStartMs;
+            if (elapsed < 0L || elapsed >= HUD_EQUIP_TOTAL_MS) {
+                hudEquipStartMs = -1L;
+            }
+        }
+        if (faceChangeEdgeStartMs >= 0L) {
+            long elapsed = now - faceChangeEdgeStartMs;
+            if (elapsed < 0L || elapsed >= 260L) {
+                faceChangeEdgeStartMs = -1L;
+            }
+        }
+    }
+
+    private static MaskRenderSample steadySample(int styleOrdinal) {
+        int idx = styleOrdinal + STEADY_SAMPLE_OFFSET;
+        if (idx >= 0 && idx < STEADY_SAMPLES.length) {
+            return STEADY_SAMPLES[idx];
+        }
+        return new MaskRenderSample(styleOrdinal, 1.0F, 1.0F);
+    }
+
+    private static void setActiveTransform(PlayerMaskState state, TransformKind kind, long startMs, long durationMs) {
+        boolean wasActive = state.activeKind != TransformKind.NONE && state.transformStartMs >= 0L;
+        boolean nowActive = kind != TransformKind.NONE && startMs >= 0L;
+        state.activeKind = kind;
+        state.transformStartMs = startMs;
+        state.transformDurationMs = durationMs;
+        if (!wasActive && nowActive) {
+            activeTransformCount++;
+        } else if (wasActive && !nowActive) {
+            activeTransformCount = Math.max(0, activeTransformCount - 1);
+        }
+    }
+
+    private static void clearActiveTransform(PlayerMaskState state) {
+        setActiveTransform(state, TransformKind.NONE, -1L, state.transformDurationMs);
+    }
+
     public static void clear() {
         STATES.clear();
+        activeTransformCount = 0;
         hudEquipStartMs = -1L;
         hudEquipStyleOrdinal = -1;
         faceChangeEdgeStartMs = -1L;
@@ -116,7 +190,10 @@ public final class PlaybookMaskTransformClient {
 
     public static void removePlayer(UUID uuid) {
         if (uuid != null) {
-            STATES.remove(uuid);
+            PlayerMaskState removed = STATES.remove(uuid);
+            if (removed != null && removed.activeKind != TransformKind.NONE && removed.transformStartMs >= 0L) {
+                activeTransformCount = Math.max(0, activeTransformCount - 1);
+            }
         }
     }
 
@@ -136,8 +213,7 @@ public final class PlaybookMaskTransformClient {
         PlayerMaskState state = STATES.computeIfAbsent(uuid, k -> new PlayerMaskState());
         state.settingsMask = clamped;
         if (!PlaybookSettings.isTransformVfxMasterEnabled(clamped)) {
-            state.activeKind = TransformKind.NONE;
-            state.transformStartMs = -1L;
+            clearActiveTransform(state);
         }
         if (!PlaybookSettings.isMaskEquipHudEnabled(clamped)) {
             hudEquipStartMs = -1L;
@@ -164,8 +240,7 @@ public final class PlaybookMaskTransformClient {
             case SYNC -> {
                 state.previousStyleOrdinal = packet.styleOrdinal();
                 if (!packet.equipped() || !PlaybookSettings.isTransformVfxMasterEnabled(settingsMask)) {
-                    state.activeKind = TransformKind.NONE;
-                    state.transformStartMs = -1L;
+                    clearActiveTransform(state);
                 }
                 if (isLocal && !PlaybookSettings.isMaskEquipHudEnabled(settingsMask)) {
                     hudEquipStartMs = -1L;
@@ -177,9 +252,7 @@ public final class PlaybookMaskTransformClient {
             case EQUIP -> {
                 state.previousStyleOrdinal = packet.previousStyleOrdinal();
                 if (PlaybookSettings.isTransformVfxMasterEnabled(settingsMask)) {
-                    state.activeKind = TransformKind.EQUIP;
-                    state.transformStartMs = now;
-                    state.transformDurationMs = EQUIP_DURATION_MS;
+                    setActiveTransform(state, TransformKind.EQUIP, now, EQUIP_DURATION_MS);
                     if (isLocal && PlaybookSettings.isMaskEquipHudEnabled(settingsMask)) {
                         hudEquipStartMs = now;
                         hudEquipStyleOrdinal = packet.styleOrdinal();
@@ -187,8 +260,7 @@ public final class PlaybookMaskTransformClient {
                         hudEquipStartMs = -1L;
                     }
                 } else {
-                    state.activeKind = TransformKind.NONE;
-                    state.transformStartMs = -1L;
+                    clearActiveTransform(state);
                     if (isLocal) {
                         hudEquipStartMs = -1L;
                     }
@@ -197,12 +269,9 @@ public final class PlaybookMaskTransformClient {
             case UNEQUIP -> {
                 state.previousStyleOrdinal = packet.previousStyleOrdinal();
                 if (PlaybookSettings.isTransformVfxMasterEnabled(settingsMask)) {
-                    state.activeKind = TransformKind.UNEQUIP;
-                    state.transformStartMs = now;
-                    state.transformDurationMs = UNEQUIP_DURATION_MS;
+                    setActiveTransform(state, TransformKind.UNEQUIP, now, UNEQUIP_DURATION_MS);
                 } else {
-                    state.activeKind = TransformKind.NONE;
-                    state.transformStartMs = -1L;
+                    clearActiveTransform(state);
                 }
                 if (isLocal) {
                     hudEquipStartMs = -1L;
@@ -211,17 +280,14 @@ public final class PlaybookMaskTransformClient {
             case FACE_CHANGE -> {
                 state.previousStyleOrdinal = packet.previousStyleOrdinal();
                 if (PlaybookSettings.isFaceChangeFlashEnabled(settingsMask)) {
-                    state.activeKind = TransformKind.FACE_CHANGE;
-                    state.transformStartMs = now;
-                    state.transformDurationMs = FACE_CHANGE_DURATION_MS;
+                    setActiveTransform(state, TransformKind.FACE_CHANGE, now, FACE_CHANGE_DURATION_MS);
                     if (isLocal) {
                         faceChangeEdgeStartMs = now;
                         CombatStyle st = CombatStyle.byOrdinal(packet.styleOrdinal());
                         faceChangeEdgeRgb = st != null ? st.colorRgb() : 0xC266FF;
                     }
                 } else {
-                    state.activeKind = TransformKind.NONE;
-                    state.transformStartMs = -1L;
+                    clearActiveTransform(state);
                     if (isLocal) {
                         faceChangeEdgeStartMs = -1L;
                     }
@@ -232,19 +298,24 @@ public final class PlaybookMaskTransformClient {
 
     @Nullable
     public static ActiveTransform getActiveTransform(UUID uuid) {
+        if (activeTransformCount <= 0 || STATES.isEmpty()) {
+            return null;
+        }
         return getActiveTransform(uuid, System.currentTimeMillis());
     }
 
     @Nullable
     public static ActiveTransform getActiveTransform(UUID uuid, long nowMs) {
+        if (activeTransformCount <= 0 || STATES.isEmpty()) {
+            return null;
+        }
         PlayerMaskState state = STATES.get(uuid);
         if (state == null || state.activeKind == TransformKind.NONE || state.transformStartMs < 0L) {
             return null;
         }
         long elapsed = nowMs - state.transformStartMs;
         if (elapsed < 0L || elapsed > state.transformDurationMs) {
-            state.activeKind = TransformKind.NONE;
-            state.transformStartMs = -1L;
+            clearActiveTransform(state);
             return null;
         }
         float progress = (float) elapsed / (float) Math.max(1L, state.transformDurationMs);
@@ -260,23 +331,26 @@ public final class PlaybookMaskTransformClient {
 
     @Nullable
     public static MaskRenderSample resolveHeadMask(UUID uuid, long nowMs) {
+        if (STATES.isEmpty()) {
+            return null;
+        }
         PlayerMaskState state = STATES.get(uuid);
         if (state == null || !PlaybookSettings.isWornMaskEnabled(state.settingsMask)) {
             return null;
         }
-        ActiveTransform tx = getActiveTransform(uuid, nowMs);
+        ActiveTransform tx = activeTransformCount > 0 ? getActiveTransform(uuid, nowMs) : null;
         if (tx == null) {
             if (!state.equipped) {
                 return null;
             }
-            return new MaskRenderSample(state.currentStyleOrdinal, 1.0F, 1.0F);
+            return steadySample(state.currentStyleOrdinal);
         }
 
         float p = tx.progress();
         return switch (tx.kind()) {
             case EQUIP -> {
                 if (!PlaybookSettings.isTransformVfxMasterEnabled(state.settingsMask)) {
-                    yield new MaskRenderSample(tx.targetStyleOrdinal(), 1.0F, 1.0F);
+                    yield steadySample(tx.targetStyleOrdinal());
                 }
                 float alpha;
                 if (p < 0.28F) {
@@ -295,7 +369,9 @@ public final class PlaybookMaskTransformClient {
                     alpha = 1.0F;
                 }
                 float pop = p < 0.25F ? 1.0F + 0.08F * Mth.sin((p / 0.25F) * Mth.PI) : 1.0F;
-                yield new MaskRenderSample(tx.targetStyleOrdinal(), alpha, pop);
+                yield (alpha == 1.0F && pop == 1.0F)
+                        ? steadySample(tx.targetStyleOrdinal())
+                        : new MaskRenderSample(tx.targetStyleOrdinal(), alpha, pop);
             }
             case UNEQUIP -> {
                 if (!PlaybookSettings.isTransformVfxMasterEnabled(state.settingsMask)) {
@@ -305,18 +381,20 @@ public final class PlaybookMaskTransformClient {
                 if (alpha <= 0.01F) {
                     yield null;
                 }
-                yield new MaskRenderSample(tx.previousStyleOrdinal(), alpha, 1.0F);
+                yield alpha == 1.0F
+                        ? steadySample(tx.previousStyleOrdinal())
+                        : new MaskRenderSample(tx.previousStyleOrdinal(), alpha, 1.0F);
             }
             case FACE_CHANGE -> {
                 if (!PlaybookSettings.isFaceChangeFlashEnabled(state.settingsMask)) {
-                    yield new MaskRenderSample(tx.targetStyleOrdinal(), 1.0F, 1.0F);
+                    yield steadySample(tx.targetStyleOrdinal());
                 }
                 boolean showNew = showNewMaskDuringTransition(p, tx.elapsedMs());
                 int style = showNew ? tx.targetStyleOrdinal() : tx.previousStyleOrdinal();
                 float pop = 1.0F + 0.11F * Mth.sin(p * Mth.PI);
                 yield new MaskRenderSample(style, 1.0F, pop);
             }
-            case NONE -> state.equipped ? new MaskRenderSample(state.currentStyleOrdinal, 1.0F, 1.0F) : null;
+            case NONE -> state.equipped ? steadySample(state.currentStyleOrdinal) : null;
         };
     }
 
@@ -427,7 +505,7 @@ public final class PlaybookMaskTransformClient {
     }
 
     public static void applyCameraAngles(ViewportEvent.ComputeCameraAngles event) {
-        if (!GooseClientConfig.PLAYBOOK_VFX_ENABLED.get()) {
+        if (activeTransformCount <= 0 || !GooseClientConfig.playbookVfxEnabled()) {
             return;
         }
         Minecraft mc = Minecraft.getInstance();
@@ -454,7 +532,7 @@ public final class PlaybookMaskTransformClient {
     }
 
     public static void renderHudEffects(RenderGuiEvent.Post event) {
-        if (!GooseClientConfig.PLAYBOOK_VFX_ENABLED.get()) {
+        if (!hasAnyHudEffect() || !GooseClientConfig.playbookVfxEnabled()) {
             return;
         }
         Minecraft mc = Minecraft.getInstance();
@@ -479,8 +557,15 @@ public final class PlaybookMaskTransformClient {
             }
 
             // 2. 第一人称佩戴 3D 戏剧面具飞入 + 故障扫描带 + 三层色差锁定动画
-            if (hudEquipStartMs >= 0L && mc.options.getCameraType().isFirstPerson()) {
-                drawFirstPersonMaskEquip(g, now);
+            if (hudEquipStartMs >= 0L) {
+                if (mc.options.getCameraType().isFirstPerson()) {
+                    drawFirstPersonMaskEquip(g, now);
+                } else {
+                    long elapsed = now - hudEquipStartMs;
+                    if (elapsed < 0L || elapsed >= HUD_EQUIP_TOTAL_MS) {
+                        hudEquipStartMs = -1L;
+                    }
+                }
             }
         } else {
             hudEquipStartMs = -1L;

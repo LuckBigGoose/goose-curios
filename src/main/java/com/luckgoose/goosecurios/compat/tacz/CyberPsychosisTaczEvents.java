@@ -3,6 +3,7 @@ package com.luckgoose.goosecurios.compat.tacz;
 import com.luckgoose.goosecurios.advancement.GooseAdvancements;
 import com.luckgoose.goosecurios.config.CyberPsychosisConfig;
 import com.luckgoose.goosecurios.init.ModItems;
+import com.luckgoose.goosecurios.util.EntityPersistentDataPeek;
 import com.tacz.guns.api.entity.IGunOperator;
 import com.tacz.guns.api.event.common.EntityHurtByGunEvent;
 import com.tacz.guns.entity.EntityKineticBullet;
@@ -45,15 +46,18 @@ public class CyberPsychosisTaczEvents {
 
     @SubscribeEvent
     public void onEntityJoinLevel(EntityJoinLevelEvent event) {
-        if (event.getLevel().isClientSide() || event.loadedFromDisk()) {
+        if (event.getLevel().isClientSide() || event.loadedFromDisk() || !CyberPsychosisState.hasAnyEquipped()) {
             return;
         }
 
         Entity entity = event.getEntity();
         if (!(entity instanceof Projectile projectile)
                 || !(projectile.getOwner() instanceof ServerPlayer player)
-                || !CyberPsychosisState.isEquipped(player.getUUID())
-                || entity.getPersistentData().contains(SHOT_ID_TAG)) {
+                || !CyberPsychosisState.isEquipped(player.getUUID())) {
+            return;
+        }
+        net.minecraft.nbt.CompoundTag existing = EntityPersistentDataPeek.peek(entity);
+        if (existing != null && existing.contains(SHOT_ID_TAG)) {
             return;
         }
         if (!(entity instanceof EntityKineticBullet) && !isTaczEntity(entity)) {
@@ -92,26 +96,25 @@ public class CyberPsychosisTaczEvents {
             return;
         }
 
-        double luck = player.getAttributeValue(Attributes.LUCK);
-        double initialScore = CyberPsychosisState.getEffectiveInitialChance(luck);
-        // 成就：幸运将初始概率压到最低（有效初始分数<=0且确实由幸运削减导致）
-        if (initialScore <= 0.0D && CyberPsychosisState.getLuckReduction(luck) > 0.0D) {
-            GooseAdvancements.trigger(player, GooseAdvancements.CYBER_FORSAKEN);
-        }
-        int currentTick = player.server.getTickCount();
-        String shotKey = getShotKey(event.getBullet());
-        if (shotKey == null) {
+        long shotKey = getShotKeyLong(event.getBullet());
+        if (shotKey == Long.MIN_VALUE) {
             return;
         }
-
+        int currentTick = player.server.getTickCount();
         CyberPsychosisState.ShotContext context = CyberPsychosisState.getShotContext(
                 uuid, shotKey, currentTick);
         if (context == null) {
+            double luck = player.getAttributeValue(Attributes.LUCK);
+            double initialScore = CyberPsychosisState.getEffectiveInitialChance(luck);
+            // 成就：幸运将初始概率压到最低（有效初始分数<=0且确实由幸运削减导致）
+            if (initialScore <= 0.0D && CyberPsychosisState.getLuckReduction(luck) > 0.0D) {
+                GooseAdvancements.trigger(player, GooseAdvancements.CYBER_FORSAKEN);
+            }
             CyberPsychosisState.resetChanceIfExpired(uuid, currentTick, initialScore);
             double score = CyberPsychosisState.getChance(uuid, initialScore);
             double rollChance = CyberPsychosisState.getRollChance(score);
             boolean headshot = player.getRandom().nextDouble() < rollChance;
-            boolean atCap = score >= CyberPsychosisConfig.MAX_CHANCE.get() - 1.0E-9D;
+            boolean atCap = score >= CyberPsychosisConfig.Params.fromConfig().maxChance() - 1.0E-9D;
             context = CyberPsychosisState.putShotContext(
                     uuid, shotKey, headshot, initialScore, atCap, currentTick);
         }
@@ -158,16 +161,16 @@ public class CyberPsychosisTaczEvents {
             return;
         }
 
-        String shotKey = getShotKey(source.getDirectEntity());
-        if (shotKey == null) {
+        long shotKey = getShotKeyLong(source.getDirectEntity());
+        if (shotKey == Long.MIN_VALUE) {
             return;
         }
 
         UUID uuid = player.getUUID();
         int currentTick = player.server.getTickCount();
-        CyberPsychosisState.ShotContext context = CyberPsychosisState.getShotContext(
+        CyberPsychosisState.ShotContext context = CyberPsychosisState.commitShotContext(
                 uuid, shotKey, currentTick);
-        if (context == null || !CyberPsychosisState.tryCommitShot(uuid, shotKey, currentTick)) {
+        if (context == null) {
             return;
         }
 
@@ -219,8 +222,12 @@ public class CyberPsychosisTaczEvents {
         if (CyberPsychosisState.consumeEquipmentRefresh(uuid)) {
             refreshEquipped(player);
         }
-        int currentTick = player.server.getTickCount();
-        CyberPsychosisState.markSeen(uuid, currentTick);
+        if (CyberPsychosisState.hasAnyEquipped()) {
+            int currentTick = player.server.getTickCount();
+            if (currentTick % 200 == 0) {
+                CyberPsychosisState.markSeen(uuid, currentTick);
+            }
+        }
     }
 
     /** Static-state cleanup cadence and inactivity threshold. */
@@ -292,14 +299,18 @@ public class CyberPsychosisTaczEvents {
         return com.luckgoose.goosecurios.util.CuriosUtils.countEquippedCurios(player, ModItems.CYBER_PSYCHOSIS.get());
     }
 
-    private static String getShotKey(Entity projectile) {
+    private static long getShotKeyLong(Entity projectile) {
         if (!(projectile instanceof Projectile)) {
-            return null;
+            return Long.MIN_VALUE;
         }
-        if (projectile.getPersistentData().contains(SHOT_ID_TAG)) {
-            return "shot:" + projectile.getPersistentData().getLong(SHOT_ID_TAG);
+        net.minecraft.nbt.CompoundTag tag = EntityPersistentDataPeek.peek(projectile);
+        if (tag != null && tag.contains(SHOT_ID_TAG)) {
+            long shotId = tag.getLong(SHOT_ID_TAG);
+            return shotId == Long.MIN_VALUE ? 0L : shotId;
         }
-        return "projectile:" + projectile.getUUID();
+        UUID entityUuid = projectile.getUUID();
+        long fallback = entityUuid.getMostSignificantBits() ^ entityUuid.getLeastSignificantBits();
+        return fallback == Long.MIN_VALUE ? 0L : fallback;
     }
 
     private static ServerPlayer resolveGunPlayer(DamageSource source) {

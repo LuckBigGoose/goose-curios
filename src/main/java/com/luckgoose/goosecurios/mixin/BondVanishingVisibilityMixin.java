@@ -20,7 +20,7 @@ public abstract class BondVanishingVisibilityMixin {
     @Inject(method = "canBeSeenByAnyone", at = @At("HEAD"), cancellable = true)
     private void goose_curios$hideBondVanishing(CallbackInfoReturnable<Boolean> cir) {
         LivingEntity entity = (LivingEntity) (Object) this;
-        if (entity.hasEffect(ModEffects.BOND_VANISHING.get())) {
+        if (!entity.getActiveEffectsMap().isEmpty() && entity.hasEffect(ModEffects.BOND_VANISHING.get())) {
             cir.setReturnValue(false);
         }
     }

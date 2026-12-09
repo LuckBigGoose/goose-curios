@@ -70,6 +70,8 @@ public final class PlaybookQuickSwapHooks {
     // Iron's Spells 测量真实原始吟唱时间与记录本次 attemptInitiateCast 是否确实跳过前摇
     private static final ThreadLocal<Boolean> MEASURING_IRONS_ORIGINAL_CAST_TIME = new ThreadLocal<>();
     private static final ThreadLocal<UUID> IRONS_SKIPPED_CAST_PLAYER = new ThreadLocal<>();
+    private static final java.util.concurrent.atomic.AtomicInteger MEASURING_IRONS_CAST_ACTIVE = new java.util.concurrent.atomic.AtomicInteger();
+    private static final java.util.concurrent.atomic.AtomicInteger IRONS_SKIPPED_CAST_ACTIVE = new java.util.concurrent.atomic.AtomicInteger();
 
     private PlaybookQuickSwapHooks() {
     }
@@ -156,7 +158,9 @@ public final class PlaybookQuickSwapHooks {
             return;
         }
         Map<UUID, MeleePrimeState> map = client ? CLIENT_MELEE_PRIME : SERVER_MELEE_PRIME;
-        map.remove(player.getUUID());
+        if (!map.isEmpty()) {
+            map.remove(player.getUUID());
+        }
 
         if (isQuickSwapReady(player, CombatStyle.VANILLA_MELEE)
                 && isValidMeleeQuickSwapItem(player.getMainHandItem())) {
@@ -203,6 +207,10 @@ public final class PlaybookQuickSwapHooks {
         ));
     }
 
+    public static boolean hasAnyClientMeleePrime() {
+        return !CLIENT_MELEE_PRIME.isEmpty();
+    }
+
     public static boolean hasActiveMeleePrime(@Nullable Player player) {
         if (player == null) {
             return false;
@@ -212,6 +220,9 @@ public final class PlaybookQuickSwapHooks {
             return false;
         }
         Map<UUID, MeleePrimeState> map = client ? CLIENT_MELEE_PRIME : SERVER_MELEE_PRIME;
+        if (map.isEmpty()) {
+            return false;
+        }
         MeleePrimeState state = map.get(player.getUUID());
         if (state == null) {
             return false;
@@ -240,6 +251,9 @@ public final class PlaybookQuickSwapHooks {
             return false;
         }
         Map<UUID, MeleePrimeState> map = client ? CLIENT_MELEE_PRIME : SERVER_MELEE_PRIME;
+        if (map.isEmpty()) {
+            return false;
+        }
         MeleePrimeState state = map.remove(player.getUUID());
         if (state == null) {
             return false;
@@ -276,7 +290,9 @@ public final class PlaybookQuickSwapHooks {
             return;
         }
         Map<UUID, RangedBoostState> map = client ? CLIENT_RANGED_BOOST : SERVER_RANGED_BOOST;
-        map.remove(player.getUUID());
+        if (!map.isEmpty()) {
+            map.remove(player.getUUID());
+        }
         if (!isQuickSwapReady(player, CombatStyle.VANILLA_ARROW)) {
             return;
         }
@@ -305,7 +321,7 @@ public final class PlaybookQuickSwapHooks {
             return new RangedReleaseDecision(timeLeft, false);
         }
         Map<UUID, RangedBoostState> map = client ? CLIENT_RANGED_BOOST : SERVER_RANGED_BOOST;
-        RangedBoostState boost = map.remove(player.getUUID());
+        RangedBoostState boost = map.isEmpty() ? null : map.remove(player.getUUID());
         boolean boostedThisUse = boost != null && boost.stack == stack;
         int realElapsed = boostedThisUse
                 ? (int) Math.max(0L, Math.min(Integer.MAX_VALUE, player.level().getGameTime() - boost.startTick))
@@ -334,6 +350,9 @@ public final class PlaybookQuickSwapHooks {
             return false;
         }
         Map<UUID, RangedBoostState> map = client ? CLIENT_RANGED_BOOST : SERVER_RANGED_BOOST;
+        if (map.isEmpty()) {
+            return false;
+        }
         RangedBoostState boost = map.get(player.getUUID());
         return boost != null && boost.stack == stack;
     }
@@ -351,6 +370,9 @@ public final class PlaybookQuickSwapHooks {
             return duration;
         }
         Map<UUID, RangedBoostState> map = client ? CLIENT_RANGED_BOOST : SERVER_RANGED_BOOST;
+        if (map.isEmpty()) {
+            return duration;
+        }
         RangedBoostState boost = map.get(player.getUUID());
         if (boost == null || boost.stack != stack) {
             return duration;
@@ -402,6 +424,9 @@ public final class PlaybookQuickSwapHooks {
             return;
         }
         Map<UUID, RangedBoostState> map = client ? CLIENT_RANGED_BOOST : SERVER_RANGED_BOOST;
+        if (map.isEmpty()) {
+            return;
+        }
         RangedBoostState boost = map.get(player.getUUID());
         if (boost == null) {
             return;
@@ -453,15 +478,17 @@ public final class PlaybookQuickSwapHooks {
     // ==================== 铁咒（Iron's Spells 真实读条判定） ====================
 
     public static boolean isMeasuringIronsOriginalCastTime() {
-        return Boolean.TRUE.equals(MEASURING_IRONS_ORIGINAL_CAST_TIME.get());
+        return MEASURING_IRONS_CAST_ACTIVE.get() != 0 && Boolean.TRUE.equals(MEASURING_IRONS_ORIGINAL_CAST_TIME.get());
     }
 
     public static int measureIronsOriginalCastTime(IntSupplier supplier) {
         Boolean previous = MEASURING_IRONS_ORIGINAL_CAST_TIME.get();
         MEASURING_IRONS_ORIGINAL_CAST_TIME.set(Boolean.TRUE);
+        MEASURING_IRONS_CAST_ACTIVE.incrementAndGet();
         try {
             return supplier.getAsInt();
         } finally {
+            MEASURING_IRONS_CAST_ACTIVE.updateAndGet(v -> Math.max(0, v - 1));
             if (previous == null) {
                 MEASURING_IRONS_ORIGINAL_CAST_TIME.remove();
             } else {
@@ -471,19 +498,39 @@ public final class PlaybookQuickSwapHooks {
     }
 
     public static void markIronsCastTimeSkipped(@Nullable LivingEntity entity) {
-        if (entity != null) {
-            IRONS_SKIPPED_CAST_PLAYER.set(entity.getUUID());
+        if (entity == null) {
+            return;
         }
+        UUID id = entity.getUUID();
+        if (id == null) {
+            return;
+        }
+        if (IRONS_SKIPPED_CAST_PLAYER.get() == null) {
+            IRONS_SKIPPED_CAST_ACTIVE.incrementAndGet();
+        }
+        IRONS_SKIPPED_CAST_PLAYER.set(id);
     }
 
     public static boolean consumeIronsCastTimeSkipped(@Nullable LivingEntity entity) {
+        if (IRONS_SKIPPED_CAST_ACTIVE.get() == 0) {
+            return false;
+        }
         UUID marked = IRONS_SKIPPED_CAST_PLAYER.get();
-        IRONS_SKIPPED_CAST_PLAYER.remove();
+        if (marked != null) {
+            IRONS_SKIPPED_CAST_PLAYER.remove();
+            IRONS_SKIPPED_CAST_ACTIVE.updateAndGet(v -> Math.max(0, v - 1));
+        }
         return entity != null && marked != null && marked.equals(entity.getUUID());
     }
 
     public static void clearIronsCastTimeSkipped() {
-        IRONS_SKIPPED_CAST_PLAYER.remove();
+        if (IRONS_SKIPPED_CAST_ACTIVE.get() == 0) {
+            return;
+        }
+        if (IRONS_SKIPPED_CAST_PLAYER.get() != null) {
+            IRONS_SKIPPED_CAST_PLAYER.remove();
+            IRONS_SKIPPED_CAST_ACTIVE.updateAndGet(v -> Math.max(0, v - 1));
+        }
     }
 
     // ==================== 居合（SLASHBLADE 兼容易冲突护栏） ====================
@@ -537,7 +584,7 @@ public final class PlaybookQuickSwapHooks {
         UUID uuid = player.getUUID();
         long nowTick = player.level().getGameTime();
         long currentUseStartTick = nowTick - Math.max(0, player.getTicksUsingItem());
-        GoetyChargingBypass bypass = bypassMap.get(uuid);
+        GoetyChargingBypass bypass = bypassMap.isEmpty() ? null : bypassMap.get(uuid);
         if (bypass != null) {
             if (player.isUsingItem()
                     && player.getUseItem() == stack
@@ -567,7 +614,9 @@ public final class PlaybookQuickSwapHooks {
         Map<UUID, GoetyChargingBypass> bypassMap = entity.level().isClientSide()
                 ? CLIENT_GOETY_CHARGING_BYPASS
                 : SERVER_GOETY_CHARGING_BYPASS;
-        bypassMap.remove(entity.getUUID());
+        if (!bypassMap.isEmpty()) {
+            bypassMap.remove(entity.getUUID());
+        }
     }
 
     // ==================== 生命周期清理 ====================

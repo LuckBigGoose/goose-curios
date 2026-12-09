@@ -1,5 +1,6 @@
 package com.luckgoose.goosecurios.network;
 
+import com.luckgoose.goosecurios.client.ClientPacketHandlers;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.network.chat.Component;
 import net.minecraftforge.api.distmarker.Dist;
@@ -40,7 +41,8 @@ public class ShortStatusMessagePacket {
     }
 
     public static void handle(ShortStatusMessagePacket msg, Supplier<NetworkEvent.Context> ctx) {
-        ctx.get().enqueueWork(() -> DistExecutor.unsafeRunWhenOn(Dist.CLIENT, () -> () -> ClientPacketHandlerInvoker.invoke("handleShortStatusMessage", new Class<?>[]{Component.class, int.class}, msg.message, msg.durationTicks)));
+        ctx.get().enqueueWork(() -> DistExecutor.unsafeRunWhenOn(Dist.CLIENT, () -> () ->
+                ClientPacketHandlers.handleShortStatusMessage(msg.message, msg.durationTicks)));
         ctx.get().setPacketHandled(true);
     }
 }

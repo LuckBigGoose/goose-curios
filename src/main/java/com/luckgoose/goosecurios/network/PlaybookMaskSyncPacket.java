@@ -1,5 +1,6 @@
 package com.luckgoose.goosecurios.network;
 
+import com.luckgoose.goosecurios.client.ClientPacketHandlers;
 import com.luckgoose.goosecurios.compat.playbook.PlaybookSettings;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraftforge.api.distmarker.Dist;
@@ -39,7 +40,8 @@ public record PlaybookMaskSyncPacket(
         /** 刚卸下千面戏谱：触发卸面残影与撕裂离场特效 */
         UNEQUIP,
         /** 切换或激活对应战斗流派：触发戏剧变脸与残影闪烁特效 */
-        FACE_CHANGE
+        FACE_CHANGE;
+        static final Action[] VALUES = values();
     }
 
     public static void encode(PlaybookMaskSyncPacket msg, FriendlyByteBuf buf) {
@@ -47,28 +49,24 @@ public record PlaybookMaskSyncPacket(
         buf.writeBoolean(msg.equipped);
         buf.writeVarInt(msg.styleOrdinal);
         buf.writeVarInt(msg.previousStyleOrdinal);
-        buf.writeEnum(msg.action);
+        buf.writeByte(msg.action.ordinal());
         buf.writeVarInt(msg.settingsMask & PlaybookSettings.VALID_MASK);
     }
 
     public static PlaybookMaskSyncPacket decode(FriendlyByteBuf buf) {
-        return new PlaybookMaskSyncPacket(
-                buf.readUUID(),
-                buf.readBoolean(),
-                buf.readVarInt(),
-                buf.readVarInt(),
-                buf.readEnum(Action.class),
-                buf.readVarInt() & PlaybookSettings.VALID_MASK
-        );
+        UUID uuid = buf.readUUID();
+        boolean equipped = buf.readBoolean();
+        int styleOrd = buf.readVarInt();
+        int prevStyleOrd = buf.readVarInt();
+        int actionOrd = Math.max(0, Math.min(Action.VALUES.length - 1, buf.readUnsignedByte()));
+        int mask = buf.readVarInt() & PlaybookSettings.VALID_MASK;
+        return new PlaybookMaskSyncPacket(uuid, equipped, styleOrd, prevStyleOrd, Action.VALUES[actionOrd], mask);
     }
 
     public static void handle(PlaybookMaskSyncPacket msg, Supplier<NetworkEvent.Context> ctxSupplier) {
         NetworkEvent.Context ctx = ctxSupplier.get();
-        ctx.enqueueWork(() -> DistExecutor.unsafeRunWhenOn(Dist.CLIENT, () -> () -> ClientPacketHandlerInvoker.invoke(
-                "handlePlaybookMaskSync",
-                new Class<?>[]{PlaybookMaskSyncPacket.class},
-                msg
-        )));
+        ctx.enqueueWork(() -> DistExecutor.unsafeRunWhenOn(Dist.CLIENT, () -> () ->
+                ClientPacketHandlers.handlePlaybookMaskSync(msg)));
         ctx.setPacketHandled(true);
     }
 }

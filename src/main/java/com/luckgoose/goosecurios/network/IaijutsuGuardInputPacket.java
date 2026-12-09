@@ -15,7 +15,8 @@ public record IaijutsuGuardInputPacket(Action action, long inputId) {
     public enum Action {
         GUARD_DOWN,
         GUARD_UP,
-        TRIGGER_COUNTER
+        TRIGGER_COUNTER;
+        static final Action[] VALUES = values();
     }
 
     public static IaijutsuGuardInputPacket guardDown(long inputId) {
@@ -36,7 +37,7 @@ public record IaijutsuGuardInputPacket(Action action, long inputId) {
     }
 
     public static IaijutsuGuardInputPacket decode(FriendlyByteBuf buf) {
-        Action[] actions = Action.values();
+        Action[] actions = Action.VALUES;
         int ord = Math.max(0, Math.min(actions.length - 1, buf.readUnsignedByte()));
         return new IaijutsuGuardInputPacket(actions[ord], buf.readVarLong());
     }

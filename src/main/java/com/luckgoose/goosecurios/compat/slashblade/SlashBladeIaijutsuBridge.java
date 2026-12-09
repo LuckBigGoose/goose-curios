@@ -1,5 +1,6 @@
 package com.luckgoose.goosecurios.compat.slashblade;
 
+import com.luckgoose.goosecurios.util.EntityPersistentDataPeek;
 import com.mojang.logging.LogUtils;
 import mods.flammpfeil.slashblade.capability.concentrationrank.CapabilityConcentrationRank;
 import mods.flammpfeil.slashblade.capability.concentrationrank.IConcentrationRank;
@@ -62,6 +63,7 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
@@ -102,10 +104,15 @@ final class SlashBladeIaijutsuBridge {
         }
     }
 
+    private record CounterSaEntityMeta(double multiplier, boolean perfectCrit, boolean critFallback, boolean judgementCut) {
+    }
+
     private static final ThreadLocal<Boolean> AUTHORIZED_COUNTER_CAST = ThreadLocal.withInitial(() -> false);
     private static final ThreadLocal<UUID> AUTHORIZED_COUNTER_CAST_PLAYER = new ThreadLocal<>();
     private static final Map<UUID, HomingContext> PARRY_HOMING_TARGETS = new ConcurrentHashMap<>();
     private static final ConcurrentLinkedQueue<TrackedProjectile> TRACKED_PROJECTILES = new ConcurrentLinkedQueue<>();
+    private static final Map<Integer, CounterSaEntityMeta> COUNTER_SA_ENTITIES = new ConcurrentHashMap<>();
+    private static final AtomicInteger ACTIVE_COUNTER_JUDGEMENT_CUT_COUNT = new AtomicInteger();
     private static final Map<Integer, ClientSaSpeedTracker> CLIENT_SA_SPEEDS = new ConcurrentHashMap<>();
     private static final Map<Class<?>, Boolean> COMBAT_ENTITY_CLASS_CACHE = new ConcurrentHashMap<>();
     private static volatile boolean playerAnimLookedUp;
@@ -142,6 +149,8 @@ final class SlashBladeIaijutsuBridge {
         registerInputCommandListeners(eventBus);
         eventBus.addListener(EventPriority.HIGH, false,
                 EntityJoinLevelEvent.class, SlashBladeIaijutsuBridge::onEntityJoinLevel);
+        eventBus.addListener(EventPriority.LOWEST, true,
+                EntityJoinLevelEvent.class, SlashBladeIaijutsuBridge::onEntityJoinCanceled);
         eventBus.addListener(EventPriority.NORMAL, false,
                 TickEvent.ServerTickEvent.class, SlashBladeIaijutsuBridge::onServerTick);
     }
@@ -269,19 +278,63 @@ final class SlashBladeIaijutsuBridge {
                 .orElse(false);
     }
 
+    static boolean hasActiveCounterSaEntities() {
+        return !COUNTER_SA_ENTITIES.isEmpty();
+    }
+
+    private static void putTrackedCounterEntity(int entityId, CounterSaEntityMeta meta) {
+        CounterSaEntityMeta prev = COUNTER_SA_ENTITIES.put(entityId, meta);
+        boolean wasJc = prev != null && prev.judgementCut();
+        boolean isJc = meta.judgementCut();
+        if (!wasJc && isJc) {
+            ACTIVE_COUNTER_JUDGEMENT_CUT_COUNT.incrementAndGet();
+        } else if (wasJc && !isJc) {
+            ACTIVE_COUNTER_JUDGEMENT_CUT_COUNT.updateAndGet(v -> Math.max(0, v - 1));
+        }
+    }
+
+    static void removeTrackedCounterEntity(int entityId) {
+        if (COUNTER_SA_ENTITIES.isEmpty()) {
+            return;
+        }
+        CounterSaEntityMeta removed = COUNTER_SA_ENTITIES.remove(entityId);
+        if (removed != null && removed.judgementCut()) {
+            ACTIVE_COUNTER_JUDGEMENT_CUT_COUNT.updateAndGet(v -> Math.max(0, v - 1));
+        }
+    }
+
+    @Nullable
+    private static CounterSaEntityMeta lookupCounterMeta(@Nullable Entity direct) {
+        if (direct == null) {
+            return null;
+        }
+        if (!COUNTER_SA_ENTITIES.isEmpty()) {
+            CounterSaEntityMeta mem = COUNTER_SA_ENTITIES.get(direct.getId());
+            if (mem != null) {
+                return mem;
+            }
+        }
+        net.minecraft.nbt.CompoundTag tag = EntityPersistentDataPeek.peek(direct);
+        if (tag == null || tag.getBoolean(AIR_TRICK_MARKER_TAG)) {
+            return null;
+        }
+        if (tag.getBoolean(COUNTER_SA_TAG) || tag.contains(COUNTER_SA_MULT_TAG)) {
+            double mult = tag.contains(COUNTER_SA_MULT_TAG) ? tag.getDouble(COUNTER_SA_MULT_TAG) : 1.0D;
+            return new CounterSaEntityMeta(
+                    mult > 1.0001D ? mult : 1.0D,
+                    tag.getBoolean(COUNTER_SA_CRIT_TAG),
+                    tag.getBoolean(COUNTER_SA_CRIT_FALLBACK_TAG),
+                    direct instanceof EntityJudgementCut
+            );
+        }
+        return null;
+    }
+
     /**
      * 判断伤害来源是否来自带反击 SA 标记的实体（不依赖倍率 > 1.0）。
      */
     static boolean isCounterSaEntity(DamageSource source) {
-        if (source == null) {
-            return false;
-        }
-        Entity direct = source.getDirectEntity();
-        if (direct == null || direct.getPersistentData().getBoolean(AIR_TRICK_MARKER_TAG)) {
-            return false;
-        }
-        return direct.getPersistentData().getBoolean(COUNTER_SA_TAG)
-                || direct.getPersistentData().contains(COUNTER_SA_MULT_TAG);
+        return source != null && lookupCounterMeta(source.getDirectEntity()) != null;
     }
 
     /**
@@ -292,21 +345,24 @@ final class SlashBladeIaijutsuBridge {
         if (source == null) {
             return IaijutsuIroncladState.GuardGrade.NONE;
         }
-        Entity direct = source.getDirectEntity();
-        if (direct != null && !direct.getPersistentData().getBoolean(AIR_TRICK_MARKER_TAG)) {
-            if (direct.getPersistentData().getBoolean(COUNTER_SA_TAG)
-                    || direct.getPersistentData().contains(COUNTER_SA_MULT_TAG)) {
-                return direct.getPersistentData().getBoolean(COUNTER_SA_CRIT_TAG)
-                        ? IaijutsuIroncladState.GuardGrade.PERFECT_GUARD
-                        : IaijutsuIroncladState.GuardGrade.PRECISE_GUARD;
-            }
+        CounterSaEntityMeta meta = lookupCounterMeta(source.getDirectEntity());
+        if (meta != null) {
+            return meta.perfectCrit()
+                    ? IaijutsuIroncladState.GuardGrade.PERFECT_GUARD
+                    : IaijutsuIroncladState.GuardGrade.PRECISE_GUARD;
+        }
+        if (!IaijutsuIroncladState.hasAnyEquipped()) {
+            return IaijutsuIroncladState.GuardGrade.NONE;
         }
         LivingEntity rawAttacker = resolveDamageAttacker(source);
         LivingEntity attacker = IaijutsuEventHandler.resolveCanonicalWearer(rawAttacker);
         if (rawAttacker == null || attacker == null || !IaijutsuIroncladState.isEquipped(attacker.getUUID())) {
             return IaijutsuIroncladState.GuardGrade.NONE;
         }
-        IaijutsuIroncladState.PlayerData data = IaijutsuIroncladState.getOrCreate(attacker.getUUID());
+        IaijutsuIroncladState.PlayerData data = IaijutsuIroncladState.getIfPresent(attacker.getUUID());
+        if (data == null) {
+            return IaijutsuIroncladState.GuardGrade.NONE;
+        }
         IaijutsuIroncladState.GuardGrade grade = data.executingSaGrade();
         if (grade != IaijutsuIroncladState.GuardGrade.PERFECT_GUARD
                 && grade != IaijutsuIroncladState.GuardGrade.PRECISE_GUARD) {
@@ -343,18 +399,12 @@ final class SlashBladeIaijutsuBridge {
         if (source == null) {
             return 1.0D;
         }
-        Entity direct = source.getDirectEntity();
-        if (direct == null || direct.getPersistentData().getBoolean(AIR_TRICK_MARKER_TAG)) {
+        CounterSaEntityMeta meta = lookupCounterMeta(source.getDirectEntity());
+        if (meta == null) {
             return 1.0D;
         }
-        double mult = 1.0D;
-        if (direct.getPersistentData().contains(COUNTER_SA_MULT_TAG)) {
-            double stored = direct.getPersistentData().getDouble(COUNTER_SA_MULT_TAG);
-            if (stored > 1.0001D) {
-                mult = stored;
-            }
-        }
-        if (direct.getPersistentData().getBoolean(COUNTER_SA_CRIT_FALLBACK_TAG)) {
+        double mult = meta.multiplier();
+        if (meta.critFallback()) {
             mult *= PERFECT_ENTITY_CRIT_FALLBACK_MULT;
         }
         return mult > 1.0001D ? mult : 1.0D;
@@ -369,6 +419,8 @@ final class SlashBladeIaijutsuBridge {
     static void clearAll() {
         PARRY_HOMING_TARGETS.clear();
         TRACKED_PROJECTILES.clear();
+        COUNTER_SA_ENTITIES.clear();
+        ACTIVE_COUNTER_JUDGEMENT_CUT_COUNT.set(0);
     }
 
     static long sCeilingPoints(IConcentrationRank rank) {
@@ -401,11 +453,11 @@ final class SlashBladeIaijutsuBridge {
      */
     static boolean maintainConcentrationRank(LivingEntity entity, boolean wasFrozen, int pointsToAdd,
                                              boolean holdActive, boolean heartbeatSync) {
-        long now = entity.level().getGameTime();
-        AtomicBoolean frozenNow = new AtomicBoolean(wasFrozen);
-        entity.getCapability(CapabilityConcentrationRank.RANK_POINT).ifPresent(rank ->
-                frozenNow.set(maintainConcentrationRank(rank, entity, now, wasFrozen, pointsToAdd, holdActive, heartbeatSync)));
-        return frozenNow.get();
+        IConcentrationRank rank = entity.getCapability(CapabilityConcentrationRank.RANK_POINT).orElse(null);
+        if (rank == null) {
+            return wasFrozen;
+        }
+        return maintainConcentrationRank(rank, entity, entity.level().getGameTime(), wasFrozen, pointsToAdd, holdActive, heartbeatSync);
     }
 
     static boolean maintainConcentrationRank(IConcentrationRank rank, LivingEntity entity, long now,
@@ -500,11 +552,11 @@ final class SlashBladeIaijutsuBridge {
         if (!shouldFreeze || player == null) {
             return false;
         }
-        long now = player.level().getGameTime();
-        AtomicBoolean frozenNow = new AtomicBoolean(wasClientFrozen);
-        player.getCapability(CapabilityConcentrationRank.RANK_POINT).ifPresent(rank ->
-                frozenNow.set(applyClientConcentrationFreeze(rank, now, wasClientFrozen, holdActive)));
-        return frozenNow.get();
+        IConcentrationRank rank = player.getCapability(CapabilityConcentrationRank.RANK_POINT).orElse(null);
+        if (rank == null) {
+            return wasClientFrozen;
+        }
+        return applyClientConcentrationFreeze(rank, player.level().getGameTime(), wasClientFrozen, holdActive);
     }
 
     static boolean applyClientConcentrationFreeze(IConcentrationRank rank, long now,
@@ -544,34 +596,36 @@ final class SlashBladeIaijutsuBridge {
         if (!isSlashBlade(stack)) {
             return false;
         }
-        AtomicBoolean stepped = new AtomicBoolean(false);
-        stack.getCapability(ItemSlashBlade.BLADESTATE).ifPresent(state -> {
-            for (int i = 0; i < extraSteps; i++) {
-                if (isSheathedComboId(state.resolvCurrentComboState(entity), state.getComboRoot())) {
+        ISlashBladeState state = stack.getCapability(ItemSlashBlade.BLADESTATE).orElse(null);
+        if (state == null) {
+            return false;
+        }
+        boolean stepped = false;
+        for (int i = 0; i < extraSteps; i++) {
+            if (isSheathedComboId(state.resolvCurrentComboState(entity), state.getComboRoot())) {
+                break;
+            }
+            state.setLastActionTime(state.getLastActionTime() - 1L);
+            AUTHORIZED_COUNTER_CAST.set(true);
+            AUTHORIZED_COUNTER_CAST_PLAYER.set(entity.getUUID());
+            try {
+                ResourceLocation resolved = state.resolvCurrentComboState(entity);
+                if (isSheathedComboId(resolved, state.getComboRoot())) {
+                    stepped = true;
                     break;
                 }
-                state.setLastActionTime(state.getLastActionTime() - 1L);
-                AUTHORIZED_COUNTER_CAST.set(true);
-                AUTHORIZED_COUNTER_CAST_PLAYER.set(entity.getUUID());
-                try {
-                    ResourceLocation resolved = state.resolvCurrentComboState(entity);
-                    if (isSheathedComboId(resolved, state.getComboRoot())) {
-                        stepped.set(true);
-                        break;
-                    }
-                    ComboState combo = ComboStateRegistry.REGISTRY.get().getValue(resolved);
-                    if (combo == null) {
-                        break;
-                    }
-                    combo.tickAction(entity);
-                    stepped.set(true);
-                } finally {
-                    AUTHORIZED_COUNTER_CAST.set(false);
-                    AUTHORIZED_COUNTER_CAST_PLAYER.remove();
+                ComboState combo = ComboStateRegistry.REGISTRY.get().getValue(resolved);
+                if (combo == null) {
+                    break;
                 }
+                combo.tickAction(entity);
+                stepped = true;
+            } finally {
+                AUTHORIZED_COUNTER_CAST.set(false);
+                AUTHORIZED_COUNTER_CAST_PLAYER.remove();
             }
-        });
-        return stepped.get();
+        }
+        return stepped;
     }
 
     /**
@@ -706,23 +760,44 @@ final class SlashBladeIaijutsuBridge {
     @Nullable
     private static LivingEntity findBestLookTarget(LivingEntity wearer, double maxRange) {
         Vec3 eye = wearer.getEyePosition();
-        Vec3 look = wearer.getLookAngle().normalize();
+        Vec3 lookRaw = wearer.getLookAngle();
+        double lookLenSq = lookRaw.x * lookRaw.x + lookRaw.y * lookRaw.y + lookRaw.z * lookRaw.z;
+        if (lookLenSq < 1.0E-8D) {
+            return null;
+        }
+        double invLook = 1.0D / Math.sqrt(lookLenSq);
+        double lx = lookRaw.x * invLook;
+        double ly = lookRaw.y * invLook;
+        double lz = lookRaw.z * invLook;
+        double maxRangeSq = maxRange * maxRange;
         AABB searchBox = wearer.getBoundingBox().inflate(maxRange);
         List<LivingEntity> candidates = wearer.level().getEntitiesOfClass(LivingEntity.class, searchBox,
                 e -> e != wearer && e.isAlive() && !e.isSpectator() && e.isPickable() && !e.isAlliedTo(wearer));
-        return candidates.stream()
-                .filter(e -> {
-                    Vec3 dir = e.getBoundingBox().getCenter().subtract(eye);
-                    double dist = dir.length();
-                    return dist <= maxRange && (dist < 2.2D || dir.normalize().dot(look) > 0.55D);
-                })
-                .min(Comparator.comparingDouble(e -> {
-                    Vec3 dir = e.getBoundingBox().getCenter().subtract(eye);
-                    double dist = Math.max(0.5D, dir.length());
-                    double align = Math.max(0.01D, dir.normalize().dot(look));
-                    return dist / (align * align);
-                }))
-                .orElse(null);
+        LivingEntity best = null;
+        double bestScore = Double.POSITIVE_INFINITY;
+        for (int i = 0, n = candidates.size(); i < n; i++) {
+            LivingEntity e = candidates.get(i);
+            AABB box = e.getBoundingBox();
+            double dx = (box.minX + box.maxX) * 0.5D - eye.x;
+            double dy = (box.minY + box.maxY) * 0.5D - eye.y;
+            double dz = (box.minZ + box.maxZ) * 0.5D - eye.z;
+            double distSq = dx * dx + dy * dy + dz * dz;
+            if (distSq > maxRangeSq) {
+                continue;
+            }
+            double dist = Math.sqrt(distSq);
+            double dot = dist > 1.0E-6D ? (dx * lx + dy * ly + dz * lz) / dist : 1.0D;
+            if (dist >= 2.2D && dot <= 0.55D) {
+                continue;
+            }
+            double align = Math.max(0.01D, dot);
+            double score = Math.max(0.5D, dist) / (align * align);
+            if (score < bestScore) {
+                bestScore = score;
+                best = e;
+            }
+        }
+        return best;
     }
 
     @Nullable
@@ -819,18 +894,19 @@ final class SlashBladeIaijutsuBridge {
         }
         long now = living.level().getGameTime();
         ItemStack stack = living.getMainHandItem();
-        AtomicBoolean alreadyApplied = new AtomicBoolean(false);
+        boolean alreadyApplied = false;
         if (isSlashBlade(stack)) {
-            stack.getCapability(ItemSlashBlade.BLADESTATE).ifPresent(state -> {
+            ISlashBladeState state = stack.getCapability(ItemSlashBlade.BLADESTATE).orElse(null);
+            if (state != null) {
                 if (loc.equals(state.getComboSeq()) && Math.abs(now - state.getLastActionTime()) <= 4L) {
-                    alreadyApplied.set(true);
-                    return;
+                    alreadyApplied = true;
+                } else {
+                    state.setComboSeq(loc);
+                    state.setLastActionTime(now);
                 }
-                state.setComboSeq(loc);
-                state.setLastActionTime(now);
-            });
+            }
         }
-        if (!alreadyApplied.get()) {
+        if (!alreadyApplied) {
             MinecraftForge.EVENT_BUS.post(new BladeMotionEvent(living, loc));
         }
         if (saSpeedBonus > 1.0E-4F) {
@@ -906,18 +982,18 @@ final class SlashBladeIaijutsuBridge {
             return false;
         }
         resetUserPoseRotationTag(wearer);
-        AtomicBoolean interrupted = new AtomicBoolean(false);
-        long now = wearer.level().getGameTime();
-        stack.getCapability(ItemSlashBlade.BLADESTATE).ifPresent(state -> {
-            ResourceLocation current = state.resolvCurrentComboState(wearer);
-            if (!isSheathedComboId(current, state.getComboRoot())) {
-                state.setComboSeq(ComboStateRegistry.NONE.getId());
-                state.setLastActionTime(now);
-                state.setOnClick(false);
-                interrupted.set(true);
-            }
-        });
-        return interrupted.get();
+        ISlashBladeState state = stack.getCapability(ItemSlashBlade.BLADESTATE).orElse(null);
+        if (state == null) {
+            return false;
+        }
+        ResourceLocation current = state.resolvCurrentComboState(wearer);
+        if (!isSheathedComboId(current, state.getComboRoot())) {
+            state.setComboSeq(ComboStateRegistry.NONE.getId());
+            state.setLastActionTime(wearer.level().getGameTime());
+            state.setOnClick(false);
+            return true;
+        }
+        return false;
     }
 
     /**
@@ -934,26 +1010,23 @@ final class SlashBladeIaijutsuBridge {
         if (!isSlashBlade(stack)) {
             return;
         }
-        long now = living.level().getGameTime();
-        AtomicBoolean interrupted = new AtomicBoolean(false);
-        stack.getCapability(ItemSlashBlade.BLADESTATE).ifPresent(state -> {
-            ResourceLocation current = state.resolvCurrentComboState(living);
-            if (!isSheathedComboId(current, state.getComboRoot())) {
-                state.setComboSeq(ComboStateRegistry.NONE.getId());
-                state.setLastActionTime(now);
-                state.setOnClick(false);
-                interrupted.set(true);
-            }
-        });
-        // 仅当确实打断了正在执行的拔刀剑连段时才清理 PlayerAnimator 层 0，避免误删其他模组的优先级 0 动画
-        if (interrupted.get()) {
+        ISlashBladeState state = stack.getCapability(ItemSlashBlade.BLADESTATE).orElse(null);
+        if (state == null) {
+            return;
+        }
+        ResourceLocation current = state.resolvCurrentComboState(living);
+        if (!isSheathedComboId(current, state.getComboRoot())) {
+            state.setComboSeq(ComboStateRegistry.NONE.getId());
+            state.setLastActionTime(living.level().getGameTime());
+            state.setOnClick(false);
+            // 仅当确实打断了正在执行的拔刀剑连段时才清理 PlayerAnimator 层 0，避免误删其他模组的优先级 0 动画
             stopOptionalPlayerAnimLayer(living);
         }
     }
 
     private static void resetUserPoseRotationTag(Entity entity) {
-        net.minecraft.nbt.CompoundTag tag = entity.getPersistentData();
-        if (tag.contains("sb_yrot") || tag.contains("sb_yrot_prev")) {
+        net.minecraft.nbt.CompoundTag tag = EntityPersistentDataPeek.peek(entity);
+        if (tag != null && (tag.contains("sb_yrot") || tag.contains("sb_yrot_prev"))) {
             tag.putFloat("sb_yrot_prev", 0.0F);
             tag.putFloat("sb_yrot", 0.0F);
         }
@@ -970,10 +1043,14 @@ final class SlashBladeIaijutsuBridge {
             Class<?> access = Class.forName("dev.kosmx.playerAnim.minecraftApi.PlayerAnimationAccess", false, cl);
             Class<?> stackCls = Class.forName("dev.kosmx.playerAnim.api.layered.AnimationStack", false, cl);
             MethodHandles.Lookup lookup = MethodHandles.publicLookup();
-            playerAnimGetLayerMh = lookup.findStatic(access, "getPlayerAnimLayer", MethodType.methodType(stackCls, acp));
-            playerAnimIsActiveMh = lookup.findVirtual(stackCls, "isActive", MethodType.methodType(boolean.class));
-            playerAnimTickMh = lookup.findVirtual(stackCls, "tick", MethodType.methodType(void.class));
-            playerAnimRemoveLayerMh = lookup.findVirtual(stackCls, "removeLayer", MethodType.methodType(boolean.class, int.class));
+            playerAnimGetLayerMh = lookup.findStatic(access, "getPlayerAnimLayer", MethodType.methodType(stackCls, acp))
+                    .asType(MethodType.methodType(Object.class, Object.class));
+            playerAnimIsActiveMh = lookup.findVirtual(stackCls, "isActive", MethodType.methodType(boolean.class))
+                    .asType(MethodType.methodType(boolean.class, Object.class));
+            playerAnimTickMh = lookup.findVirtual(stackCls, "tick", MethodType.methodType(void.class))
+                    .asType(MethodType.methodType(void.class, Object.class));
+            playerAnimRemoveLayerMh = lookup.findVirtual(stackCls, "removeLayer", MethodType.methodType(boolean.class, int.class))
+                    .asType(MethodType.methodType(boolean.class, Object.class, int.class));
             abstractClientPlayerCls = acp;
         } catch (Throwable ignored) {
             playerAnimGetLayerMh = null;
@@ -992,9 +1069,9 @@ final class SlashBladeIaijutsuBridge {
             return;
         }
         try {
-            Object animStack = playerAnimGetLayerMh.invoke(entity);
-            if (animStack != null && (boolean) playerAnimIsActiveMh.invoke(animStack)) {
-                playerAnimTickMh.invoke(animStack);
+            Object animStack = playerAnimGetLayerMh.invokeExact((Object) entity);
+            if (animStack != null && (boolean) playerAnimIsActiveMh.invokeExact(animStack)) {
+                playerAnimTickMh.invokeExact(animStack);
             }
         } catch (Throwable ignored) {
         }
@@ -1008,9 +1085,9 @@ final class SlashBladeIaijutsuBridge {
             return;
         }
         try {
-            Object animStack = playerAnimGetLayerMh.invoke(entity);
+            Object animStack = playerAnimGetLayerMh.invokeExact((Object) entity);
             if (animStack != null) {
-                playerAnimRemoveLayerMh.invoke(animStack, 0);
+                boolean ignoredResult = (boolean) playerAnimRemoveLayerMh.invokeExact(animStack, 0);
             }
         } catch (Throwable ignored) {
         }
@@ -1064,36 +1141,55 @@ final class SlashBladeIaijutsuBridge {
         }
     }
 
+    @Nullable
+    private static MethodHandle safeAsType(@Nullable MethodHandle raw, MethodType targetType) {
+        if (raw == null) {
+            return null;
+        }
+        try {
+            return raw.asType(targetType);
+        } catch (Throwable t) {
+            LOGGER.debug("Failed adapting SlashBlade MethodHandle to {}", targetType, t);
+            return null;
+        }
+    }
+
     private static void registerUpdateListener(IEventBus eventBus) {
         Class<? extends Event> updateCls = findOptionalEventClass(
                 "mods.flammpfeil.slashblade.event.SlashBladeEvent$UpdateEvent");
         if (updateCls == null) {
             return;
         }
-        MethodHandle isSelectedMh = findZeroArgGetter(updateCls, "isSelected");
-        MethodHandle getEntityMh = findZeroArgGetter(updateCls, "getEntity", "getEntityLiving");
+        MethodHandle isSelectedMh = safeAsType(
+                findZeroArgGetter(updateCls, "isSelected"),
+                MethodType.methodType(boolean.class, Event.class));
+        MethodHandle getEntityMh = safeAsType(
+                findZeroArgGetter(updateCls, "getEntity", "getEntityLiving"),
+                MethodType.methodType(Object.class, Event.class));
         if (isSelectedMh == null || getEntityMh == null) {
             return;
         }
         addDynamicEventListener(eventBus, updateCls, EventPriority.NORMAL, event -> {
+            if (!IaijutsuIroncladState.hasAnyEquipped()) {
+                return;
+            }
             try {
-                boolean selected = (boolean) isSelectedMh.invoke(event);
-                if (!selected || !(getEntityMh.invoke(event) instanceof LivingEntity wearer) || wearer.level().isClientSide()) {
+                if (!(boolean) isSelectedMh.invokeExact(event)) {
+                    return;
+                }
+                if (!(getEntityMh.invokeExact(event) instanceof LivingEntity wearer) || wearer.level().isClientSide()) {
                     return;
                 }
                 if (!IaijutsuIroncladState.isEquipped(wearer.getUUID())) {
                     return;
                 }
-                IaijutsuIroncladState.PlayerData data = IaijutsuIroncladState.getOrCreate(wearer.getUUID());
+                IaijutsuIroncladState.PlayerData data = IaijutsuIroncladState.getIfPresent(wearer.getUUID());
                 // 仅在服务端已处于冻结态且允许锁定（S 阶及以内或 3 秒 SS/SSS 保鲜期内）时顺延 lastUpdate
-                if (data.isRankFrozen() && data.phase() != IaijutsuIroncladState.Phase.VULNERABLE) {
-                    long now = wearer.level().getGameTime();
-                    boolean holdActive = data.rankHoldTicksRemaining() > 0;
-                    wearer.getCapability(CapabilityConcentrationRank.RANK_POINT).ifPresent(rank -> {
-                        if (holdActive || rank.getRawRankPoint() <= sCeilingPoints(rank)) {
-                            rank.setLastUpdte(now);
-                        }
-                    });
+                if (data != null && data.isRankFrozen() && data.phase() != IaijutsuIroncladState.Phase.VULNERABLE) {
+                    IConcentrationRank rank = wearer.getCapability(CapabilityConcentrationRank.RANK_POINT).orElse(null);
+                    if (rank != null && (data.rankHoldTicksRemaining() > 0 || rank.getRawRankPoint() <= sCeilingPoints(rank))) {
+                        rank.setLastUpdte(wearer.level().getGameTime());
+                    }
                 }
             } catch (Throwable t) {
                 LOGGER.debug("Failed handling SlashBlade UpdateEvent", t);
@@ -1113,21 +1209,28 @@ final class SlashBladeIaijutsuBridge {
             if (eventCls == null) {
                 continue;
             }
-            MethodHandle getEntityMh = findZeroArgGetter(eventCls, "getEntityLiving", "getUser", "getEntity");
+            MethodHandle getEntityMh = safeAsType(
+                    findZeroArgGetter(eventCls, "getEntityLiving", "getUser", "getEntity"),
+                    MethodType.methodType(Object.class, Event.class));
             if (getEntityMh == null) {
                 continue;
             }
-            MethodHandle setComboStateMh = findSingleArgMethod(eventCls, "setComboState", ResourceLocation.class);
+            MethodHandle setComboStateMh = safeAsType(
+                    findSingleArgMethod(eventCls, "setComboState", ResourceLocation.class),
+                    MethodType.methodType(void.class, Event.class, ResourceLocation.class));
             addDynamicEventListener(eventBus, eventCls, EventPriority.HIGHEST, event -> {
+                if (!IaijutsuIroncladState.hasAnyEquipped()) {
+                    return;
+                }
                 try {
-                    if (!(getEntityMh.invoke(event) instanceof LivingEntity living)) {
+                    if (!(getEntityMh.invokeExact(event) instanceof LivingEntity living)) {
                         return;
                     }
                     if (!isActiveLockoutTarget(living) || AUTHORIZED_COUNTER_CAST.get()) {
                         return;
                     }
                     if (setComboStateMh != null) {
-                        setComboStateMh.invoke(event, ComboStateRegistry.NONE.getId());
+                        setComboStateMh.invokeExact(event, ComboStateRegistry.NONE.getId());
                     }
                     if (event.isCancelable()) {
                         event.setCanceled(true);
@@ -1145,14 +1248,21 @@ final class SlashBladeIaijutsuBridge {
         if (doSlashCls == null) {
             return;
         }
-        MethodHandle getUserMh = findZeroArgGetter(doSlashCls, "getUser", "getEntityLiving", "getEntity");
-        MethodHandle setCriticalMh = findSingleArgMethod(doSlashCls, "setCritical", boolean.class);
+        MethodHandle getUserMh = safeAsType(
+                findZeroArgGetter(doSlashCls, "getUser", "getEntityLiving", "getEntity"),
+                MethodType.methodType(Object.class, Event.class));
         if (getUserMh == null) {
             return;
         }
+        MethodHandle setCriticalMh = safeAsType(
+                findSingleArgMethod(doSlashCls, "setCritical", boolean.class),
+                MethodType.methodType(void.class, Event.class, boolean.class));
         addDynamicEventListener(eventBus, doSlashCls, EventPriority.HIGHEST, event -> {
+            if (!IaijutsuIroncladState.hasAnyEquipped()) {
+                return;
+            }
             try {
-                if (!(getUserMh.invoke(event) instanceof LivingEntity rawUser) || rawUser.level().isClientSide()) {
+                if (!(getUserMh.invokeExact(event) instanceof LivingEntity rawUser) || rawUser.level().isClientSide()) {
                     return;
                 }
                 LivingEntity wearer = IaijutsuEventHandler.resolveCanonicalWearer(rawUser);
@@ -1168,7 +1278,7 @@ final class SlashBladeIaijutsuBridge {
                     return;
                 }
                 if (setCriticalMh != null && data.executingSaGrade() == IaijutsuIroncladState.GuardGrade.PERFECT_GUARD) {
-                    setCriticalMh.invoke(event, true);
+                    setCriticalMh.invokeExact(event, true);
                 }
             } catch (Throwable t) {
                 LOGGER.debug("Failed handling SlashBlade DoSlashEvent", t);
@@ -1186,20 +1296,31 @@ final class SlashBladeIaijutsuBridge {
         if (inputCls == null) {
             return;
         }
-        MethodHandle getEntityMh = findZeroArgGetter(inputCls, "getEntity");
-        MethodHandle getCurrentMh = findZeroArgGetter(inputCls, "getCurrent");
-        MethodHandle getStateMh = findZeroArgGetter(inputCls, "getState");
+        MethodHandle getEntityMh = safeAsType(
+                findZeroArgGetter(inputCls, "getEntity"),
+                MethodType.methodType(Object.class, Event.class));
+        MethodHandle getCurrentMh = safeAsType(
+                findZeroArgGetter(inputCls, "getCurrent"),
+                MethodType.methodType(Object.class, Event.class));
         if (getEntityMh == null || getCurrentMh == null) {
             return;
         }
+        MethodHandle getStateMh = safeAsType(
+                findZeroArgGetter(inputCls, "getState"),
+                MethodType.methodType(Object.class, Event.class));
 
         addDynamicEventListener(eventBus, inputCls, EventPriority.HIGHEST, event -> {
+            if (!IaijutsuIroncladState.hasAnyEquipped()) {
+                return;
+            }
             try {
-                if (!(getEntityMh.invoke(event) instanceof ServerPlayer player) || !isActiveLockoutTarget(player)) {
+                if (!(getEntityMh.invokeExact(event) instanceof ServerPlayer player) || !isActiveLockoutTarget(player)) {
                     return;
                 }
-                EnumSet<InputCommand> current = (EnumSet<InputCommand>) getCurrentMh.invoke(event);
-                if (current != null) {
+                Object rawCurrent = getCurrentMh.invokeExact(event);
+                if (rawCurrent instanceof EnumSet<?> rawSet) {
+                    @SuppressWarnings("unchecked")
+                    EnumSet<InputCommand> current = (EnumSet<InputCommand>) rawSet;
                     current.remove(InputCommand.L_CLICK);
                     current.remove(InputCommand.L_DOWN);
                     current.remove(InputCommand.R_CLICK);
@@ -1213,11 +1334,14 @@ final class SlashBladeIaijutsuBridge {
 
         if (getStateMh != null) {
             addDynamicEventListener(eventBus, inputCls, EventPriority.LOWEST, event -> {
+                if (!IaijutsuIroncladState.hasAnyEquipped()) {
+                    return;
+                }
                 try {
-                    if (!(getEntityMh.invoke(event) instanceof ServerPlayer player) || !isActiveLockoutTarget(player)) {
+                    if (!(getEntityMh.invokeExact(event) instanceof ServerPlayer player) || !isActiveLockoutTarget(player)) {
                         return;
                     }
-                    if (getStateMh.invoke(event) instanceof IInputState state) {
+                    if (getStateMh.invokeExact(event) instanceof IInputState state) {
                         cancelSuperSaTimers(state.getScheduler());
                     }
                 } catch (Throwable t) {
@@ -1276,37 +1400,47 @@ final class SlashBladeIaijutsuBridge {
     }
 
     private static boolean tryInheritFromParentJudgementCut(ServerLevel level, EntitySlashEffect slashEffect, LivingEntity owner) {
+        if (ACTIVE_COUNTER_JUDGEMENT_CUT_COUNT.get() <= 0) {
+            return false;
+        }
         AABB probe = slashEffect.getBoundingBox().inflate(0.35D);
         List<EntityJudgementCut> parents = level.getEntitiesOfClass(
                 EntityJudgementCut.class,
                 probe,
                 jc -> jc.isAlive()
+                        && lookupCounterMeta(jc) != null
                         && (jc.getShooter() == owner
                         || (jc.getShooter() instanceof LivingEntity shooter
                         && IaijutsuEventHandler.resolveCanonicalWearer(shooter) == owner))
-                        && (jc.getPersistentData().getBoolean(COUNTER_SA_TAG)
-                        || jc.getPersistentData().contains(COUNTER_SA_MULT_TAG))
         );
         if (parents.isEmpty()) {
             return false;
         }
-        EntityJudgementCut parent = parents.get(0);
-        slashEffect.getPersistentData().putBoolean(COUNTER_SA_TAG, true);
-        if (parent.getPersistentData().contains(COUNTER_SA_MULT_TAG)) {
-            double parentMult = parent.getPersistentData().getDouble(COUNTER_SA_MULT_TAG);
-            if (parentMult > 1.0001D) {
-                slashEffect.getPersistentData().putDouble(COUNTER_SA_MULT_TAG, parentMult);
-            }
+        CounterSaEntityMeta parentMeta = lookupCounterMeta(parents.get(0));
+        if (parentMeta == null) {
+            return false;
         }
-        if (parent.getPersistentData().getBoolean(COUNTER_SA_CRIT_TAG)) {
-            slashEffect.getPersistentData().putBoolean(COUNTER_SA_CRIT_TAG, true);
+        putTrackedCounterEntity(slashEffect.getId(), new CounterSaEntityMeta(
+                parentMeta.multiplier(), parentMeta.perfectCrit(), false, false));
+        if (parentMeta.perfectCrit()) {
             slashEffect.setIsCritical(true);
         }
         return true;
     }
 
+    private static void onEntityJoinCanceled(EntityJoinLevelEvent event) {
+        if (event.isCanceled() && event.getLevel() instanceof ServerLevel && !COUNTER_SA_ENTITIES.isEmpty()) {
+            removeTrackedCounterEntity(event.getEntity().getId());
+        }
+    }
+
     private static void onEntityJoinLevel(EntityJoinLevelEvent event) {
-        if (event.loadedFromDisk() || !(event.getLevel() instanceof ServerLevel level)) {
+        if (event.isCanceled() || event.loadedFromDisk() || !(event.getLevel() instanceof ServerLevel level)) {
+            return;
+        }
+        if (!IaijutsuIroncladState.hasAnyEquipped()
+                && ACTIVE_COUNTER_JUDGEMENT_CUT_COUNT.get() <= 0
+                && !AUTHORIZED_COUNTER_CAST.get()) {
             return;
         }
         Entity entity = event.getEntity();
@@ -1321,14 +1455,16 @@ final class SlashBladeIaijutsuBridge {
         }
 
         // 瞬步（Air Trick）锚点剑完全放行，不封锁、不贴反击增伤标签，也绝不接管其弹道制导
-        boolean isAirTrickAnchor = entity instanceof EntityAbstractSummonedSword
-                && entity.getPersistentData().getBoolean(AIR_TRICK_MARKER_TAG);
-        if (isAirTrickAnchor) {
-            return;
+        if (entity instanceof EntityAbstractSummonedSword) {
+            net.minecraft.nbt.CompoundTag existingTag = EntityPersistentDataPeek.peek(entity);
+            if (existingTag != null && existingTag.getBoolean(AIR_TRICK_MARKER_TAG)) {
+                return;
+            }
         }
 
         // 次元斩在后续 tick（1~3t）自行派生的暴击子斩击：优先继承母体次元斩的快照倍率与暴击标记，即使增伤窗口已过或佩戴者切槽不断链
-        if (entity instanceof EntitySlashEffect slashEffect
+        if (ACTIVE_COUNTER_JUDGEMENT_CUT_COUNT.get() > 0
+                && entity instanceof EntitySlashEffect slashEffect
                 && tryInheritFromParentJudgementCut(level, slashEffect, owner)) {
             return;
         }
@@ -1347,24 +1483,24 @@ final class SlashBladeIaijutsuBridge {
         }
 
         if (saAuthorized) {
-            entity.getPersistentData().putBoolean(COUNTER_SA_TAG, true);
-            double mult = data.executingSaMultiplier();
-            if (mult > 1.0001D) {
-                entity.getPersistentData().putDouble(COUNTER_SA_MULT_TAG, mult);
-            }
-            if (data.executingSaGrade() == IaijutsuIroncladState.GuardGrade.PERFECT_GUARD) {
-                entity.getPersistentData().putBoolean(COUNTER_SA_CRIT_TAG, true);
+            double rawMult = data.executingSaMultiplier();
+            double mult = rawMult > 1.0001D ? rawMult : 1.0D;
+            boolean perfectCrit = data.executingSaGrade() == IaijutsuIroncladState.GuardGrade.PERFECT_GUARD;
+            boolean critFallback = false;
+            boolean isJc = entity instanceof EntityJudgementCut;
+            if (perfectCrit) {
                 if (entity instanceof EntityAbstractSummonedSword summoned) {
                     summoned.setIsCritical(true);
-                } else if (entity instanceof EntityJudgementCut judgementCut) {
-                    judgementCut.setIsCritical(true);
+                } else if (isJc) {
+                    ((EntityJudgementCut) entity).setIsCritical(true);
                 } else if (entity instanceof EntitySlashEffect slashEffect) {
                     slashEffect.setIsCritical(true);
                 } else {
                     // 附属 SA 实体（如继承 slashblade.entity.Projectile 的自定义剑阵/光束）不支持原生 setIsCritical，结算时补足 1.5x 必暴
-                    entity.getPersistentData().putBoolean(COUNTER_SA_CRIT_FALLBACK_TAG, true);
+                    critFallback = true;
                 }
             }
+            putTrackedCounterEntity(entity.getId(), new CounterSaEntityMeta(mult, perfectCrit, critFallback, isJc));
         }
 
         if (!(entity instanceof EntityAbstractSummonedSword projectile)) {

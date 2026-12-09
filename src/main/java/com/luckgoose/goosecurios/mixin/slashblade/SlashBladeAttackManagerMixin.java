@@ -1,5 +1,6 @@
 package com.luckgoose.goosecurios.mixin.slashblade;
 
+import com.luckgoose.goosecurios.compat.slashblade.IaijutsuIroncladState.GuardGrade;
 import com.luckgoose.goosecurios.compat.slashblade.IaijutsuPenetrationHandler;
 import mods.flammpfeil.slashblade.entity.EntityAbstractSummonedSword;
 import mods.flammpfeil.slashblade.util.AttackManager;
@@ -31,9 +32,10 @@ public abstract class SlashBladeAttackManagerMixin {
         if (target instanceof EntityAbstractSummonedSword) {
             return;
         }
-        if (IaijutsuPenetrationHandler.shouldWrapCounterHurt(target, src)) {
+        GuardGrade grade = IaijutsuPenetrationHandler.resolveActiveCounterGrade(target, src);
+        if (grade != GuardGrade.NONE) {
             AttackManager.doManagedAttack(
-                    e -> IaijutsuPenetrationHandler.dispatchHurt(e, src, amount),
+                    e -> IaijutsuPenetrationHandler.dispatchHurtWithGrade(e, src, amount, grade),
                     target, forceHit, resetHit);
             ci.cancel();
         }

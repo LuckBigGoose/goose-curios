@@ -1,5 +1,6 @@
 package com.luckgoose.goosecurios.network;
 
+import com.luckgoose.goosecurios.client.ClientPacketHandlers;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraftforge.api.distmarker.Dist;
@@ -19,14 +20,16 @@ public record LovinsWrathProgressPacket(UUID viewId, long baseVersion, long vers
     public static List<LovinsWrathProgressPacket> split(UUID viewId, long baseVersion, long version,
                                                       String revision, boolean full, int wrath, int completed,
                                                       CompoundTag progress) {
-        List<String> keys = progress.getAllKeys().stream().sorted().toList();
+        List<String> keys = new ArrayList<>(progress.getAllKeys());
+        keys.sort(null);
         int parts = Math.max(1, (keys.size() + TARGETS_PER_PACKET - 1) / TARGETS_PER_PACKET);
         List<LovinsWrathProgressPacket> packets = new ArrayList<>(parts);
         for (int part = 0; part < parts; part++) {
             CompoundTag chunk = new CompoundTag();
             int end = Math.min(keys.size(), (part + 1) * TARGETS_PER_PACKET);
             for (int i = part * TARGETS_PER_PACKET; i < end; i++) {
-                chunk.put(keys.get(i), progress.getCompound(keys.get(i)).copy());
+                String k = keys.get(i);
+                chunk.put(k, progress.getCompound(k));
             }
             packets.add(new LovinsWrathProgressPacket(viewId, baseVersion, version, revision, full,
                     part, part == parts - 1, wrath, completed, chunk));
@@ -68,8 +71,7 @@ public record LovinsWrathProgressPacket(UUID viewId, long baseVersion, long vers
 
     public static void handle(LovinsWrathProgressPacket message, Supplier<NetworkEvent.Context> supplier) {
         supplier.get().enqueueWork(() -> DistExecutor.unsafeRunWhenOn(Dist.CLIENT,
-                () -> () -> ClientPacketHandlerInvoker.invoke("handleLovinsWrathProgress",
-                        new Class<?>[]{LovinsWrathProgressPacket.class}, message)));
+                () -> () -> ClientPacketHandlers.handleLovinsWrathProgress(message)));
         supplier.get().setPacketHandled(true);
     }
 }

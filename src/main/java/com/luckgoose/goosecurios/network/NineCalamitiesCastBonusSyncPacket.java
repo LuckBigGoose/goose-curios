@@ -1,5 +1,6 @@
 package com.luckgoose.goosecurios.network;
 
+import com.luckgoose.goosecurios.client.ClientPacketHandlers;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraftforge.api.distmarker.Dist;
 import net.minecraftforge.fml.DistExecutor;
@@ -77,7 +78,8 @@ public class NineCalamitiesCastBonusSyncPacket {
     }
 
     public static void handle(NineCalamitiesCastBonusSyncPacket msg, Supplier<NetworkEvent.Context> ctx) {
-        ctx.get().enqueueWork(() -> DistExecutor.unsafeRunWhenOn(Dist.CLIENT, () -> () -> ClientPacketHandlerInvoker.invoke("handleNineCalamitiesCastBonus", new Class<?>[]{long.class, List.class, long.class}, msg.until, msg.types, msg.version)));
+        ctx.get().enqueueWork(() -> DistExecutor.unsafeRunWhenOn(Dist.CLIENT, () -> () ->
+                ClientPacketHandlers.handleNineCalamitiesCastBonus(msg.until, msg.types, msg.version)));
         ctx.get().setPacketHandled(true);
     }
 }

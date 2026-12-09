@@ -79,7 +79,9 @@ final class PlaybookGoetyBridge {
         return source.getDirectEntity() instanceof IOwned;
     }
 
-    static boolean isGoetySpellDamage(ServerPlayer player, DamageSource source, long nowTick) {
+    static boolean isGoetySpellDamage(ServerPlayer player, DamageSource source, long nowTick,
+                                        @org.jetbrains.annotations.Nullable ResourceLocation damageKey,
+                                        @org.jetbrains.annotations.Nullable String directEntityNs) {
         if (source == null || isSummonOrOwnedDamage(source)) {
             return false;
         }
@@ -90,21 +92,12 @@ final class PlaybookGoetyBridge {
         if (source instanceof ModDamageSource) {
             return !ModDamageSource.physicalAttacks(source);
         }
-        boolean goetyDamageNamespace = source.typeHolder().unwrapKey()
-                .map(k -> {
-                    String ns = k.location().getNamespace();
-                    String path = k.location().getPath();
-                    return (ns.startsWith("goety")) && !path.contains("summon");
-                })
-                .orElse(false);
-        if (goetyDamageNamespace) {
+        if (damageKey != null && damageKey.getNamespace().startsWith("goety")
+                && !damageKey.getPath().contains("summon")) {
             return true;
         }
-        if (direct != null && direct != player) {
-            ResourceLocation key = BuiltInRegistries.ENTITY_TYPE.getKey(direct.getType());
-            if (key != null && key.getNamespace().startsWith("goety")) {
-                return true;
-            }
+        if (directEntityNs != null && directEntityNs.startsWith("goety")) {
+            return true;
         }
         if (source.is(DamageTypeTags.WITCH_RESISTANT_TO)) {
             long lastCast = RECENT_CAST_TICK.getOrDefault(player.getUUID(), -10000L);

@@ -127,6 +127,9 @@ public final class ClientBondWillFreezeState {
      * </ul>
      */
     public static void tick() {
+        if (FROZEN.isEmpty()) {
+            return;
+        }
         Minecraft minecraft = Minecraft.getInstance();
         if (minecraft.level == null) {
             clear();
@@ -192,7 +195,7 @@ public final class ClientBondWillFreezeState {
     }
 
     public static boolean isFrozen(Entity entity) {
-        return entity != null && FROZEN.containsKey(entity.getUUID());
+        return !FROZEN.isEmpty() && entity != null && FROZEN.containsKey(entity.getUUID());
     }
 
     public static void clear() {
@@ -204,10 +207,14 @@ public final class ClientBondWillFreezeState {
     }
 
     public static void remove(Entity entity) {
-        FROZEN.remove(entity.getUUID());
-        IDS.remove(entity.getId(), entity.getUUID());
-        DIRTY_ENTITIES.remove(entity.getUUID());
-        PENDING_SPAWNS.remove(entity.getUUID());
+        if (FROZEN.isEmpty() || entity == null) {
+            return;
+        }
+        UUID uuid = entity.getUUID();
+        FROZEN.remove(uuid);
+        IDS.remove(entity.getId(), uuid);
+        DIRTY_ENTITIES.remove(uuid);
+        PENDING_SPAWNS.remove(uuid);
     }
     
     /**
@@ -215,7 +222,7 @@ public final class ClientBondWillFreezeState {
      * 可由其他系统调用，例如检测到碰撞时
      */
     public static void markDirty(UUID entityUuid) {
-        if (FROZEN.containsKey(entityUuid)) {
+        if (!FROZEN.isEmpty() && FROZEN.containsKey(entityUuid)) {
             DIRTY_ENTITIES.add(entityUuid);
         }
     }
@@ -225,22 +232,30 @@ public final class ClientBondWillFreezeState {
      * 用于处理特殊情况，如区块重新加载
      */
     public static void markAllDirty() {
-        DIRTY_ENTITIES.addAll(FROZEN.keySet());
+        if (!FROZEN.isEmpty()) {
+            DIRTY_ENTITIES.addAll(FROZEN.keySet());
+        }
     }
 
     public static float partial(Entity entity, float normalPartialTick) {
+        if (FROZEN.isEmpty()) {
+            return normalPartialTick;
+        }
         FrozenSnapshot snapshot = snapshot(entity);
         return snapshot != null ? snapshot.partialTick() : normalPartialTick;
     }
 
     public static float entityYaw(Entity entity, float normalEntityYaw) {
+        if (FROZEN.isEmpty()) {
+            return normalEntityYaw;
+        }
         FrozenSnapshot snapshot = snapshot(entity);
         if (snapshot == null) return normalEntityYaw;
         return snapshot.livingSnapshot() != null ? snapshot.livingSnapshot().yBodyRot() : snapshot.yRot();
     }
 
     public static FrozenSnapshot snapshot(Entity entity) {
-        return entity == null ? null : FROZEN.get(entity.getUUID());
+        return (FROZEN.isEmpty() || entity == null) ? null : FROZEN.get(entity.getUUID());
     }
 
     private static FrozenSnapshot createSnapshot(int entityId, UUID entityUuid, Vec3 position, float xRot, float yRot, Entity entity) {

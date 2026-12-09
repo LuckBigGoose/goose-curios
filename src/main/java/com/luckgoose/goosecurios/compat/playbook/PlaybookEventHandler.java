@@ -133,7 +133,9 @@ public class PlaybookEventHandler {
             boolean targetEquipped = PlaybookState.isServerEquipped(targetUuid) || isPlaybookEquipped(target);
             PlaybookState.PlayerData data = PlaybookState.getIfPresent(targetUuid);
             int styleOrd = (targetEquipped && data != null) ? data.wornMaskStyleOrdinal() : -1;
-            int settingsMask = targetEquipped ? getEquippedSettingsMask(target) : PlaybookSettings.DEFAULT_MASK;
+            int settingsMask = targetEquipped
+                    ? (data != null ? data.equippedSettingsMask() : getEquippedSettingsMask(target))
+                    : PlaybookSettings.DEFAULT_MASK;
             ModNetwork.sendToPlayer(viewer,
                     new PlaybookMaskSyncPacket(targetUuid, targetEquipped, styleOrd, styleOrd,
                             PlaybookMaskSyncPacket.Action.SYNC, settingsMask));
@@ -222,7 +224,10 @@ public class PlaybookEventHandler {
     @SubscribeEvent
     public void onCurioChange(CurioChangeEvent event) {
         if (event.getEntity() instanceof ServerPlayer player) {
-            PlaybookState.requestEquipmentRefresh(player.getUUID());
+            var item = ModItems.THOUSAND_MASKS_PLAYBOOK.get();
+            if (event.getFrom().is(item) || event.getTo().is(item)) {
+                PlaybookState.requestEquipmentRefresh(player.getUUID());
+            }
         }
     }
 
@@ -288,7 +293,9 @@ public class PlaybookEventHandler {
 
                 if (!stage.retractSoundPlayed && nowTick >= stage.endTick - FINALE_RETRACT_SOUND_LEAD_TICKS) {
                     stage.retractSoundPlayed = true;
-                    if (PlaybookSettings.isSoundEffectsEnabled(getEquippedSettingsMask(owner))) {
+                    PlaybookState.PlayerData ownerData = PlaybookState.getIfPresent(stage.playerUuid);
+                    int ownerMask = ownerData != null ? ownerData.equippedSettingsMask() : PlaybookSettings.DEFAULT_MASK;
+                    if (PlaybookSettings.isSoundEffectsEnabled(ownerMask)) {
                         if (stage.flippedCount > 0) {
                             stage.level.playSound(null, owner.getX(), owner.getY(), owner.getZ(),
                                     SoundEvents.RESPAWN_ANCHOR_CHARGE, SoundSource.PLAYERS, 0.55F, 1.45F);
@@ -371,7 +378,8 @@ public class PlaybookEventHandler {
         if (strength >= (float) params.minMeleeAttackStrength()) {
             PlaybookState.getOrCreate(player.getUUID())
                     .recordValidMeleeSwing(player.level().getGameTime(), event.getTarget().getId());
-            if (PlaybookQuickSwapHooks.isValidMeleeQuickSwapItem(player.getMainHandItem())) {
+            if (PlaybookQuickSwapHooks.hasActiveMeleePrime(player)
+                    && PlaybookQuickSwapHooks.isValidMeleeQuickSwapItem(player.getMainHandItem())) {
                 PlaybookQuickSwapHooks.consumePrimedMeleeIfActive(player);
             }
         }
@@ -401,6 +409,7 @@ public class PlaybookEventHandler {
         PlaybookState.Params params = currentParams();
         PlaybookStyleResolver.Classification cls = PlaybookStyleResolver.classify(
                 player, target, event.getSource(), data, nowTick, params, false);
+        data.cacheClassification(nowTick, event.getSource(), target.getId(), cls);
         if (cls.kind() == PlaybookStyleResolver.Kind.ACTIVE_STYLE
                 && PlaybookState.willTriggerVariation(data, cls.style(), nowTick, params)) {
             target.invulnerableTime = 0;
@@ -424,8 +433,21 @@ public class PlaybookEventHandler {
         long nowTick = player.level().getGameTime();
         PlaybookState.Params params = currentParams();
         PlaybookState.PlayerData data = PlaybookState.getOrCreate(player.getUUID());
-        PlaybookStyleResolver.Classification cls = PlaybookStyleResolver.classify(
-                player, target, event.getSource(), data, nowTick, params, true);
+        PlaybookStyleResolver.Classification cls = data.consumeCachedClassification(nowTick, event.getSource(), target.getId());
+        if (cls != null) {
+            if (cls.kind() == PlaybookStyleResolver.Kind.ACTIVE_STYLE
+                    && event.getSource().getDirectEntity() == player) {
+                if (cls.style() == CombatStyle.VANILLA_MELEE
+                        && !data.consumeValidMeleeSwing(nowTick, target.getId())) {
+                    cls = PlaybookStyleResolver.Classification.PASSIVE;
+                } else if (cls.style() == CombatStyle.SLASHBLADE) {
+                    data.consumeValidMeleeSwing(nowTick, target.getId());
+                }
+            }
+        } else {
+            cls = PlaybookStyleResolver.classify(
+                    player, target, event.getSource(), data, nowTick, params, true);
+        }
 
         if (cls.kind() == PlaybookStyleResolver.Kind.EXCLUDED) {
             return;
@@ -438,8 +460,7 @@ public class PlaybookEventHandler {
             return;
         }
 
-        int settingsMask = getEquippedSettingsMask(player);
-        data.setEquippedSettingsMask(settingsMask);
+        int settingsMask = data.equippedSettingsMask();
         boolean soundEnabled = PlaybookSettings.isSoundEffectsEnabled(settingsMask);
 
         int prevSameActs = data.sameStyleActs();
@@ -775,7 +796,9 @@ public class PlaybookEventHandler {
                         10,
                         0.32D, 0.42D, 0.32D, 0.12D
                 );
-                if (PlaybookSettings.isSoundEffectsEnabled(getEquippedSettingsMask(attacker))) {
+                PlaybookState.PlayerData attackerData = PlaybookState.getIfPresent(strike.attackerUuid());
+                int attackerMask = attackerData != null ? attackerData.equippedSettingsMask() : PlaybookSettings.DEFAULT_MASK;
+                if (PlaybookSettings.isSoundEffectsEnabled(attackerMask)) {
                     strike.level().playSound(null, target.getX(), target.getY(), target.getZ(),
                             SoundEvents.AMETHYST_CLUSTER_BREAK, SoundSource.PLAYERS, 0.55F, 1.55F);
                 }
@@ -949,8 +972,7 @@ public class PlaybookEventHandler {
         CombatStyle curStyle = data.currentStyle();
         int packedMasks = PlaybookSyncPacket.packLitStyles(data.litCount(), data::litStyleOrdinalAt);
         float mult = PlaybookState.currentPassiveMultiplier(data, nowTick, params);
-        int settingsMask = getEquippedSettingsMask(player);
-        data.setEquippedSettingsMask(settingsMask);
+        int settingsMask = data.equippedSettingsMask();
 
         PlaybookSyncPacket packet = new PlaybookSyncPacket(
                 true,

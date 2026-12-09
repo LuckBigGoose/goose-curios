@@ -43,6 +43,7 @@ public class BondWillTimeStopInstance {
     
     /** 时停半径（不可变） */
     private final double radius;
+    private final double radiusSq;
 
     /**
      * 构造时停实例
@@ -57,6 +58,7 @@ public class BondWillTimeStopInstance {
         this.dimension = dimension;
         this.center = center;
         this.radius = radius;
+        this.radiusSq = radius * radius;
     }
 
     /**
@@ -127,7 +129,7 @@ public class BondWillTimeStopInstance {
      * @return 是否在时停范围内
      */
     public boolean contains(Entity entity) {
-        return entity.level().dimension() == dimension && entity.position().distanceToSqr(center) <= radius * radius;
+        return entity.level().dimension() == dimension && entity.position().distanceToSqr(center) <= radiusSq;
     }
 }
 

@@ -35,7 +35,8 @@ public record IaijutsuFxPacket(
         GUARD_STANCE,
         GUARD_CLASH,
         GUARD_BROKEN,
-        TARGET_ECHO
+        TARGET_ECHO;
+        static final Kind[] VALUES = values();
     }
 
     public static IaijutsuFxPacket syncMotion(int actorEntityId, String comboId) {
@@ -110,7 +111,7 @@ public record IaijutsuFxPacket(
     }
 
     public static IaijutsuFxPacket decode(FriendlyByteBuf buf) {
-        Kind[] kinds = Kind.values();
+        Kind[] kinds = Kind.VALUES;
         int ord = Math.max(0, Math.min(kinds.length - 1, buf.readUnsignedByte()));
         return new IaijutsuFxPacket(
                 kinds[ord],

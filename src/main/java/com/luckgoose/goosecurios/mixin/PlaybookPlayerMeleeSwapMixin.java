@@ -19,7 +19,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 public abstract class PlaybookPlayerMeleeSwapMixin {
 
     @Unique
-    private static final ThreadLocal<Boolean> GOOSE_CURIOS$IN_MAIN_HAND_SWAP = ThreadLocal.withInitial(() -> Boolean.FALSE);
+    private boolean goose_curios$inMainHandSwap;
 
     @Inject(
             method = "tick",
@@ -30,7 +30,7 @@ public abstract class PlaybookPlayerMeleeSwapMixin {
             )
     )
     private void goose_curios$markMainHandSwapStart(CallbackInfo ci) {
-        GOOSE_CURIOS$IN_MAIN_HAND_SWAP.set(Boolean.TRUE);
+        this.goose_curios$inMainHandSwap = true;
     }
 
     @Inject(
@@ -42,13 +42,13 @@ public abstract class PlaybookPlayerMeleeSwapMixin {
             )
     )
     private void goose_curios$preserveMeleeChargeOnQuickSwap(CallbackInfo ci) {
-        GOOSE_CURIOS$IN_MAIN_HAND_SWAP.set(Boolean.FALSE);
+        this.goose_curios$inMainHandSwap = false;
         PlaybookQuickSwapHooks.onPlayerMainHandSwap((Player) (Object) this);
     }
 
     @Inject(method = "resetAttackStrengthTicker", at = @At("HEAD"))
     private void goose_curios$consumeMeleePrimeOnNonSwapReset(CallbackInfo ci) {
-        if (!Boolean.TRUE.equals(GOOSE_CURIOS$IN_MAIN_HAND_SWAP.get())) {
+        if (!this.goose_curios$inMainHandSwap) {
             PlaybookQuickSwapHooks.consumePrimedMeleeIfActive((Player) (Object) this);
         }
     }

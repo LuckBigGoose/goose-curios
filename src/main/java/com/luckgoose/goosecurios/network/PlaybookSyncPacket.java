@@ -1,5 +1,6 @@
 package com.luckgoose.goosecurios.network;
 
+import com.luckgoose.goosecurios.client.ClientPacketHandlers;
 import com.luckgoose.goosecurios.compat.playbook.PlaybookSettings;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraftforge.api.distmarker.Dist;
@@ -137,11 +138,8 @@ public record PlaybookSyncPacket(
 
     public static void handle(PlaybookSyncPacket msg, Supplier<NetworkEvent.Context> ctxSupplier) {
         NetworkEvent.Context ctx = ctxSupplier.get();
-        ctx.enqueueWork(() -> DistExecutor.unsafeRunWhenOn(Dist.CLIENT, () -> () -> ClientPacketHandlerInvoker.invoke(
-                "handlePlaybookSync",
-                new Class<?>[]{PlaybookSyncPacket.class},
-                msg
-        )));
+        ctx.enqueueWork(() -> DistExecutor.unsafeRunWhenOn(Dist.CLIENT, () -> () ->
+                ClientPacketHandlers.handlePlaybookSync(msg)));
         ctx.setPacketHandled(true);
     }
 }

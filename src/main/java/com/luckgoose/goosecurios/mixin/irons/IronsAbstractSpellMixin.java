@@ -2,6 +2,7 @@ package com.luckgoose.goosecurios.mixin.irons;
 
 import com.luckgoose.goosecurios.combat.CombatStyle;
 import com.luckgoose.goosecurios.compat.irons.BookburnerHooks;
+import com.luckgoose.goosecurios.compat.irons.BookburnerState;
 import com.luckgoose.goosecurios.compat.irons.IronsCompat;
 import com.luckgoose.goosecurios.compat.playbook.PlaybookQuickSwapHooks;
 import io.redspace.ironsspellbooks.api.magic.MagicData;
@@ -125,6 +126,9 @@ public abstract class IronsAbstractSpellMixin {
     private void goose_curios$guardCastSpellInsufficientHp(Level level, int spellLevel, ServerPlayer serverPlayer,
                                                            CastSource castSource, boolean triggerCooldown,
                                                            CallbackInfo ci) {
+        if (serverPlayer == null || !BookburnerState.isServerEquipped(serverPlayer.getUUID())) {
+            return;
+        }
         if (IronsCompat.shouldRejectCastForInsufficientHp(this, serverPlayer, castSource)) {
             IronsCompat.cancelCastWithoutCooldown(serverPlayer);
             ci.cancel();
@@ -148,7 +152,8 @@ public abstract class IronsAbstractSpellMixin {
     private void goose_curios$guardAndScopeOnCast(AbstractSpell spell, Level level, int spellLevel,
                                                   LivingEntity entity, CastSource castSource,
                                                   MagicData playerMagicData) {
-        if (IronsCompat.shouldCancelOutOfRangeTargetCast(spell, level, entity, playerMagicData)) {
+        if (!(entity instanceof ServerPlayer sp) || !BookburnerState.isServerEquipped(sp.getUUID())) {
+            spell.onCast(level, spellLevel, entity, castSource, playerMagicData);
             return;
         }
         boolean entered = IronsCompat.enterOnCastScope(spell, spellLevel, entity);

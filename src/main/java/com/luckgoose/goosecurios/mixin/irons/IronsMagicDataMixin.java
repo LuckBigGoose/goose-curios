@@ -39,16 +39,17 @@ public abstract class IronsMagicDataMixin {
     private void goose_curios$clampLongCastDurationToZero(AbstractSpell spell, int spellLevel, int requestedDuration,
                                                           CastSource castSource, String castingEquipmentSlot,
                                                           CallbackInfo ci) {
+        if (this.isMob || spell == null || spell.getCastType() != CastType.LONG) {
+            return;
+        }
         boolean skippedInAttempt = PlaybookQuickSwapHooks.consumeIronsCastTimeSkipped(this.serverPlayer);
-        if (!this.isMob && spell != null && spell.getCastType() == CastType.LONG) {
-            if (BookburnerHooks.isInstantCastActive(this.serverPlayer)) {
-                this.castDuration = 0;
-                this.castDurationRemaining = 0;
-            } else if ((skippedInAttempt || requestedDuration > 0)
-                    && PlaybookQuickSwapHooks.consumeQuickSwap(this.serverPlayer, CombatStyle.IRONS_SPELLS)) {
-                this.castDuration = 0;
-                this.castDurationRemaining = 0;
-            }
+        if (BookburnerHooks.isInstantCastActive(this.serverPlayer)) {
+            this.castDuration = 0;
+            this.castDurationRemaining = 0;
+        } else if ((skippedInAttempt || requestedDuration > 0)
+                && PlaybookQuickSwapHooks.consumeQuickSwap(this.serverPlayer, CombatStyle.IRONS_SPELLS)) {
+            this.castDuration = 0;
+            this.castDurationRemaining = 0;
         }
     }
 }

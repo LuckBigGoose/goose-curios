@@ -1,6 +1,9 @@
 package com.luckgoose.goosecurios.compat.tacz;
 
 import com.luckgoose.goosecurios.config.CyberPsychosisConfig;
+import it.unimi.dsi.fastutil.longs.Long2ObjectMap;
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
+import it.unimi.dsi.fastutil.objects.ObjectIterator;
 
 import java.util.Set;
 import java.util.UUID;
@@ -39,7 +42,11 @@ public class CyberPsychosisState {
     }
 
     public static boolean consumeEquipmentRefresh(UUID uuid) {
-        return EQUIPMENT_REFRESHES.remove(uuid);
+        return !EQUIPMENT_REFRESHES.isEmpty() && EQUIPMENT_REFRESHES.remove(uuid);
+    }
+
+    public static boolean hasAnyEquipped() {
+        return !EQUIPPED_COUNTS.isEmpty();
     }
     
     /** 内部累计分数：允许低于0，但不会高于配置的最大概率。 */
@@ -51,9 +58,62 @@ public class CyberPsychosisState {
     /** 玩家最后一次仍在线且佩戴饰品的时间。 */
     private static final ConcurrentMap<UUID, Integer> LAST_SEEN_TICKS = new ConcurrentHashMap<>();
 
-    /** 玩家UUID → 射击键 → 本次射击共享判定。 */
-    private static final ConcurrentMap<UUID, ConcurrentMap<String, ShotContext>> SHOT_CONTEXTS =
+    /** 玩家UUID → 原始 long 射击键 → 本次射击共享判定（fastutil 零 String 拼接与 Long 装箱）。 */
+    private static final ConcurrentMap<UUID, PlayerShotContexts> SHOT_CONTEXTS =
             new ConcurrentHashMap<>();
+
+    private static final class PlayerShotContexts {
+        private final Long2ObjectOpenHashMap<ShotContext> map = new Long2ObjectOpenHashMap<>(8);
+
+        synchronized ShotContext get(long shotKey, int currentTick) {
+            ShotContext context = map.get(shotKey);
+            if (context != null) {
+                context.touch(currentTick);
+            }
+            return context;
+        }
+
+        synchronized ShotContext putIfAbsent(long shotKey, ShotContext proposed) {
+            ShotContext existing = map.get(shotKey);
+            if (existing != null) {
+                return existing;
+            }
+            map.put(shotKey, proposed);
+            return proposed;
+        }
+
+        synchronized ShotContext commit(long shotKey, int currentTick) {
+            ShotContext context = map.get(shotKey);
+            if (context != null && context.tryCommit(currentTick)) {
+                return context;
+            }
+            return null;
+        }
+
+        synchronized boolean pruneExpired(int currentTick) {
+            if (map.isEmpty()) {
+                return true;
+            }
+            ObjectIterator<Long2ObjectMap.Entry<ShotContext>> it = map.long2ObjectEntrySet().fastIterator();
+            while (it.hasNext()) {
+                Long2ObjectMap.Entry<ShotContext> entry = it.next();
+                if ((long) currentTick - entry.getValue().lastAccessTick > SHOT_CONTEXT_TTL_TICKS) {
+                    it.remove();
+                }
+            }
+            return map.isEmpty();
+        }
+    }
+
+    /** 将旧版 String 射击键映射为稳定 64-bit FNV-1a 键（保留测试/外部调用兼容性）。 */
+    static long hashLegacyShotKey(String shotKey) {
+        long h = 0xcbf29ce484222325L;
+        for (int i = 0, n = shotKey.length(); i < n; i++) {
+            h ^= shotKey.charAt(i);
+            h *= 0x100000001b3L;
+        }
+        return h == Long.MIN_VALUE ? 0L : h;
+    }
 
     private static final int SHOT_CONTEXT_TTL_TICKS = 600;
 
@@ -186,7 +246,7 @@ public class CyberPsychosisState {
             resetChance(uuid, initialChance);
             return;
         }
-        int resetAfterTicks = CyberPsychosisConfig.RESET_AFTER_TICKS.get();
+        int resetAfterTicks = CyberPsychosisConfig.Params.fromConfig().resetAfterTicks();
         if (CyberPsychosisMath.isExpired(lastTick, currentTick, resetAfterTicks)) {
             resetChance(uuid, initialChance);
         }
@@ -214,8 +274,9 @@ public class CyberPsychosisState {
 
     /** 增加玩家的触发概率，不超过最大值。 */
     public static void increaseChance(UUID uuid, double initialChance) {
-        double chanceIncrement = CyberPsychosisConfig.CHANCE_INCREMENT.get();
-        double maxChance = CyberPsychosisConfig.MAX_CHANCE.get();
+        CyberPsychosisConfig.Params cfg = CyberPsychosisConfig.Params.fromConfig();
+        double chanceIncrement = cfg.chanceIncrement();
+        double maxChance = cfg.maxChance();
         while (true) {
             Double chance = CHANCES.get(uuid);
             double nextChance = CyberPsychosisMath.increaseScore(
@@ -264,17 +325,35 @@ public class CyberPsychosisState {
         }
     }
 
-    /** 获取并续期指定射击的判定上下文。 */
-    public static ShotContext getShotContext(UUID uuid, String shotKey, int currentTick) {
-        ConcurrentMap<String, ShotContext> contexts = SHOT_CONTEXTS.get(uuid);
-        if (contexts == null) {
+    /** 获取并续期指定射击的判定上下文（原始 long 键热路径，零分配）。 */
+    public static ShotContext getShotContext(UUID uuid, long shotKey, int currentTick) {
+        if (SHOT_CONTEXTS.isEmpty()) {
             return null;
         }
-        ShotContext context = contexts.get(shotKey);
-        if (context != null) {
-            context.touch(currentTick);
+        PlayerShotContexts contexts = SHOT_CONTEXTS.get(uuid);
+        return contexts == null ? null : contexts.get(shotKey, currentTick);
+    }
+
+    /** 创建共享判定（原始 long 键热路径，零 String 拼接）。 */
+    public static ShotContext putShotContext(UUID uuid, long shotKey, boolean headshot,
+                                             double initialScore, boolean atCap, int currentTick) {
+        PlayerShotContexts contexts = SHOT_CONTEXTS.computeIfAbsent(uuid, ignored -> new PlayerShotContexts());
+        ShotContext proposed = new ShotContext(headshot, initialScore, atCap, currentTick);
+        return contexts.putIfAbsent(shotKey, proposed);
+    }
+
+    /** 单次查找并原子提交首次有效伤害，合并原 getShotContext + tryCommitShot 双次查找。 */
+    public static ShotContext commitShotContext(UUID uuid, long shotKey, int currentTick) {
+        if (SHOT_CONTEXTS.isEmpty()) {
+            return null;
         }
-        return context;
+        PlayerShotContexts contexts = SHOT_CONTEXTS.get(uuid);
+        return contexts == null ? null : contexts.commit(shotKey, currentTick);
+    }
+
+    /** 获取并续期指定射击的判定上下文。 */
+    public static ShotContext getShotContext(UUID uuid, String shotKey, int currentTick) {
+        return shotKey == null ? null : getShotContext(uuid, hashLegacyShotKey(shotKey), currentTick);
     }
 
     /** 创建指定射击的共享判定；并发重复创建时返回已存在的上下文。 */
@@ -286,17 +365,12 @@ public class CyberPsychosisState {
     /** 创建共享判定，并记录判定时是否处于概率上限。 */
     public static ShotContext putShotContext(UUID uuid, String shotKey, boolean headshot,
                                              double initialScore, boolean atCap, int currentTick) {
-        ConcurrentMap<String, ShotContext> contexts = SHOT_CONTEXTS.computeIfAbsent(
-                uuid, ignored -> new ConcurrentHashMap<>());
-        ShotContext proposed = new ShotContext(headshot, initialScore, atCap, currentTick);
-        ShotContext existing = contexts.putIfAbsent(shotKey, proposed);
-        return existing == null ? proposed : existing;
+        return putShotContext(uuid, hashLegacyShotKey(shotKey), headshot, initialScore, atCap, currentTick);
     }
 
     /** 首次有效伤害提交成功时返回true，同一射击的后续命中返回false。 */
     public static boolean tryCommitShot(UUID uuid, String shotKey, int currentTick) {
-        ShotContext context = getShotContext(uuid, shotKey, currentTick);
-        return context != null && context.tryCommit(currentTick);
+        return shotKey != null && commitShotContext(uuid, hashLegacyShotKey(shotKey), currentTick) != null;
     }
 
     public static void clearShotContexts(UUID uuid) {
@@ -305,12 +379,10 @@ public class CyberPsychosisState {
 
     /** 清理已不可能继续产生有效命中的射击上下文。 */
     public static void cleanupShotContexts(int currentTick) {
-        SHOT_CONTEXTS.entrySet().removeIf(playerEntry -> {
-            ConcurrentMap<String, ShotContext> contexts = playerEntry.getValue();
-            contexts.entrySet().removeIf(entry ->
-                    (long) currentTick - entry.getValue().lastAccessTick > SHOT_CONTEXT_TTL_TICKS);
-            return contexts.isEmpty();
-        });
+        if (SHOT_CONTEXTS.isEmpty()) {
+            return;
+        }
+        SHOT_CONTEXTS.entrySet().removeIf(playerEntry -> playerEntry.getValue().pruneExpired(currentTick));
     }
 
     /**
@@ -343,10 +415,11 @@ public class CyberPsychosisState {
 
     /** 计算幸运值造成的有符号初始分数调整量；负值表示负幸运带来的提升。 */
     public static double getLuckReduction(double luck) {
+        CyberPsychosisConfig.Params cfg = CyberPsychosisConfig.Params.fromConfig();
         return CyberPsychosisMath.getLuckAdjustment(
                 luck,
-                CyberPsychosisConfig.LUCK_PER_PENALTY_STEP.get(),
-                CyberPsychosisConfig.INITIAL_CHANCE_REDUCTION_PER_STEP.get());
+                cfg.luckPerPenaltyStep(),
+                cfg.initialChanceReductionPerStep());
     }
 
     /** 客户端悬浮提示用：按服务端同步参数计算幸运调整量。 */
@@ -360,21 +433,23 @@ public class CyberPsychosisState {
 
     /** 计算幸运值影响后的内部初始分数，允许低于0但不会超过最大爆头概率。 */
     public static double getEffectiveInitialChance(double luck) {
+        CyberPsychosisConfig.Params cfg = CyberPsychosisConfig.Params.fromConfig();
         return CyberPsychosisMath.getInitialScore(
-                CyberPsychosisConfig.INITIAL_CHANCE.get(),
-                CyberPsychosisConfig.MAX_CHANCE.get(),
+                cfg.initialChance(),
+                cfg.maxChance(),
                 luck,
-                CyberPsychosisConfig.LUCK_PER_PENALTY_STEP.get(),
-                CyberPsychosisConfig.INITIAL_CHANCE_REDUCTION_PER_STEP.get());
+                cfg.luckPerPenaltyStep(),
+                cfg.initialChanceReductionPerStep());
     }
 
     /** 将内部累计分数转换为真正参与随机判定的概率。 */
     public static double getRollChance(double score) {
-        return CyberPsychosisMath.getRollChance(score, CyberPsychosisConfig.MAX_CHANCE.get());
+        return CyberPsychosisMath.getRollChance(score, CyberPsychosisConfig.Params.fromConfig().maxChance());
     }
 
     private static double getInitialChance() {
-        return Math.min(CyberPsychosisConfig.INITIAL_CHANCE.get(), CyberPsychosisConfig.MAX_CHANCE.get());
+        CyberPsychosisConfig.Params cfg = CyberPsychosisConfig.Params.fromConfig();
+        return Math.min(cfg.initialChance(), cfg.maxChance());
     }
 
 }

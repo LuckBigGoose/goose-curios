@@ -1,5 +1,6 @@
 package com.luckgoose.goosecurios.network;
 
+import com.luckgoose.goosecurios.client.ClientPacketHandlers;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraftforge.api.distmarker.Dist;
 import net.minecraftforge.fml.DistExecutor;
@@ -24,9 +25,7 @@ public record BondWillCloakSyncPacket(int entityId, boolean cloaked) {
     public static void handle(BondWillCloakSyncPacket msg, Supplier<NetworkEvent.Context> ctxSupplier) {
         NetworkEvent.Context ctx = ctxSupplier.get();
         ctx.enqueueWork(() -> DistExecutor.unsafeRunWhenOn(Dist.CLIENT, () -> () ->
-                ClientPacketHandlerInvoker.invoke("handleBondWillCloak",
-                        new Class<?>[]{int.class, boolean.class},
-                        msg.entityId, msg.cloaked)));
+                ClientPacketHandlers.handleBondWillCloak(msg.entityId, msg.cloaked)));
         ctx.setPacketHandled(true);
     }
 }

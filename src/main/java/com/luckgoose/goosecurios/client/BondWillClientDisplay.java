@@ -2,13 +2,20 @@ package com.luckgoose.goosecurios.client;
 
 import com.luckgoose.goosecurios.compat.tacz.bondwill.BondWillSettings;
 import com.luckgoose.goosecurios.init.ModItems;
+import com.mojang.blaze3d.systems.RenderSystem;
+import com.mojang.blaze3d.vertex.BufferBuilder;
+import com.mojang.blaze3d.vertex.DefaultVertexFormat;
 import com.mojang.blaze3d.vertex.PoseStack;
+import com.mojang.blaze3d.vertex.Tesselator;
+import com.mojang.blaze3d.vertex.VertexFormat;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.renderer.GameRenderer;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.item.ItemStack;
 import net.minecraftforge.client.event.RenderGuiEvent;
+import org.joml.Matrix4f;
 
 import java.util.Locale;
 
@@ -57,15 +64,34 @@ public class BondWillClientDisplay {
     private static float timeStopCountdownProgress;
     private static final ItemStack SETTINGS = new ItemStack(ModItems.BOND_WILL.get());
 
+    // 缓存布尔开关与格式化字符串，避免 144FPS 逐帧读 NBT 与 String.format
+    private static int cachedSettingsMask = -1;
+    private static boolean cachedShotSound = true;
+    private static boolean cachedShotEffect = true;
+    private static boolean cachedTimeStopDesat = true;
+    private static boolean cachedTimeStopDistort = true;
+    private static boolean cachedHitboxDisplay = false;
+    private static int cachedBonusBits = Integer.MIN_VALUE;
+    private static int cachedMaxBonusBits = Integer.MIN_VALUE;
+    private static String cachedBonusText = "0.00% / 0.00%";
+    private static int cachedCooldownSec = -1;
+    private static String cachedCooldownText = "";
+    private static final Component READY_COMPONENT = Component.translatable("hud.goose_curios.bond_will.ready");
+
     public static void set(float value, float valueBonus, float valueMaxBonus, boolean valueActive) {
         set(value, valueBonus, valueMaxBonus, valueActive, valueActive, 0);
     }
 
     public static void set(float value, float valueBonus, float valueMaxBonus, boolean valueActive, boolean valueEquipped, int valueCooldownTicks) {
-        set(value, valueBonus, valueMaxBonus, valueActive, valueEquipped, valueCooldownTicks, false, 0.0F, new CompoundTag());
+        set(value, valueBonus, valueMaxBonus, valueActive, valueEquipped, valueCooldownTicks, false, 0.0F, BondWillSettings.DEFAULT_MASK);
     }
 
     public static void set(float value, float valueBonus, float valueMaxBonus, boolean valueActive, boolean valueEquipped, int valueCooldownTicks, boolean valueTimeStopActive, float valueTimeStopCountdownProgress, CompoundTag settings) {
+        set(value, valueBonus, valueMaxBonus, valueActive, valueEquipped, valueCooldownTicks,
+                valueTimeStopActive, valueTimeStopCountdownProgress, BondWillSettings.maskOf(settings));
+    }
+
+    public static void set(float value, float valueBonus, float valueMaxBonus, boolean valueActive, boolean valueEquipped, int valueCooldownTicks, boolean valueTimeStopActive, float valueTimeStopCountdownProgress, int settingsMask) {
         progress = Math.max(0.0F, Math.min(1.0F, value));
         bonus = Math.max(0.0F, valueBonus);
         maxBonus = Math.max(0.0F, valueMaxBonus);
@@ -74,9 +100,18 @@ public class BondWillClientDisplay {
         cooldownTicks = Math.max(0, valueCooldownTicks);
         timeStopActive = valueTimeStopActive && equipped && active;
         timeStopCountdownProgress = Math.max(0.0F, Math.min(1.0F, valueTimeStopCountdownProgress));
-        
-        BondWillSettings.applySettings(SETTINGS, settings);
-        
+
+        int masked = settingsMask & BondWillSettings.VALID_MASK;
+        if (masked != cachedSettingsMask) {
+            cachedSettingsMask = masked;
+            cachedTimeStopDesat = BondWillSettings.isTimeStopDesaturationEnabled(masked);
+            cachedTimeStopDistort = BondWillSettings.isTimeStopDistortionEnabled(masked);
+            cachedShotSound = BondWillSettings.isShotSoundEnabled(masked);
+            cachedShotEffect = BondWillSettings.isShotEffectEnabled(masked);
+            cachedHitboxDisplay = BondWillSettings.isHitboxDisplayEnabled(masked);
+            BondWillSettings.applyMask(SETTINGS, masked);
+        }
+
         if (!equipped) {
             BondWillImpactEffects.clear();
             BondWillGrayPostEffect.clear();
@@ -84,7 +119,7 @@ public class BondWillClientDisplay {
                     BondWillPostEffectCoordinator.Effect.TIME_STOP_GRAY, BondWillPostEffectCoordinator.Effect.PUNCH);
         }
     }
-    
+
     /**
      * 清理客户端状态（饰品摘除时调用）
      */
@@ -97,6 +132,12 @@ public class BondWillClientDisplay {
         cooldownTicks = 0;
         timeStopActive = false;
         timeStopCountdownProgress = 0.0F;
+        cachedSettingsMask = -1;
+        cachedShotSound = true;
+        cachedShotEffect = true;
+        cachedTimeStopDesat = true;
+        cachedTimeStopDistort = true;
+        cachedHitboxDisplay = false;
         BondWillImpactEffects.clear();
         BondWillGrayPostEffect.clear();
         BondWillPostEffectCoordinator.clear(Minecraft.getInstance(),
@@ -108,23 +149,23 @@ public class BondWillClientDisplay {
     }
 
     public static boolean isShotSoundEnabled() {
-        return equipped && BondWillSettings.isShotSoundEnabled(SETTINGS);
+        return equipped && cachedShotSound;
     }
 
     public static boolean isShotEffectEnabled() {
-        return equipped && BondWillSettings.isShotEffectEnabled(SETTINGS);
+        return equipped && cachedShotEffect;
     }
 
     public static boolean isTimeStopDesaturationEnabled() {
-        return equipped && BondWillSettings.isTimeStopDesaturationEnabled(SETTINGS);
+        return equipped && cachedTimeStopDesat;
     }
 
     public static boolean isTimeStopDistortionEnabled() {
-        return equipped && BondWillSettings.isTimeStopDistortionEnabled(SETTINGS);
+        return equipped && cachedTimeStopDistort;
     }
 
     public static boolean isHitboxDisplayEnabled() {
-        return equipped && BondWillSettings.isHitboxDisplayEnabled(SETTINGS);
+        return equipped && cachedHitboxDisplay;
     }
 
     public static boolean isEquipped() {
@@ -145,6 +186,9 @@ public class BondWillClientDisplay {
     }
 
     public static void render(RenderGuiEvent.Post event) {
+        if (!equipped && !active) {
+            return;
+        }
         Minecraft minecraft = Minecraft.getInstance();
         if (minecraft.player == null || minecraft.options.hideGui) {
             return;
@@ -162,18 +206,74 @@ public class BondWillClientDisplay {
         int x = width / 2 - barWidth / 2;
         int y = CrosshairHudLayout.allocate(height / 2 + 14, 15);
         float displayProgress = timeStopActive ? timeStopCountdownProgress : progress;
-        int filled = Math.round((barWidth - 2) * displayProgress);
-        String text = String.format(Locale.ROOT, "%.2f%% / %.2f%%", bonus * 100.0F, maxBonus * 100.0F);
-        int textWidth = minecraft.font.width(text);
+        int innerW = barWidth - 2;
+        int filled = Math.round(innerW * displayProgress);
+        int bBits = Float.floatToRawIntBits(bonus);
+        int mBits = Float.floatToRawIntBits(maxBonus);
+        if (bBits != cachedBonusBits || mBits != cachedMaxBonusBits) {
+            cachedBonusBits = bBits;
+            cachedMaxBonusBits = mBits;
+            cachedBonusText = String.format(Locale.ROOT, "%.2f%% / %.2f%%", bonus * 100.0F, maxBonus * 100.0F);
+        }
+        int textWidth = minecraft.font.width(cachedBonusText);
         int textColor = getProgressColor(displayProgress);
 
         graphics.fill(x, y, x + barWidth, y + barHeight, 0x44000000);
         graphics.fill(x + 1, y + 1, x + barWidth - 1, y + barHeight - 1, 0x332A2A2A);
-        for (int i = 0; i < filled; i++) {
-            float localProgress = i / (float) Math.max(1, barWidth - 3);
-            graphics.fill(x + 1 + i, y + 1, x + 2 + i, y + barHeight - 1, getProgressColor(timeStopActive ? displayProgress : progress >= 0.999F ? progress : localProgress));
+        if (filled > 0) {
+            if (timeStopActive || progress >= 0.999F) {
+                int solidColor = getProgressColor(timeStopActive ? displayProgress : progress);
+                graphics.fill(x + 1, y + 1, x + 1 + filled, y + barHeight - 1, solidColor);
+            } else {
+                drawHorizontalGradientBar(graphics, x + 1, y + 1, innerW, filled, barHeight - 2);
+            }
         }
-        graphics.drawString(minecraft.font, text, width / 2 - textWidth / 2, y + 7, textColor, true);
+        graphics.drawString(minecraft.font, cachedBonusText, width / 2 - textWidth / 2, y + 7, textColor, true);
+    }
+
+    /** 将原 72 次 1px fill() 合并为最多 3 段水平渐变 Quad 单次 Draw Call 提交。 */
+    private static void drawHorizontalGradientBar(GuiGraphics graphics, int x0, int y0, int totalW, int filledW, int h) {
+        graphics.flush();
+        int spans = PROGRESS_COLORS.length - 1;
+        float spanTotal = Math.max(1.0F, (float) totalW);
+        Matrix4f pose = graphics.pose().last().pose();
+        Tesselator tess = Tesselator.getInstance();
+        BufferBuilder buf = tess.getBuilder();
+        RenderSystem.enableBlend();
+        RenderSystem.defaultBlendFunc();
+        RenderSystem.setShader(GameRenderer::getPositionColorShader);
+        try {
+            buf.begin(VertexFormat.Mode.QUADS, DefaultVertexFormat.POSITION_COLOR);
+            for (int s = 0; s < spans; s++) {
+                float segStartPx = (s * spanTotal) / spans;
+                float segEndPx = ((s + 1) * spanTotal) / spans;
+                if (segStartPx >= filledW) {
+                    break;
+                }
+                float drawEndPx = Math.min(filledW, segEndPx);
+                if (drawEndPx <= segStartPx) {
+                    continue;
+                }
+                int colL = PROGRESS_COLORS[s];
+                float endFrac = (drawEndPx - segStartPx) / Math.max(1.0E-4F, segEndPx - segStartPx);
+                int colR = endFrac >= 0.999F ? PROGRESS_COLORS[s + 1] : lerpColor(PROGRESS_COLORS[s], PROGRESS_COLORS[s + 1], endFrac);
+                float xl = x0 + segStartPx;
+                float xr = x0 + drawEndPx;
+                float yb = y0 + h;
+                int aL = (colL >>> 24) & 0xFF, rL = (colL >>> 16) & 0xFF, gL = (colL >>> 8) & 0xFF, bL = colL & 0xFF;
+                int aR = (colR >>> 24) & 0xFF, rR = (colR >>> 16) & 0xFF, gR = (colR >>> 8) & 0xFF, bR = colR & 0xFF;
+                buf.vertex(pose, xl, yb, 0.0F).color(rL, gL, bL, aL).endVertex();
+                buf.vertex(pose, xr, yb, 0.0F).color(rR, gR, bR, aR).endVertex();
+                buf.vertex(pose, xr, y0, 0.0F).color(rR, gR, bR, aR).endVertex();
+                buf.vertex(pose, xl, y0, 0.0F).color(rL, gL, bL, aL).endVertex();
+            }
+            tess.end();
+        } finally {
+            if (buf.building()) {
+                buf.discard();
+            }
+            RenderSystem.disableBlend();
+        }
     }
 
     private static void renderStatus(RenderGuiEvent.Post event, Minecraft minecraft) {
@@ -183,7 +283,6 @@ public class BondWillClientDisplay {
         GuiGraphics graphics = event.getGuiGraphics();
         int width = minecraft.getWindow().getGuiScaledWidth();
         int height = minecraft.getWindow().getGuiScaledHeight();
-        String text = cooldownTicks > 0 ? String.format(Locale.ROOT, "%ds", Math.max(1, (cooldownTicks + 19) / 20)) : Component.translatable("hud.goose_curios.bond_will.ready").getString();
         int x = width - 117;
         int y = BottomRightHudLayout.allocate(height - 58, 12);
         int textColor = cooldownTicks > 0 ? 0xFFFF7777 : 0xFFFFE680;
@@ -193,7 +292,16 @@ public class BondWillClientDisplay {
         pose.scale(0.75F, 0.75F, 1.0F);
         graphics.renderItem(SETTINGS, 0, 0);
         pose.popPose();
-        graphics.drawString(minecraft.font, text, x + 16, y + 2, textColor, true);
+        if (cooldownTicks > 0) {
+            int sec = Math.max(1, (cooldownTicks + 19) / 20);
+            if (sec != cachedCooldownSec) {
+                cachedCooldownSec = sec;
+                cachedCooldownText = sec + "s";
+            }
+            graphics.drawString(minecraft.font, cachedCooldownText, x + 16, y + 2, textColor, true);
+        } else {
+            graphics.drawString(minecraft.font, READY_COMPONENT, x + 16, y + 2, textColor, true);
+        }
     }
 
     private static int getProgressColor(float value) {

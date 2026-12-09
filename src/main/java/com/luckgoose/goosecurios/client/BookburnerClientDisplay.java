@@ -41,7 +41,7 @@ public final class BookburnerClientDisplay {
 
     public static void acceptFx(BookburnerFxPacket packet) {
         Minecraft mc = Minecraft.getInstance();
-        if (mc.level == null || mc.player == null || !GooseClientConfig.BOOKBURNER_VFX_ENABLED.get()) {
+        if (mc.level == null || mc.player == null || !GooseClientConfig.bookburnerVfxEnabled()) {
             return;
         }
         Vec3 pos = new Vec3(packet.x(), packet.y(), packet.z());
@@ -74,6 +74,9 @@ public final class BookburnerClientDisplay {
     }
 
     public static void tick() {
+        if (BLAST_RINGS.isEmpty()) {
+            return;
+        }
         Minecraft mc = Minecraft.getInstance();
         if (mc.isPaused()) {
             return;

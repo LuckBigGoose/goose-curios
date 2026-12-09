@@ -82,12 +82,12 @@ public final class IaijutsuClientDisplay {
     }
 
     public static boolean isHudEnabled() {
-        return GooseClientConfig.IAIJUTSU_HUD_ENABLED.get()
+        return GooseClientConfig.iaijutsuHudEnabled()
                 && IaijutsuSettings.isHudDisplayEnabled(settingsMask);
     }
 
     public static boolean isVfxEnabledForGrade(boolean perfect, boolean precise) {
-        return GooseClientConfig.IAIJUTSU_VFX_ENABLED.get()
+        return GooseClientConfig.iaijutsuVfxEnabled()
                 && IaijutsuSettings.isVfxEnabledForGrade(settingsMask, perfect, precise);
     }
 
@@ -96,8 +96,8 @@ public final class IaijutsuClientDisplay {
     }
 
     public static boolean isTargetEchoVfxEnabled() {
-        return GooseClientConfig.IAIJUTSU_VFX_ENABLED.get()
-                && GooseClientConfig.IAIJUTSU_TARGET_ECHO_ENABLED.get()
+        return GooseClientConfig.iaijutsuVfxEnabled()
+                && GooseClientConfig.iaijutsuTargetEchoEnabled()
                 && IaijutsuSettings.isTargetEchoVfxEnabled(settingsMask);
     }
 
@@ -250,7 +250,7 @@ public final class IaijutsuClientDisplay {
             desyncGuardUpCooldownTicks = 0;
         }
 
-        Phase[] phases = Phase.values();
+        Phase[] phases = Phase.VALUES;
         Phase incomingPhase = phases[Mth.clamp(packet.phaseOrdinal(), 0, phases.length - 1)];
         boolean matchesLatestInput = packet.inputId() == activeInputId;
         boolean counterReadyNotStale = incomingPhase == Phase.COUNTER_READY
@@ -285,7 +285,7 @@ public final class IaijutsuClientDisplay {
             normalBlockHits = Math.max(0, packet.normalBlockHits());
             counterWindowTicksRemaining = Math.max(0, packet.counterWindowTicksRemaining());
             vulnerableTicksRemaining = Math.max(0, packet.vulnerableTicksRemaining());
-            GuardGrade[] grades = GuardGrade.values();
+            GuardGrade[] grades = GuardGrade.VALUES;
             primedGrade = grades[Mth.clamp(packet.primedGradeOrdinal(), 0, grades.length - 1)];
             chainBonusCount = Math.max(0, packet.chainBonusCount());
 

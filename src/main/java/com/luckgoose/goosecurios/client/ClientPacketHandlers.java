@@ -53,6 +53,10 @@ public final class ClientPacketHandlers {
         BondWillClientDisplay.set(progress, bonus, maxBonus, active, equipped, cooldownTicks, timeStopActive, timeStopCountdownProgress, settings);
     }
 
+    public static void handleBondWill(float progress, float bonus, float maxBonus, boolean active, boolean equipped, int cooldownTicks, boolean timeStopActive, float timeStopCountdownProgress, int settingsMask) {
+        BondWillClientDisplay.set(progress, bonus, maxBonus, active, equipped, cooldownTicks, timeStopActive, timeStopCountdownProgress, settingsMask);
+    }
+
     public static void handleBondWillImpact(int entityId, int shooterEntityId, float progress) {
         BondWillImpactEffects.play(entityId, shooterEntityId, progress);
     }

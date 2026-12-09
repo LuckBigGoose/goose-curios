@@ -122,7 +122,10 @@ public class BookburnerEventHandler {
     @SubscribeEvent
     public void onCurioChange(CurioChangeEvent event) {
         if (event.getEntity() instanceof ServerPlayer player) {
-            BookburnerState.requestEquipmentRefresh(player.getUUID());
+            var item = ModItems.BOOKBURNER_TONGUE_STUD.get();
+            if (event.getFrom().is(item) || event.getTo().is(item)) {
+                BookburnerState.requestEquipmentRefresh(player.getUUID());
+            }
         }
     }
 
@@ -264,17 +267,17 @@ public class BookburnerEventHandler {
 
     public static double computeDistanceToCaster(Entity caster, Vec3 point) {
         AABB box = caster.getBoundingBox();
-        double cx = Mth.clamp(point.x, box.minX, box.maxX);
-        double cy = Mth.clamp(point.y, box.minY, box.maxY);
-        double cz = Mth.clamp(point.z, box.minZ, box.maxZ);
-        return point.distanceTo(new Vec3(cx, cy, cz));
+        double dx = point.x - Mth.clamp(point.x, box.minX, box.maxX);
+        double dy = point.y - Mth.clamp(point.y, box.minY, box.maxY);
+        double dz = point.z - Mth.clamp(point.z, box.minZ, box.maxZ);
+        return Math.sqrt(dx * dx + dy * dy + dz * dz);
     }
 
     public static double computeHorizontalDistanceToCaster(Entity caster, Vec3 point) {
         AABB box = caster.getBoundingBox();
         double dx = point.x - Mth.clamp(point.x, box.minX, box.maxX);
         double dz = point.z - Mth.clamp(point.z, box.minZ, box.maxZ);
-        return Math.hypot(dx, dz);
+        return Math.sqrt(dx * dx + dz * dz);
     }
 
     private static void refreshEquipment(ServerPlayer player) {

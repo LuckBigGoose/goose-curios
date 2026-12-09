@@ -29,7 +29,73 @@ public final class BondWillSettings {
     public static final String SHOT_EFFECT = "ShotEffect";
     public static final String HITBOX_DISPLAY = "HitboxDisplay";
 
+    public static final int BIT_TIME_STOP_DESATURATION = 1 << 0;
+    public static final int BIT_TIME_STOP_DISTORTION = 1 << 1;
+    public static final int BIT_SHOT_SOUND = 1 << 2;
+    public static final int BIT_SHOT_EFFECT = 1 << 3;
+    public static final int BIT_HITBOX_DISPLAY = 1 << 4;
+    public static final int VALID_MASK = 0x1F;
+    public static final int DEFAULT_MASK = BIT_TIME_STOP_DESATURATION | BIT_TIME_STOP_DISTORTION
+            | BIT_SHOT_SOUND | BIT_SHOT_EFFECT;
+
     private BondWillSettings() {
+    }
+
+    public static int maskOf(ItemStack stack) {
+        if (stack == null || stack.isEmpty()) {
+            return DEFAULT_MASK;
+        }
+        CompoundTag tag = stack.getTag();
+        if (tag == null || !tag.contains(ROOT, CompoundTag.TAG_COMPOUND)) {
+            return DEFAULT_MASK;
+        }
+        return maskOf(tag.getCompound(ROOT));
+    }
+
+    public static int maskOf(CompoundTag settings) {
+        if (settings == null || settings.isEmpty()) {
+            return DEFAULT_MASK;
+        }
+        CompoundTag source = settings.contains(ROOT, CompoundTag.TAG_COMPOUND)
+                ? settings.getCompound(ROOT)
+                : settings;
+        int mask = 0;
+        if (readBoolean(source, TIME_STOP_DESATURATION)) mask |= BIT_TIME_STOP_DESATURATION;
+        if (readBoolean(source, TIME_STOP_DISTORTION)) mask |= BIT_TIME_STOP_DISTORTION;
+        if (readBoolean(source, SHOT_SOUND)) mask |= BIT_SHOT_SOUND;
+        if (readBoolean(source, SHOT_EFFECT)) mask |= BIT_SHOT_EFFECT;
+        if (readBooleanDefaultFalse(source, HITBOX_DISPLAY)) mask |= BIT_HITBOX_DISPLAY;
+        return mask;
+    }
+
+    public static void applyMask(ItemStack stack, int mask) {
+        int masked = mask & VALID_MASK;
+        CompoundTag target = getOrCreateSettings(stack);
+        target.putBoolean(TIME_STOP_DESATURATION, (masked & BIT_TIME_STOP_DESATURATION) != 0);
+        target.putBoolean(TIME_STOP_DISTORTION, (masked & BIT_TIME_STOP_DISTORTION) != 0);
+        target.putBoolean(SHOT_SOUND, (masked & BIT_SHOT_SOUND) != 0);
+        target.putBoolean(SHOT_EFFECT, (masked & BIT_SHOT_EFFECT) != 0);
+        target.putBoolean(HITBOX_DISPLAY, (masked & BIT_HITBOX_DISPLAY) != 0);
+    }
+
+    public static boolean isTimeStopDesaturationEnabled(int mask) {
+        return (mask & BIT_TIME_STOP_DESATURATION) != 0;
+    }
+
+    public static boolean isTimeStopDistortionEnabled(int mask) {
+        return (mask & BIT_TIME_STOP_DISTORTION) != 0;
+    }
+
+    public static boolean isShotSoundEnabled(int mask) {
+        return (mask & BIT_SHOT_SOUND) != 0;
+    }
+
+    public static boolean isShotEffectEnabled(int mask) {
+        return (mask & BIT_SHOT_EFFECT) != 0;
+    }
+
+    public static boolean isHitboxDisplayEnabled(int mask) {
+        return (mask & BIT_HITBOX_DISPLAY) != 0;
     }
 
     public static boolean isTimeStopDesaturationEnabled(ItemStack stack) {

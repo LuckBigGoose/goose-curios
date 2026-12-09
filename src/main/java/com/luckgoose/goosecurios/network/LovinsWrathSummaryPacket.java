@@ -1,5 +1,6 @@
 package com.luckgoose.goosecurios.network;
 
+import com.luckgoose.goosecurios.client.ClientPacketHandlers;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraftforge.api.distmarker.Dist;
 import net.minecraftforge.fml.DistExecutor;
@@ -19,8 +20,7 @@ public record LovinsWrathSummaryPacket(int wrath, int completed) {
 
     public static void handle(LovinsWrathSummaryPacket message, Supplier<NetworkEvent.Context> supplier) {
         supplier.get().enqueueWork(() -> DistExecutor.unsafeRunWhenOn(Dist.CLIENT,
-                () -> () -> ClientPacketHandlerInvoker.invoke("handleLovinsWrathSummary",
-                        new Class<?>[]{int.class, int.class}, message.wrath, message.completed)));
+                () -> () -> ClientPacketHandlers.handleLovinsWrathSummary(message.wrath, message.completed)));
         supplier.get().setPacketHandled(true);
     }
 }

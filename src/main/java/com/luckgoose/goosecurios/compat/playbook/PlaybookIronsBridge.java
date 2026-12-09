@@ -25,7 +25,7 @@ final class PlaybookIronsBridge {
         return source != null && source.getDirectEntity() instanceof MagicSummon;
     }
 
-    static boolean isIronsSpellDamage(DamageSource source) {
+    static boolean isIronsSpellDamage(DamageSource source, @org.jetbrains.annotations.Nullable String damageNs) {
         if (source == null) {
             return false;
         }
@@ -42,9 +42,7 @@ final class PlaybookIronsBridge {
                 || direct instanceof AbstractShieldEntity) {
             return true;
         }
-        return source.typeHolder().unwrapKey()
-                .map(k -> "irons_spellbooks".equals(k.location().getNamespace()))
-                .orElse(false);
+        return "irons_spellbooks".equals(damageNs);
     }
 
     static void restoreMana(ServerPlayer player, double manaRestoreRatio) {

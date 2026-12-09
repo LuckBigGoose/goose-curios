@@ -144,6 +144,8 @@ public final class NineCalamitiesVolleyManager {
         boolean nonChargingFired;
         boolean channelingBroadcasted;
         boolean mainSpellFired;
+        @Nullable Vec3 cachedAimPoint;
+        int lastAimRaycastTick = Integer.MIN_VALUE;
 
         CastSession(UUID playerUuid, int mainSlot, ItemStack mainStack, boolean mainIsCharging,
                     int effectiveChantTicks, List<LockedSecondary> secondaries) {
@@ -164,6 +166,22 @@ public final class NineCalamitiesVolleyManager {
             int chantTotalTicks
     ) {
     }
+
+    /** 快捷栏热路径零分配稳定性快照：主槽/9 格魔杖引用与 NBT 引用/冷却位掩码未变时直接跳过全量扫描。 */
+    private static final class HotbarSteadyCache {
+        int mainSlot = -1;
+        final ItemStack[] stacks = new ItemStack[NineCalamitiesFormationMath.HOTBAR_SIZE];
+        final net.minecraft.nbt.CompoundTag[] tags = new net.minecraft.nbt.CompoundTag[NineCalamitiesFormationMath.HOTBAR_SIZE];
+        final net.minecraft.world.item.Item[] focusItems = new net.minecraft.world.item.Item[NineCalamitiesFormationMath.HOTBAR_SIZE];
+        int foilMask;
+        int cooldownMask;
+        boolean chanting;
+        boolean channeling;
+        int chantTotalTicks;
+        boolean populated;
+    }
+
+    private static final Map<UUID, HotbarSteadyCache> HOTBAR_STEADY_CACHES = new ConcurrentHashMap<>();
 
     // ==================== 线程上下文查询（供 Mixin 与事件使用） ====================
 
@@ -433,18 +451,25 @@ public final class NineCalamitiesVolleyManager {
         if (stack == null || stack.isEmpty()) {
             return -1;
         }
+        boolean hasServerSessions = !ACTIVE_SESSIONS.isEmpty();
+        boolean hasClientOverride = FMLEnvironment.dist.isClient()
+                && clientLocalChantActive
+                && clientLocalChantOverrideTicks > 0;
+        if (!hasServerSessions && !hasClientOverride) {
+            return -1;
+        }
         if (stack.getItem() instanceof IWand wand && wand.getSpell(stack) instanceof IChargingSpell) {
             return -1;
         }
-        for (CastSession session : ACTIVE_SESSIONS.values()) {
-            if (!session.mainIsCharging && session.mainStack == stack && session.effectiveChantTicks > 0) {
-                return session.effectiveChantTicks;
+        if (hasServerSessions) {
+            for (CastSession session : ACTIVE_SESSIONS.values()) {
+                if (!session.mainIsCharging && session.mainStack == stack && session.effectiveChantTicks > 0) {
+                    return session.effectiveChantTicks;
+                }
             }
         }
-        if (FMLEnvironment.dist.isClient() && clientLocalChantActive && clientLocalChantOverrideTicks > 0) {
-            if (isClientLocalMainHandStack(stack)) {
-                return clientLocalChantOverrideTicks;
-            }
+        if (hasClientOverride && isClientLocalMainHandStack(stack)) {
+            return clientLocalChantOverrideTicks;
         }
         return -1;
     }
@@ -657,9 +682,25 @@ public final class NineCalamitiesVolleyManager {
         if (!player.isAlive() || !NineCalamitiesEventHandler.hasNineCalamitiesRing(player)) {
             return;
         }
+        boolean hasActiveCharging = false;
+        for (int i = 0, n = session.secondaries.size(); i < n; i++) {
+            LockedSecondary s = session.secondaries.get(i);
+            if (s.isCharging && !s.finished) {
+                hasActiveCharging = true;
+                break;
+            }
+        }
+        if (!hasActiveCharging) {
+            return;
+        }
         NineCalamitiesConfig.Params params = NineCalamitiesConfig.Params.fromConfig();
         ServerLevel level = player.serverLevel();
-        Vec3 aimPoint = raycastAimPoint(level, player, AIM_RAYCAST_RANGE);
+        Vec3 aimPoint = session.cachedAimPoint;
+        if (aimPoint == null || (castTime - session.lastAimRaycastTick) >= 2 || castTime < session.lastAimRaycastTick) {
+            aimPoint = raycastAimPoint(level, player, AIM_RAYCAST_RANGE);
+            session.cachedAimPoint = aimPoint;
+            session.lastAimRaycastTick = castTime;
+        }
         boolean soulsChanged = false;
 
         for (LockedSecondary sec : session.secondaries) {
@@ -984,29 +1025,76 @@ public final class NineCalamitiesVolleyManager {
         }
 
         if (!holdingWand) {
+            HOTBAR_STEADY_CACHES.remove(uuid);
             SyncFingerprint prev = LAST_SYNC_FINGERPRINTS.get(uuid);
             if (prev != null && prev.active()) {
                 SyncFingerprint inactive = new SyncFingerprint(false, List.of(), false, false, 0);
                 LAST_SYNC_FINGERPRINTS.put(uuid, inactive);
-                broadcastFloatingState(player, List.of(), false, false, 0, 0, false, 0);
+                broadcastFloatingState(player, List.of(), false, false, 0, 0, false, 0, true);
             }
             return;
         }
 
-        NineCalamitiesConfig.Params params = NineCalamitiesConfig.Params.fromConfig();
-        List<ResolvedFloatingWand> floating = collectFloatingWands(player, params);
         boolean chanting = session != null && (session.mainIsCharging || session.effectiveChantTicks > 0);
         boolean channeling = session != null && session.mainIsCharging && session.nonChargingFired;
         int chantTotal = session != null ? session.effectiveChantTicks : 0;
 
+        // 零分配稳态校验：快捷栏 9 格引用、NBT 引用、冷却位掩码与吟唱态均未变化时直接跳过全量扫描
+        HotbarSteadyCache steady = HOTBAR_STEADY_CACHES.computeIfAbsent(uuid, k -> new HotbarSteadyCache());
+        int mainSlot = player.getInventory().selected;
+        int cdMask = 0;
+        int foilMask = 0;
+        boolean same = steady.populated
+                && steady.mainSlot == mainSlot
+                && steady.chanting == chanting
+                && steady.channeling == channeling
+                && steady.chantTotalTicks == chantTotal;
+        for (int s = 0; s < NineCalamitiesFormationMath.HOTBAR_SIZE; s++) {
+            ItemStack st = player.getInventory().items.get(s);
+            net.minecraft.nbt.CompoundTag tag = st.isEmpty() ? null : st.getTag();
+            net.minecraft.world.item.Item focusItem = null;
+            if (isWandStack(st)) {
+                ItemStack focus = IWand.getFocus(st);
+                if (focus != null && !focus.isEmpty()) {
+                    focusItem = focus.getItem();
+                }
+                if (st.hasFoil()) {
+                    foilMask |= (1 << s);
+                }
+                if (s != mainSlot && ((IWand) st.getItem()).isOnCooldown(player, st)) {
+                    cdMask |= (1 << s);
+                }
+            }
+            if (same && (steady.stacks[s] != st || steady.tags[s] != tag || steady.focusItems[s] != focusItem)) {
+                same = false;
+            }
+            steady.stacks[s] = st;
+            steady.tags[s] = tag;
+            steady.focusItems[s] = focusItem;
+        }
+        if (same && steady.cooldownMask == cdMask && steady.foilMask == foilMask && LAST_SYNC_FINGERPRINTS.containsKey(uuid)) {
+            return;
+        }
+        steady.mainSlot = mainSlot;
+        steady.foilMask = foilMask;
+        steady.cooldownMask = cdMask;
+        steady.chanting = chanting;
+        steady.channeling = channeling;
+        steady.chantTotalTicks = chantTotal;
+        steady.populated = true;
+
+        NineCalamitiesConfig.Params params = NineCalamitiesConfig.Params.fromConfig();
+        List<ResolvedFloatingWand> floating = collectFloatingWands(player, params);
+
         SyncFingerprint fp = buildFingerprint(true, floating, chanting, channeling, chantTotal);
         SyncFingerprint prev = LAST_SYNC_FINGERPRINTS.get(uuid);
         if (!Objects.equals(prev, fp)) {
+            boolean includeWands = prev == null || !prev.active() || !prev.keys().equals(fp.keys());
             LAST_SYNC_FINGERPRINTS.put(uuid, fp);
             int elapsed = (chanting && player.isUsingItem())
                     ? Math.max(0, player.getUseItem().getUseDuration() - player.getUseItemRemainingTicks())
                     : 0;
-            broadcastFloatingState(player, floating, chanting, channeling, chantTotal, elapsed, false, 0);
+            broadcastFloatingState(player, floating, chanting, channeling, chantTotal, elapsed, false, 0, includeWands);
         }
     }
 
@@ -1022,7 +1110,7 @@ public final class NineCalamitiesVolleyManager {
         List<ResolvedFloatingWand> floating = collectFloatingWands(target, params);
         CastSession session = ACTIVE_SESSIONS.get(target.getUUID());
         boolean chanting = session != null && target.isUsingItem() && (session.mainIsCharging || session.effectiveChantTicks > 0);
-        boolean channeling = session != null && session.mainIsCharging && session.nonChargingFired;
+        boolean channeling = chanting && session.mainIsCharging && session.nonChargingFired;
         int chantTotal = session != null ? session.effectiveChantTicks : 0;
         int elapsed = chanting
                 ? Math.max(0, target.getUseItem().getUseDuration() - target.getUseItemRemainingTicks())
@@ -1034,14 +1122,20 @@ public final class NineCalamitiesVolleyManager {
         ModNetwork.sendToPlayer(viewer, packet);
     }
 
+    public static void invalidateHotbarCaches() {
+        HOTBAR_STEADY_CACHES.clear();
+    }
+
     public static void clearPlayer(UUID playerUuid) {
         ACTIVE_SESSIONS.remove(playerUuid);
         LAST_SYNC_FINGERPRINTS.remove(playerUuid);
+        HOTBAR_STEADY_CACHES.remove(playerUuid);
     }
 
     public static void clearAll() {
         ACTIVE_SESSIONS.clear();
         LAST_SYNC_FINGERPRINTS.clear();
+        HOTBAR_STEADY_CACHES.clear();
     }
 
     // ==================== 内部工具方法 ====================
@@ -1060,9 +1154,11 @@ public final class NineCalamitiesVolleyManager {
                 ? Math.max(0, player.getUseItem().getUseDuration() - player.getUseItemRemainingTicks())
                 : 0;
 
+        SyncFingerprint prev = LAST_SYNC_FINGERPRINTS.get(player.getUUID());
         SyncFingerprint fp = buildFingerprint(active, floating, chanting, channeling, chantTotal);
+        boolean includeWands = !active || prev == null || !prev.active() || !prev.keys().equals(fp.keys());
         LAST_SYNC_FINGERPRINTS.put(player.getUUID(), fp);
-        broadcastFloatingState(player, floating, chanting, channeling, chantTotal, elapsed, burstTriggered, burstCount);
+        broadcastFloatingState(player, floating, chanting, channeling, chantTotal, elapsed, burstTriggered, burstCount, includeWands);
     }
 
     private static void broadcastFloatingState(
@@ -1075,12 +1171,33 @@ public final class NineCalamitiesVolleyManager {
             boolean burstTriggered,
             int burstCount
     ) {
+        SyncFingerprint prev = LAST_SYNC_FINGERPRINTS.get(player.getUUID());
+        boolean active = NineCalamitiesEventHandler.hasNineCalamitiesRing(player) && isWandStack(player.getMainHandItem());
+        SyncFingerprint fp = buildFingerprint(active, active ? floating : List.of(),
+                active && chanting, active && channeling, active ? chantTotalTicks : 0);
+        boolean includeWands = !active || prev == null || !prev.active() || !prev.keys().equals(fp.keys());
+        LAST_SYNC_FINGERPRINTS.put(player.getUUID(), fp);
+        broadcastFloatingState(player, floating, chanting, channeling, chantTotalTicks, chantElapsedTicks,
+                burstTriggered, burstCount, includeWands);
+    }
+
+    private static void broadcastFloatingState(
+            ServerPlayer player,
+            List<ResolvedFloatingWand> floating,
+            boolean chanting,
+            boolean channeling,
+            int chantTotalTicks,
+            int chantElapsedTicks,
+            boolean burstTriggered,
+            int burstCount,
+            boolean includeWands
+    ) {
         boolean active = NineCalamitiesEventHandler.hasNineCalamitiesRing(player) && isWandStack(player.getMainHandItem());
         NineCalamitiesFloatingWandsSyncPacket packet = buildPacket(
-                player.getUUID(), active, active ? floating : List.of(),
+                player.getUUID(), active, (active && includeWands) ? floating : List.of(),
                 active && chanting, active && channeling,
                 active ? chantTotalTicks : 0, active ? chantElapsedTicks : 0,
-                burstTriggered, burstCount
+                burstTriggered, burstCount, includeWands
         );
         ModNetwork.CHANNEL.send(PacketDistributor.TRACKING_ENTITY_AND_SELF.with(() -> player), packet);
     }
@@ -1096,12 +1213,34 @@ public final class NineCalamitiesVolleyManager {
             boolean burstTriggered,
             int burstCount
     ) {
-        List<FloatingWandEntry> entries = new ArrayList<>(floating.size());
-        for (ResolvedFloatingWand wand : floating) {
-            entries.add(new FloatingWandEntry(wand.hotbarSlot(), wand.wandStack().copy(), wand.spellColorRgb()));
+        return buildPacket(uuid, active, floating, chanting, channeling, chantTotalTicks, chantElapsedTicks,
+                burstTriggered, burstCount, true);
+    }
+
+    private static NineCalamitiesFloatingWandsSyncPacket buildPacket(
+            UUID uuid,
+            boolean active,
+            List<ResolvedFloatingWand> floating,
+            boolean chanting,
+            boolean channeling,
+            int chantTotalTicks,
+            int chantElapsedTicks,
+            boolean burstTriggered,
+            int burstCount,
+            boolean includeWands
+    ) {
+        List<FloatingWandEntry> entries;
+        if (includeWands && active && !floating.isEmpty()) {
+            entries = new ArrayList<>(floating.size());
+            for (ResolvedFloatingWand wand : floating) {
+                entries.add(new FloatingWandEntry(wand.hotbarSlot(), wand.wandStack().copy(), wand.spellColorRgb()));
+            }
+        } else {
+            entries = List.of();
         }
         return new NineCalamitiesFloatingWandsSyncPacket(
-                uuid, active, entries, chanting, channeling, chantTotalTicks, chantElapsedTicks, burstTriggered, burstCount
+                uuid, active, entries, chanting, channeling, chantTotalTicks, chantElapsedTicks,
+                burstTriggered, burstCount, includeWands
         );
     }
 
@@ -1117,7 +1256,8 @@ public final class NineCalamitiesVolleyManager {
         }
         List<String> keys = new ArrayList<>(floating.size());
         for (ResolvedFloatingWand w : floating) {
-            keys.add(w.hotbarSlot() + ":" + w.wandItemId() + ":" + w.focusItemId());
+            keys.add(w.hotbarSlot() + ":" + w.wandItemId() + ":" + w.focusItemId()
+                    + ":" + w.spellColorRgb() + ":" + (w.wandStack().hasFoil() ? 1 : 0));
         }
         return new SyncFingerprint(true, List.copyOf(keys), chanting, channeling, chantTotalTicks);
     }
@@ -1260,7 +1400,11 @@ public final class NineCalamitiesVolleyManager {
 
     private static boolean isClientLocalMainHandStack(ItemStack stack) {
         try {
-            return com.luckgoose.goosecurios.client.NineCalamitiesClientDisplay.isLocalMainHandStack(stack);
+            Boolean res = net.minecraftforge.fml.DistExecutor.unsafeCallWhenOn(
+                    net.minecraftforge.api.distmarker.Dist.CLIENT,
+                    () -> () -> com.luckgoose.goosecurios.client.NineCalamitiesClientDisplay.isLocalMainHandStack(stack)
+            );
+            return Boolean.TRUE.equals(res);
         } catch (Throwable ignored) {
             return false;
         }

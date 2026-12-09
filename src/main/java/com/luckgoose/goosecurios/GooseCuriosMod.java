@@ -3,12 +3,8 @@ package com.luckgoose.goosecurios;
 import com.luckgoose.goosecurios.advancement.GooseAdvancements;
 import com.luckgoose.goosecurios.compat.irons.BookburnerEventHandler;
 import com.luckgoose.goosecurios.compat.irons.IronsCompat;
-import com.luckgoose.goosecurios.compat.malum.MalumCompat;
-import com.luckgoose.goosecurios.compat.malum.UndertakerEventHandler;
 import com.luckgoose.goosecurios.compat.playbook.PlaybookEventHandler;
 import com.luckgoose.goosecurios.compat.playbook.PlaybookStyleResolver;
-import com.luckgoose.goosecurios.compat.receiver.GunWitchsReceiverEventHandler;
-import com.luckgoose.goosecurios.compat.receiver.TaczReceiverBridge;
 import com.luckgoose.goosecurios.compat.slashblade.IaijutsuEventHandler;
 import com.luckgoose.goosecurios.compat.slashblade.SlashBladeCompat;
 import com.luckgoose.goosecurios.compat.tacz.BondWillTaczEvents;
@@ -17,15 +13,14 @@ import com.luckgoose.goosecurios.config.BondWillConfig;
 import com.luckgoose.goosecurios.config.BookburnerConfig;
 import com.luckgoose.goosecurios.config.CyberPsychosisConfig;
 import com.luckgoose.goosecurios.config.GooseClientConfig;
-import com.luckgoose.goosecurios.config.GunWitchsReceiverConfig;
 import com.luckgoose.goosecurios.config.IaijutsuIroncladConfig;
 import com.luckgoose.goosecurios.config.LovinsWrathConfig;
 import com.luckgoose.goosecurios.config.NineCalamitiesConfig;
 import com.luckgoose.goosecurios.config.ThousandMasksConfig;
-import com.luckgoose.goosecurios.config.UndertakerLanternConfig;
 import com.luckgoose.goosecurios.event.GoetyEventBridge;
 import com.luckgoose.goosecurios.event.LovinsWrathEventHandler;
 import com.luckgoose.goosecurios.event.NineCalamitiesEventHandler;
+import com.luckgoose.goosecurios.util.CurioPresenceIndex;
 import com.luckgoose.goosecurios.init.ModCreativeTabs;
 import com.luckgoose.goosecurios.init.ModEffects;
 import com.luckgoose.goosecurios.init.ModItems;
@@ -96,10 +91,7 @@ public class GooseCuriosMod {
                 IaijutsuIroncladConfig.SPEC, "goose/goose-curios/iaijutsu-ironclad.toml");
         ModLoadingContext.get().registerConfig(ModConfig.Type.COMMON,
                 BookburnerConfig.SPEC, "goose/goose-curios/bookburner-tongue-stud.toml");
-        ModLoadingContext.get().registerConfig(ModConfig.Type.COMMON,
-                UndertakerLanternConfig.SPEC, "goose/goose-curios/undertaker-lantern.toml");
-        ModLoadingContext.get().registerConfig(ModConfig.Type.COMMON,
-                GunWitchsReceiverConfig.SPEC, "goose/goose-curios/gun-witchs-receiver.toml");
+        // 未实装占位饰品（葬仪师的提灯 / 枪巫的机匣）停用 TOML 配置文件注册，避免启动期无谓磁盘 I/O 与配置树解析
         ModLoadingContext.get().registerConfig(ModConfig.Type.COMMON,
                 ThousandMasksConfig.SPEC, "goose/goose-curios/thousand-masks-playbook.toml");
         LovinsWrathConfig.load();
@@ -108,6 +100,7 @@ public class GooseCuriosMod {
     }
 
     private void registerEventHandlers() {
+        MinecraftForge.EVENT_BUS.register(new CurioPresenceIndex.Events());
         NineCalamitiesEventHandler nineCalamitiesEventHandler = new NineCalamitiesEventHandler();
         MinecraftForge.EVENT_BUS.register(nineCalamitiesEventHandler);
         GoetyEventBridge.register(nineCalamitiesEventHandler);
@@ -115,15 +108,15 @@ public class GooseCuriosMod {
         MinecraftForge.EVENT_BUS.register(new CyberPsychosisTaczEvents());
         MinecraftForge.EVENT_BUS.register(new BondWillTaczEvents());
         MinecraftForge.EVENT_BUS.register(new LovinsWrathEventHandler());
-        MinecraftForge.EVENT_BUS.register(new IaijutsuEventHandler());
-        SlashBladeCompat.registerIfLoaded();
-        MinecraftForge.EVENT_BUS.register(new BookburnerEventHandler());
-        IronsCompat.registerIfLoaded();
-        // 葬仪师的提灯与枪巫的机匣暂未完成，功能代码先注释停用（仅保留物品注册、创造标签页展示与饰品佩戴）
-        // MinecraftForge.EVENT_BUS.register(new UndertakerEventHandler());
-        // MalumCompat.registerIfLoaded();
-        // MinecraftForge.EVENT_BUS.register(new GunWitchsReceiverEventHandler());
-        // TaczReceiverBridge.registerIfLoaded();
+        if (SlashBladeCompat.isLoaded()) {
+            MinecraftForge.EVENT_BUS.register(new IaijutsuEventHandler());
+            SlashBladeCompat.registerIfLoaded();
+        }
+        if (IronsCompat.isLoaded()) {
+            MinecraftForge.EVENT_BUS.register(new BookburnerEventHandler());
+            IronsCompat.registerIfLoaded();
+        }
+        // 葬仪师的提灯与枪巫的机匣暂未完成，功能代码保持停用（仅保留物品注册、创造标签页展示与饰品佩戴）
         MinecraftForge.EVENT_BUS.register(new PlaybookEventHandler());
         PlaybookStyleResolver.registerModBridges();
         MinecraftForge.EVENT_BUS.register(new GooseAdvancements.ObtainEvents());
@@ -145,7 +138,7 @@ public class GooseCuriosMod {
                 || spec == NineCalamitiesConfig.SPEC
                 || spec == BondWillConfig.SPEC
                 || spec == CyberPsychosisConfig.SPEC);
-        boolean syncBookburner = (spec == BookburnerConfig.SPEC);
+        boolean syncBookburner = (spec == BookburnerConfig.SPEC) && IronsCompat.isLoaded();
         if (!syncCurioParams && !syncBookburner) {
             return;
         }
@@ -168,6 +161,13 @@ public class GooseCuriosMod {
     private static void invalidateCachedConfigs(net.minecraftforge.fml.config.IConfigSpec<?> spec) {
         if (spec == NineCalamitiesConfig.SPEC) {
             NineCalamitiesConfig.invalidateCache();
+            com.luckgoose.goosecurios.event.NineCalamitiesVolleyManager.invalidateHotbarCaches();
+        } else if (spec == BondWillConfig.SPEC) {
+            BondWillConfig.invalidateCache();
+        } else if (spec == CyberPsychosisConfig.SPEC) {
+            CyberPsychosisConfig.invalidateCache();
+        } else if (spec == GooseClientConfig.SPEC) {
+            GooseClientConfig.refreshCache();
         } else if (spec == IaijutsuIroncladConfig.SPEC) {
             IaijutsuIroncladConfig.invalidateConfigCache();
             com.luckgoose.goosecurios.compat.slashblade.IaijutsuIroncladState.invalidateConfigCache();

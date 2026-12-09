@@ -52,17 +52,21 @@ public abstract class PlaybookItemInHandQuickSwapMixin {
 
     @Inject(method = "tick", at = @At("TAIL"))
     private void goose_curios$snapMainHandHeightOnQuickSwap(CallbackInfo ci) {
+        if (!PlaybookQuickSwapHooks.hasAnyClientMeleePrime()) {
+            return;
+        }
         LocalPlayer player = this.minecraft.player;
         if (player == null || player.isHandsBusy()) {
             return;
         }
-        ItemStack currentMain = player.getMainHandItem();
-        if (PlaybookQuickSwapHooks.hasActiveMeleePrime(player)
-                && PlaybookQuickSwapHooks.isValidMeleeQuickSwapItem(currentMain)
-                && player.getAttackStrengthScale(1.0F) >= 1.0F) {
-            this.mainHandItem = currentMain;
-            this.mainHandHeight = 1.0F;
-            this.oMainHandHeight = 1.0F;
+        if (PlaybookQuickSwapHooks.hasActiveMeleePrime(player)) {
+            ItemStack currentMain = player.getMainHandItem();
+            if (PlaybookQuickSwapHooks.isValidMeleeQuickSwapItem(currentMain)
+                    && player.getAttackStrengthScale(1.0F) >= 1.0F) {
+                this.mainHandItem = currentMain;
+                this.mainHandHeight = 1.0F;
+                this.oMainHandHeight = 1.0F;
+            }
         }
     }
 }

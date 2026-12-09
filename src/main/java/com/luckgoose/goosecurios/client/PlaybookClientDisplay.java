@@ -11,10 +11,15 @@ import com.luckgoose.goosecurios.network.PlaybookFxPacket;
 import com.luckgoose.goosecurios.network.PlaybookSyncPacket;
 import com.mojang.blaze3d.platform.GlStateManager;
 import com.mojang.blaze3d.systems.RenderSystem;
+import com.mojang.blaze3d.vertex.BufferBuilder;
+import com.mojang.blaze3d.vertex.DefaultVertexFormat;
 import com.mojang.blaze3d.vertex.PoseStack;
+import com.mojang.blaze3d.vertex.Tesselator;
+import com.mojang.blaze3d.vertex.VertexFormat;
 import net.minecraft.ChatFormatting;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.renderer.GameRenderer;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.MutableComponent;
 import net.minecraft.resources.ResourceLocation;
@@ -23,6 +28,7 @@ import net.minecraft.world.phys.Vec3;
 import net.minecraftforge.client.event.RenderGuiEvent;
 import net.minecraftforge.client.event.RenderLevelStageEvent;
 import net.minecraftforge.event.entity.player.ItemTooltipEvent;
+import org.joml.Matrix4f;
 
 import java.util.Arrays;
 import java.util.List;
@@ -115,17 +121,17 @@ public final class PlaybookClientDisplay {
     }
 
     public static boolean isHudEnabled() {
-        return GooseClientConfig.PLAYBOOK_HUD_ENABLED.get()
+        return GooseClientConfig.playbookHudEnabled()
                 && PlaybookSettings.isHudDisplayEnabled(settingsMask);
     }
 
     public static boolean isFinaleStageVfxEnabled() {
-        return GooseClientConfig.PLAYBOOK_VFX_ENABLED.get()
+        return GooseClientConfig.playbookVfxEnabled()
                 && PlaybookSettings.isFinaleStageVfxEnabled(settingsMask);
     }
 
     public static boolean isFinaleScreenFeedbackEnabled() {
-        return GooseClientConfig.PLAYBOOK_VFX_ENABLED.get()
+        return GooseClientConfig.playbookVfxEnabled()
                 && PlaybookSettings.isFinaleScreenFeedbackEnabled(settingsMask);
     }
 
@@ -554,7 +560,7 @@ public final class PlaybookClientDisplay {
         int panelW = LARGE_MASK_SIZE + maskGap + rightW;
         int panelH = 26;
 
-        int yOffset = GooseClientConfig.PLAYBOOK_HUD_Y_OFFSET.get();
+        int yOffset = GooseClientConfig.playbookHudYOffset();
         int preferredY = height - 48 - panelH + yOffset;
         int allocatedY = BottomRightHudLayout.allocate(preferredY, panelH);
 
@@ -785,7 +791,107 @@ public final class PlaybookClientDisplay {
                                             boolean encore, boolean fatigued, float alpha) {
         RenderSystem.enableBlend();
         RenderSystem.defaultBlendFunc();
+        RenderSystem.setShader(GameRenderer::getPositionTexColorShader);
+        RenderSystem.setShaderTexture(0, MASKS_TEXTURE);
+        RenderSystem.setShaderColor(1.0F, 1.0F, 1.0F, 1.0F);
         int verticalOffset = (12 - drawSize) / 2;
+        Matrix4f mat = g.pose().last().pose();
+        float invTexW = 1.0F / TEX_W;
+        float invTexH = 1.0F / TEX_H;
+        float v0 = SMALL_ROW_V * invTexH;
+        float v1 = (SMALL_ROW_V + SMALL_MASK_TEX_SIZE) * invTexH;
+        float crackU0 = SMALL_CRACK_U * invTexW;
+        float crackU1 = (SMALL_CRACK_U + SMALL_MASK_TEX_SIZE) * invTexW;
+        float unlitU0 = SMALL_UNLIT_U * invTexW;
+        float unlitU1 = (SMALL_UNLIT_U + SMALL_MASK_TEX_SIZE) * invTexW;
+        int alphaByte = Mth.clamp(Math.round(alpha * 255.0F), 0, 255);
+        int unlitAlphaByte = Mth.clamp(Math.round(0.88F * alpha * 255.0F), 0, 255);
+
+        Tesselator tess = Tesselator.getInstance();
+        BufferBuilder buf = tess.getBuilder();
+        boolean anyPopFlash = false;
+        try {
+            buf.begin(VertexFormat.Mode.QUADS, DefaultVertexFormat.POSITION_TEX_COLOR);
+            for (int i = 0; i < slots; i++) {
+                int sx = startX + i * (drawSize + gap);
+                int sy = y + verticalOffset;
+                int styleOrd = i < curLitCount ? PlaybookSyncPacket.unpackLitStyleOrdinal(packedStyles, i) : -1;
+                boolean lit = styleOrd >= 0 && styleOrd < CombatStyle.VALUES.length;
+                boolean isCurrent = lit && styleOrd == curStyleOrd;
+
+                float pop = i < SLOT_POP_TIMERS.length ? SLOT_POP_TIMERS[i] : 0.0F;
+                float liftY = pop > 0.01F ? -Mth.sin(pop * Mth.PI) * 2.2F : 0.0F;
+                if (encore && lit) {
+                    liftY += Mth.sin(animTime * 8.0F - i * 0.85F) * 0.75F;
+                }
+                float half = drawSize * 0.5F * (1.0F + pop * 0.22F);
+                float mcx = sx + drawSize * 0.5F;
+                float mcy = sy + drawSize * 0.5F + liftY;
+                float x0 = mcx - half, x1 = mcx + half, y0 = mcy - half, y1 = mcy + half;
+
+                if (lit) {
+                    float u0 = (styleOrd * SMALL_MASK_TEX_SIZE) * invTexW;
+                    float u1 = ((styleOrd + 1) * SMALL_MASK_TEX_SIZE) * invTexW;
+                    int r = 255, gr = 255, b = 255, a = alphaByte;
+                    if (fatigued) {
+                        if (isCurrent) {
+                            gr = 148;
+                            b = 148;
+                        } else {
+                            r = 148;
+                            gr = 128;
+                            b = 138;
+                            a = Mth.clamp(Math.round(alpha * 0.82F * 255.0F), 0, 255);
+                        }
+                    }
+                    emitHudTexturedQuad(buf, mat, x0, y0, x1, y1, u0, v0, u1, v1, r, gr, b, a);
+                    if (fatigued && isCurrent) {
+                        emitHudTexturedQuad(buf, mat, x0, y0, x1, y1, crackU0, v0, crackU1, v1, 255, 255, 255, alphaByte);
+                    }
+                    if (pop > 0.04F) {
+                        anyPopFlash = true;
+                    }
+                } else {
+                    emitHudTexturedQuad(buf, mat, x0, y0, x1, y1, unlitU0, v0, unlitU1, v1, 255, 255, 255, unlitAlphaByte);
+                }
+            }
+            tess.end();
+
+            if (anyPopFlash) {
+                RenderSystem.blendFunc(GlStateManager.SourceFactor.SRC_ALPHA, GlStateManager.DestFactor.ONE);
+                buf.begin(VertexFormat.Mode.QUADS, DefaultVertexFormat.POSITION_TEX_COLOR);
+                for (int i = 0; i < slots; i++) {
+                    float pop = i < SLOT_POP_TIMERS.length ? SLOT_POP_TIMERS[i] : 0.0F;
+                    if (pop <= 0.04F) {
+                        continue;
+                    }
+                    int styleOrd = i < curLitCount ? PlaybookSyncPacket.unpackLitStyleOrdinal(packedStyles, i) : -1;
+                    if (styleOrd < 0 || styleOrd >= CombatStyle.VALUES.length) {
+                        continue;
+                    }
+                    int sx = startX + i * (drawSize + gap);
+                    int sy = y + verticalOffset;
+                    float liftY = -Mth.sin(pop * Mth.PI) * 2.2F;
+                    if (encore) {
+                        liftY += Mth.sin(animTime * 8.0F - i * 0.85F) * 0.75F;
+                    }
+                    float half = drawSize * 0.5F * (1.0F + pop * 0.22F);
+                    float mcx = sx + drawSize * 0.5F;
+                    float mcy = sy + drawSize * 0.5F + liftY;
+                    float u0 = (styleOrd * SMALL_MASK_TEX_SIZE) * invTexW;
+                    float u1 = ((styleOrd + 1) * SMALL_MASK_TEX_SIZE) * invTexW;
+                    int fa = Mth.clamp(Math.round(pop * 0.65F * alpha * 255.0F), 0, 255);
+                    emitHudTexturedQuad(buf, mat, mcx - half, mcy - half, mcx + half, mcy + half,
+                            u0, v0, u1, v1, 255, 250, 235, fa);
+                }
+                tess.end();
+            }
+        } finally {
+            if (buf.building()) {
+                buf.discard();
+            }
+            RenderSystem.defaultBlendFunc();
+        }
 
         for (int i = 0; i < slots; i++) {
             int sx = startX + i * (drawSize + gap);
@@ -793,66 +899,6 @@ public final class PlaybookClientDisplay {
             int styleOrd = i < curLitCount ? PlaybookSyncPacket.unpackLitStyleOrdinal(packedStyles, i) : -1;
             boolean lit = styleOrd >= 0 && styleOrd < CombatStyle.VALUES.length;
             boolean isCurrent = lit && styleOrd == curStyleOrd;
-
-            float pop = i < SLOT_POP_TIMERS.length ? SLOT_POP_TIMERS[i] : 0.0F;
-            float liftY = pop > 0.01F ? -Mth.sin(pop * Mth.PI) * 2.2F : 0.0F;
-            if (encore && lit) {
-                liftY += Mth.sin(animTime * 8.0F - i * 0.85F) * 0.75F;
-            }
-            float popScale = 1.0F + pop * 0.22F;
-
-            PoseStack pose = g.pose();
-            pose.pushPose();
-            float mcx = sx + drawSize * 0.5F;
-            float mcy = sy + drawSize * 0.5F + liftY;
-            pose.translate(mcx, mcy, 0.0F);
-            pose.scale(popScale, popScale, 1.0F);
-            pose.translate(-drawSize * 0.5F, -drawSize * 0.5F, 0.0F);
-
-            if (lit) {
-                int spriteU = styleOrd * SMALL_MASK_TEX_SIZE;
-                float r = 1.0F;
-                float gr = 1.0F;
-                float b = 1.0F;
-                float slotAlpha = alpha;
-                if (fatigued) {
-                    if (isCurrent) {
-                        r = 1.0F;
-                        gr = 0.58F;
-                        b = 0.58F;
-                    } else {
-                        r = 0.58F;
-                        gr = 0.50F;
-                        b = 0.54F;
-                        slotAlpha *= 0.82F;
-                    }
-                }
-                RenderSystem.setShaderColor(r, gr, b, slotAlpha);
-                g.blit(MASKS_TEXTURE, 0, 0, drawSize, drawSize,
-                        spriteU, SMALL_ROW_V, SMALL_MASK_TEX_SIZE, SMALL_MASK_TEX_SIZE, TEX_W, TEX_H);
-
-                if (fatigued && isCurrent) {
-                    RenderSystem.setShaderColor(1.0F, 1.0F, 1.0F, alpha);
-                    g.blit(MASKS_TEXTURE, 0, 0, drawSize, drawSize,
-                            SMALL_CRACK_U, SMALL_ROW_V, SMALL_MASK_TEX_SIZE, SMALL_MASK_TEX_SIZE, TEX_W, TEX_H);
-                }
-
-                if (pop > 0.04F) {
-                    RenderSystem.blendFunc(GlStateManager.SourceFactor.SRC_ALPHA, GlStateManager.DestFactor.ONE);
-                    RenderSystem.setShaderColor(1.0F, 0.98F, 0.92F, pop * 0.65F * alpha);
-                    g.blit(MASKS_TEXTURE, 0, 0, drawSize, drawSize,
-                            spriteU, SMALL_ROW_V, SMALL_MASK_TEX_SIZE, SMALL_MASK_TEX_SIZE, TEX_W, TEX_H);
-                    RenderSystem.defaultBlendFunc();
-                }
-            } else {
-                RenderSystem.setShaderColor(1.0F, 1.0F, 1.0F, 0.88F * alpha);
-                g.blit(MASKS_TEXTURE, 0, 0, drawSize, drawSize,
-                        SMALL_UNLIT_U, SMALL_ROW_V, SMALL_MASK_TEX_SIZE, SMALL_MASK_TEX_SIZE, TEX_W, TEX_H);
-            }
-
-            RenderSystem.setShaderColor(1.0F, 1.0F, 1.0F, 1.0F);
-            pose.popPose();
-
             if (isCurrent && !encore) {
                 int markerCol = fatigued
                         ? withAlpha(0xFF424E, 0.92F * alpha)
@@ -863,6 +909,16 @@ public final class PlaybookClientDisplay {
                 g.fill(sx + 2, sy + drawSize + 1, sx + drawSize - 2, sy + drawSize + 2, goldDot);
             }
         }
+    }
+
+    private static void emitHudTexturedQuad(BufferBuilder buf, Matrix4f mat,
+                                            float x0, float y0, float x1, float y1,
+                                            float u0, float v0, float u1, float v1,
+                                            int r, int g, int b, int a) {
+        buf.vertex(mat, x0, y1, 0.0F).uv(u0, v1).color(r, g, b, a).endVertex();
+        buf.vertex(mat, x1, y1, 0.0F).uv(u1, v1).color(r, g, b, a).endVertex();
+        buf.vertex(mat, x1, y0, 0.0F).uv(u1, v0).color(r, g, b, a).endVertex();
+        buf.vertex(mat, x0, y0, 0.0F).uv(u0, v0).color(r, g, b, a).endVertex();
     }
 
     private static void drawPatienceFlowBar(GuiGraphics g, int x, int y, int barW, int barH,

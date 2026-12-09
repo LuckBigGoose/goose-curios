@@ -2,12 +2,50 @@ package com.luckgoose.goosecurios.client;
 
 import com.luckgoose.goosecurios.config.NineCalamitiesConfig;
 import com.luckgoose.goosecurios.event.NineCalamitiesEventHandler;
+import com.luckgoose.goosecurios.util.ClientUtils;
 import net.minecraft.client.Minecraft;
 import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.entity.player.Player;
 import org.lwjgl.glfw.GLFW;
 
 public final class ClientOnlyHooks {
+
+    public static final ClientUtils.ClientBridge BRIDGE = new ClientUtils.ClientBridge() {
+        @Override
+        public boolean isShiftKeyDown() {
+            return ClientOnlyHooks.isShiftKeyDown();
+        }
+
+        @Override
+        public int getNineCalamitiesWandTypeCount() {
+            return ClientOnlyHooks.getNineCalamitiesWandTypeCount();
+        }
+
+        @Override
+        public double getNineCalamitiesBaseBonusPercent() {
+            return ClientOnlyHooks.getNineCalamitiesBaseBonusPercent();
+        }
+
+        @Override
+        public double getCyberPsychosisLuck() {
+            return ClientOnlyHooks.getCyberPsychosisLuck();
+        }
+
+        @Override
+        public int getLovinsWrathWrath() {
+            return ClientOnlyHooks.getLovinsWrathWrath();
+        }
+
+        @Override
+        public int getLovinsWrathCompleted() {
+            return ClientOnlyHooks.getLovinsWrathCompleted();
+        }
+
+        @Override
+        public boolean isIaijutsuEquipped() {
+            return ClientOnlyHooks.isIaijutsuEquipped();
+        }
+    };
 
     private ClientOnlyHooks() {
     }

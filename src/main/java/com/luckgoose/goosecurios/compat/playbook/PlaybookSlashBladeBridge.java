@@ -31,7 +31,9 @@ final class PlaybookSlashBladeBridge {
 
     static boolean isSlashBladeDamage(ServerPlayer player, DamageSource source,
                                       PlaybookState.PlayerData data, long nowTick,
-                                      int targetEntityId, boolean consumeMeleeToken) {
+                                      int targetEntityId, boolean consumeMeleeToken,
+                                      @org.jetbrains.annotations.Nullable String damageNs,
+                                      @org.jetbrains.annotations.Nullable String directEntityNs) {
         if (source == null || player == null) {
             return false;
         }
@@ -40,16 +42,10 @@ final class PlaybookSlashBladeBridge {
         if (direct instanceof Projectile) {
             return true;
         }
-        if (direct != null && direct != player) {
-            ResourceLocation entityKey = BuiltInRegistries.ENTITY_TYPE.getKey(direct.getType());
-            if (entityKey != null && isSlashBladeAddonNamespace(entityKey.getNamespace())) {
-                return true;
-            }
+        if (directEntityNs != null && isSlashBladeAddonNamespace(directEntityNs)) {
+            return true;
         }
-        boolean slashbladeNamespace = source.typeHolder().unwrapKey()
-                .map(k -> isSlashBladeAddonNamespace(k.location().getNamespace()))
-                .orElse(false);
-        if (slashbladeNamespace) {
+        if (damageNs != null && isSlashBladeAddonNamespace(damageNs)) {
             return isMainHandBladeIntact(player);
         }
         // 严格要求近战伤害类型 + 拔刀真实攻击凭据（onClick 斩击 / 近期连段 / 满蓄挥砍令牌），避免手持拔刀时其他饰品被动追伤误算作居合

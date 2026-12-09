@@ -1,5 +1,6 @@
 package com.luckgoose.goosecurios.network;
 
+import com.luckgoose.goosecurios.compat.tacz.BondWillState;
 import com.luckgoose.goosecurios.compat.tacz.bondwill.BondWillSettings;
 import com.luckgoose.goosecurios.item.BondWillItem;
 import net.minecraft.nbt.CompoundTag;
@@ -13,30 +14,13 @@ import net.minecraft.world.inventory.Slot;
 import net.minecraft.world.item.ItemStack;
 import net.minecraftforge.network.NetworkEvent;
 
-import java.util.List;
 import java.util.function.Supplier;
 
 public record BondWillSettingsUpdatePacket(int containerId, int slotIndex, int settingsMask) {
-    private static final List<String> KEYS = List.of(
-            BondWillSettings.TIME_STOP_DESATURATION,
-            BondWillSettings.TIME_STOP_DISTORTION,
-            BondWillSettings.SHOT_SOUND,
-            BondWillSettings.SHOT_EFFECT,
-            BondWillSettings.HITBOX_DISPLAY);
-    private static final int VALID_MASK = (1 << KEYS.size()) - 1;
+    private static final int VALID_MASK = BondWillSettings.VALID_MASK;
 
     public BondWillSettingsUpdatePacket(int containerId, int slotIndex, CompoundTag settings) {
-        this(containerId, slotIndex, maskOf(settings));
-    }
-
-    private static int maskOf(CompoundTag settings) {
-        int mask = 0;
-        for (int index = 0; index < KEYS.size(); index++) {
-            if (settings.getBoolean(KEYS.get(index))) {
-                mask |= 1 << index;
-            }
-        }
-        return mask;
+        this(containerId, slotIndex, BondWillSettings.maskOf(settings));
     }
 
     public static void encode(BondWillSettingsUpdatePacket message, FriendlyByteBuf buffer) {
@@ -55,6 +39,7 @@ public record BondWillSettingsUpdatePacket(int containerId, int slotIndex, int s
             ServerPlayer player = context.getSender();
             if (player != null && message.applyToMenu(player.containerMenu, player)) {
                 player.containerMenu.broadcastChanges();
+                BondWillState.requestSettingsRefresh(player.getUUID());
             }
         });
         context.setPacketHandled(true);
@@ -79,14 +64,10 @@ public record BondWillSettingsUpdatePacket(int containerId, int slotIndex, int s
             return false;
         }
         if (stack.getTag() != null && stack.getTag().contains(BondWillSettings.ROOT)
-                && maskOf(BondWillSettings.copySettings(stack)) == settingsMask) {
+                && BondWillSettings.maskOf(stack) == settingsMask) {
             return false;
         }
-        CompoundTag settings = new CompoundTag();
-        for (int index = 0; index < KEYS.size(); index++) {
-            settings.putBoolean(KEYS.get(index), (settingsMask & (1 << index)) != 0);
-        }
-        BondWillSettings.applySettings(stack, settings);
+        BondWillSettings.applyMask(stack, settingsMask);
         slot.setChanged();
         return true;
     }

@@ -13,22 +13,23 @@ import java.util.UUID;
  */
 public final class IronsCompat {
 
-    private static Boolean loaded;
+    /** -1 = 未探测，0 = 未加载，1 = 已加载（原生 byte 避免高频热路径 Boolean 解箱与竞态）。 */
+    private static volatile byte loadState = -1;
 
     private IronsCompat() {
     }
 
     public static boolean isLoaded() {
-        Boolean cached = loaded;
-        if (cached != null) {
-            return cached;
+        byte state = loadState;
+        if (state >= 0) {
+            return state == 1;
         }
         ModList modList = ModList.get();
         if (modList == null) {
             return false;
         }
         boolean result = modList.isLoaded("irons_spellbooks");
-        loaded = result;
+        loadState = (byte) (result ? 1 : 0);
         return result;
     }
 

@@ -90,7 +90,7 @@ public final class GunWitchsReceiverClientDisplay {
             }
             return;
         }
-        if (!GooseClientConfig.RECEIVER_VFX_ENABLED.get()) {
+        if (!GooseClientConfig.receiverVfxEnabled()) {
             return;
         }
 
@@ -174,11 +174,11 @@ public final class GunWitchsReceiverClientDisplay {
         int width = mc.getWindow().getGuiScaledWidth();
         int height = mc.getWindow().getGuiScaledHeight();
 
-        if (edgePulseTicks > 0 && GooseClientConfig.RECEIVER_VFX_ENABLED.get()) {
+        if (edgePulseTicks > 0 && GooseClientConfig.receiverVfxEnabled()) {
             renderScreenEdgePulse(g, width, height, event.getPartialTick());
         }
 
-        if (!GooseClientConfig.RECEIVER_HUD_ENABLED.get()) {
+        if (!GooseClientConfig.receiverHudEnabled()) {
             return;
         }
 

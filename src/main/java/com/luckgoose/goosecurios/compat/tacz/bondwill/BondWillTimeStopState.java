@@ -32,7 +32,7 @@ public final class BondWillTimeStopState {
         if (REMAINING_TICKS.containsKey(uuid)) {
             return false;
         }
-        int duration = BondWillConfig.TIME_STOP_DURATION.get();
+        int duration = BondWillConfig.Params.fromConfig().timeStopDuration();
         REMAINING_TICKS.put(uuid, duration);
         return true;
     }
@@ -72,7 +72,7 @@ public final class BondWillTimeStopState {
      * 获取时停倒计时进度（0.0 = 已结束，1.0 = 刚开始）
      */
     public static float getCountdownProgress(UUID uuid) {
-        int duration = BondWillConfig.TIME_STOP_DURATION.get();
+        int duration = BondWillConfig.Params.fromConfig().timeStopDuration();
         return Mth.clamp(getRemainingTicks(uuid) / (float) duration, 0.0F, 1.0F);
     }
 }

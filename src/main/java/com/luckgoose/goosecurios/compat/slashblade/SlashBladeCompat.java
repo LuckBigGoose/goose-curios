@@ -21,22 +21,23 @@ import java.util.function.BiFunction;
 public final class SlashBladeCompat {
 
     private static final Logger LOGGER = LogUtils.getLogger();
-    private static volatile Boolean loaded;
+    /** -1 = 未探测，0 = 未加载，1 = 已加载（原生 byte 避免高频热路径 Boolean 解箱）。 */
+    private static volatile byte loadState = -1;
 
     private SlashBladeCompat() {
     }
 
     public static boolean isLoaded() {
-        Boolean cached = loaded;
-        if (cached != null) {
-            return cached;
+        byte state = loadState;
+        if (state >= 0) {
+            return state == 1;
         }
         ModList modList = ModList.get();
         if (modList == null) {
             return false;
         }
         boolean result = modList.isLoaded("slashblade");
-        loaded = result;
+        loadState = (byte) (result ? 1 : 0);
         return result;
     }
 
@@ -47,7 +48,7 @@ public final class SlashBladeCompat {
         try {
             SlashBladeIaijutsuBridge.registerEvents();
         } catch (LinkageError | Exception e) {
-            loaded = false;
+            loadState = 0;
             LOGGER.error("[GooseCurios] Failed to initialize SlashBlade compatibility bridge; disabling SlashBlade integration to prevent crash.", e);
         }
     }
@@ -183,6 +184,16 @@ public final class SlashBladeCompat {
 
     public static boolean interruptComboForGuard(LivingEntity entity) {
         return isLoaded() && SlashBladeIaijutsuBridge.interruptComboForGuard(entity);
+    }
+
+    public static boolean hasActiveCounterSaEntities() {
+        return isLoaded() && SlashBladeIaijutsuBridge.hasActiveCounterSaEntities();
+    }
+
+    public static void removeTrackedCounterEntity(int entityId) {
+        if (isLoaded()) {
+            SlashBladeIaijutsuBridge.removeTrackedCounterEntity(entityId);
+        }
     }
 
     public static void interruptClientComboForGuard(Entity entity) {

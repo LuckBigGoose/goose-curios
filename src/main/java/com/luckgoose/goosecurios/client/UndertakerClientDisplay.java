@@ -66,7 +66,7 @@ public final class UndertakerClientDisplay {
             return;
         }
 
-        if (!GooseClientConfig.UNDERTAKER_VFX_ENABLED.get()) {
+        if (!GooseClientConfig.undertakerVfxEnabled()) {
             return;
         }
         Vec3 pos = new Vec3(packet.x(), packet.y(), packet.z());
@@ -125,7 +125,7 @@ public final class UndertakerClientDisplay {
 
     public static void renderHud(RenderGuiEvent.Post event) {
         Minecraft mc = Minecraft.getInstance();
-        if (mc.player == null || mc.options.hideGui || !equipped || !GooseClientConfig.UNDERTAKER_HUD_ENABLED.get()) {
+        if (mc.player == null || mc.options.hideGui || !equipped || !GooseClientConfig.undertakerHudEnabled()) {
             return;
         }
         if (cadenceStacks <= 0 || cadenceTicks <= 0) {

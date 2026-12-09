@@ -26,7 +26,8 @@ public final class IaijutsuIroncladState {
         /** 达成完美或精准格挡后的 3.0 秒左键反击有效期（准星下方蓝色时间条） */
         COUNTER_READY,
         /** 普通格挡累计承受 N 次攻击破防后的 2.0 秒失衡状态（禁格挡 + 高额易伤） */
-        VULNERABLE
+        VULNERABLE;
+        public static final Phase[] VALUES = values();
     }
 
     public enum GuardGrade {
@@ -36,7 +37,8 @@ public final class IaijutsuIroncladState {
         /** 精准格挡（X ~ Y 秒）：默认减免 80% 伤害，+1 剑势与评分，左键释放普通 SA */
         PRECISE_GUARD,
         /** 完美格挡（前 X 秒）：免除伤害并弹反投射物，+1 剑势与评分，左键释放免消耗必暴完美 SA */
-        PERFECT_GUARD
+        PERFECT_GUARD;
+        public static final GuardGrade[] VALUES = values();
     }
 
     public record Params(
@@ -210,6 +212,7 @@ public final class IaijutsuIroncladState {
         boolean advChainFromCounterWindow;
         int advChainGuardCount;
         int advPerfectNoDamageStreak;
+        int equippedSettingsMask = IaijutsuSettings.DEFAULT_MASK;
 
         public Phase phase() { return phase; }
         public double pressure() { return pressure; }
@@ -244,6 +247,8 @@ public final class IaijutsuIroncladState {
         public int advPerfectNoDamageStreak() { return advPerfectNoDamageStreak; }
         public int incrementAdvPerfectNoDamageStreak() { return ++advPerfectNoDamageStreak; }
         public void resetAdvPerfectNoDamageStreak() { this.advPerfectNoDamageStreak = 0; }
+        public int equippedSettingsMask() { return equippedSettingsMask; }
+        public void setEquippedSettingsMask(int mask) { this.equippedSettingsMask = mask & IaijutsuSettings.VALID_MASK; }
 
         public boolean shouldEmitFollowUpFx(long gameTime) {
             if (lastFollowUpFxTick != Long.MIN_VALUE && gameTime >= lastFollowUpFxTick && (gameTime - lastFollowUpFxTick) < 4L) {
@@ -333,6 +338,7 @@ public final class IaijutsuIroncladState {
     private static final Set<UUID> EQUIPMENT_REFRESHES = ConcurrentHashMap.newKeySet();
     private static final Map<UUID, PlayerData> STATES = new ConcurrentHashMap<>();
     private static final Map<UUID, StaggeredTarget> STAGGERED_TARGETS = new ConcurrentHashMap<>();
+    private static volatile boolean anyEquipped;
     @Nullable
     private static volatile Params cachedServerParams;
     @Nullable
@@ -363,12 +369,21 @@ public final class IaijutsuIroncladState {
     }
 
     public static boolean consumeEquipmentRefresh(UUID uuid) {
-        return EQUIPMENT_REFRESHES.remove(uuid);
+        return !EQUIPMENT_REFRESHES.isEmpty() && EQUIPMENT_REFRESHES.remove(uuid);
+    }
+
+    public static boolean hasAnyEquipped() {
+        return anyEquipped;
+    }
+
+    public static boolean hasAnyStates() {
+        return !STATES.isEmpty();
     }
 
     public static void setEquippedCount(UUID uuid, int count) {
         if (count <= 0) {
             EQUIPPED_COUNTS.remove(uuid);
+            anyEquipped = !EQUIPPED_COUNTS.isEmpty();
             PlayerData existing = STATES.get(uuid);
             // 若玩家正处于破防失衡（VULNERABLE）惩罚期，摘下饰品绝不抹除失衡计时，防止切饰品逃避 +200% 易伤惩罚
             if (existing != null && existing.phase == Phase.VULNERABLE && existing.vulnerableTicksRemaining > 0) {
@@ -387,11 +402,15 @@ public final class IaijutsuIroncladState {
             }
         } else {
             EQUIPPED_COUNTS.put(uuid, count);
+            anyEquipped = true;
         }
     }
 
     /** 玩家摘下饰品后仍残留破防失衡计时时，每 tick 递减直至到期自动清除。 */
     public static void tickUnequippedVulnerable(UUID uuid) {
+        if (STATES.isEmpty()) {
+            return;
+        }
         PlayerData data = STATES.get(uuid);
         if (data == null) {
             return;
@@ -408,7 +427,7 @@ public final class IaijutsuIroncladState {
 
     /** 查询指定玩家当前是否处于未佩戴但仍在生效的破防失衡期。 */
     public static boolean isUnequippedVulnerable(UUID uuid) {
-        if (isEquipped(uuid)) {
+        if (STATES.isEmpty() || isEquipped(uuid)) {
             return false;
         }
         PlayerData data = STATES.get(uuid);
@@ -416,21 +435,35 @@ public final class IaijutsuIroncladState {
     }
 
     public static boolean isEquipped(UUID uuid) {
+        if (!anyEquipped || uuid == null) {
+            return false;
+        }
         return EQUIPPED_COUNTS.getOrDefault(uuid, 0) > 0;
     }
 
+    @Nullable
+    public static PlayerData getIfPresent(UUID uuid) {
+        return (uuid == null || STATES.isEmpty()) ? null : STATES.get(uuid);
+    }
+
     public static PlayerData getOrCreate(UUID uuid) {
+        PlayerData existing = STATES.get(uuid);
+        if (existing != null) {
+            return existing;
+        }
         return STATES.computeIfAbsent(uuid, k -> new PlayerData());
     }
 
     public static void clearPlayer(UUID uuid) {
         EQUIPPED_COUNTS.remove(uuid);
+        anyEquipped = !EQUIPPED_COUNTS.isEmpty();
         EQUIPMENT_REFRESHES.remove(uuid);
         STATES.remove(uuid);
     }
 
     public static void clearAll() {
         EQUIPPED_COUNTS.clear();
+        anyEquipped = false;
         EQUIPMENT_REFRESHES.clear();
         STATES.clear();
         STAGGERED_TARGETS.clear();
@@ -461,7 +494,7 @@ public final class IaijutsuIroncladState {
     }
 
     public static boolean isTargetStaggered(UUID targetUuid, long currentTick) {
-        if (targetUuid == null) {
+        if (targetUuid == null || STAGGERED_TARGETS.isEmpty()) {
             return false;
         }
         StaggeredTarget entry = STAGGERED_TARGETS.get(targetUuid);
@@ -476,7 +509,7 @@ public final class IaijutsuIroncladState {
     }
 
     public static long getTargetStaggerElapsed(UUID targetUuid, long currentTick) {
-        if (targetUuid == null) {
+        if (targetUuid == null || STAGGERED_TARGETS.isEmpty()) {
             return -1L;
         }
         StaggeredTarget entry = STAGGERED_TARGETS.get(targetUuid);
@@ -487,7 +520,7 @@ public final class IaijutsuIroncladState {
     }
 
     public static void clearTargetStagger(UUID targetUuid) {
-        if (targetUuid != null) {
+        if (targetUuid != null && !STAGGERED_TARGETS.isEmpty()) {
             STAGGERED_TARGETS.remove(targetUuid);
         }
     }
@@ -1073,6 +1106,10 @@ public final class IaijutsuIroncladState {
         return new CounterStrikeMod(data.executingSaMultiplier, data.executingSaCritical);
     }
 
+    private static final Map<String, Boolean> DOT_DAMAGE_TYPE_CACHE = new ConcurrentHashMap<>();
+    private static final Map<String, Boolean> CONTINUOUS_HAZARD_CACHE = new ConcurrentHashMap<>();
+    private static final int PATH_CACHE_MAX = 512;
+
     /**
      * 判断伤害类型路径是否属于持续性 DoT / 环境扣血（不触发格挡也不触发未格挡易伤）。
      * 采用词元/边界感知匹配，避免误伤 {@code wither_skull}、{@code pyrotechnic} 等直击类型。
@@ -1081,6 +1118,18 @@ public final class IaijutsuIroncladState {
         if (lowerPath == null || lowerPath.isEmpty()) {
             return false;
         }
+        Boolean cached = DOT_DAMAGE_TYPE_CACHE.get(lowerPath);
+        if (cached != null) {
+            return cached;
+        }
+        boolean result = computeIsDotDamageTypeId(lowerPath);
+        if (DOT_DAMAGE_TYPE_CACHE.size() < PATH_CACHE_MAX) {
+            DOT_DAMAGE_TYPE_CACHE.putIfAbsent(lowerPath, result);
+        }
+        return result;
+    }
+
+    private static boolean computeIsDotDamageTypeId(String lowerPath) {
         if (lowerPath.contains("skull") || lowerPath.contains("arrow")
                 || lowerPath.contains("bolt") || lowerPath.contains("fireball")) {
             return false;
@@ -1121,7 +1170,11 @@ public final class IaijutsuIroncladState {
         if (lowerPath == null || lowerPath.isEmpty()) {
             return false;
         }
-        return lowerPath.contains("cloud")
+        Boolean cached = CONTINUOUS_HAZARD_CACHE.get(lowerPath);
+        if (cached != null) {
+            return cached;
+        }
+        boolean result = lowerPath.contains("cloud")
                 || lowerPath.contains("spore")
                 || lowerPath.contains("aura")
                 || lowerPath.contains("zone")
@@ -1133,6 +1186,10 @@ public final class IaijutsuIroncladState {
                 || lowerPath.contains("puddle")
                 || lowerPath.contains("breath")
                 || lowerPath.contains("bramble");
+        if (CONTINUOUS_HAZARD_CACHE.size() < PATH_CACHE_MAX) {
+            CONTINUOUS_HAZARD_CACHE.putIfAbsent(lowerPath, result);
+        }
+        return result;
     }
 
     private static boolean hasWordToken(String text, String token) {

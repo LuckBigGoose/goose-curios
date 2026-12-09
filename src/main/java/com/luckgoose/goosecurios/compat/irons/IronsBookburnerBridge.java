@@ -46,6 +46,9 @@ import net.minecraftforge.event.entity.EntityLeaveLevelEvent;
 import net.minecraftforge.event.entity.living.LivingHurtEvent;
 import net.minecraftforge.eventbus.api.EventPriority;
 
+import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.MethodType;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayDeque;
@@ -55,7 +58,6 @@ import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
@@ -82,13 +84,144 @@ final class IronsBookburnerBridge {
 
     private static final ConcurrentLinkedQueue<TrackedSpellEntity> TRACKED_ENTITIES = new ConcurrentLinkedQueue<>();
     private static final Map<Integer, EntityOriginSnapshot> ENTITY_ORIGIN_SPELL = new ConcurrentHashMap<>();
-    private static final Map<Class<?>, Optional<Method>> OWNER_METHOD_CACHE = new ConcurrentHashMap<>();
-    private static final Map<Class<?>, Optional<Field>> OWNER_FIELD_CACHE = new ConcurrentHashMap<>();
-    private static final Map<Class<?>, Optional<Field>> OWNER_UUID_FIELD_CACHE = new ConcurrentHashMap<>();
-    private static final Map<Class<?>, Optional<Method>> CAST_DATA_TARGET_METHOD_CACHE = new ConcurrentHashMap<>();
-    private static final Map<Class<?>, Optional<Method>> CAST_DATA_POS_METHOD_CACHE = new ConcurrentHashMap<>();
-    private static final Map<Class<?>, Optional<Method>> CAST_DATA_CENTER_METHOD_CACHE = new ConcurrentHashMap<>();
-    private static final Map<Class<?>, Optional<Method>> CAST_DATA_TARGETS_METHOD_CACHE = new ConcurrentHashMap<>();
+    private static final Map<AbstractSpell, Boolean> MOBILITY_SPELL_CACHE = new ConcurrentHashMap<>();
+    private static final Map<net.minecraft.world.entity.EntityType<?>, EntityTypeSpellMeta> ENTITY_TYPE_META_CACHE =
+            new ConcurrentHashMap<>();
+
+    private record CastDataAccessors(
+            MethodHandle targetMh,
+            MethodHandle posMh,
+            MethodHandle centerMh,
+            MethodHandle targetsMh
+    ) {
+    }
+
+    private record EntityClassMeta(
+            boolean ironsNativeByClass,
+            boolean nonDissipatingByClass,
+            MethodHandle ownerMethodMh,
+            MethodHandle ownerFieldMh,
+            MethodHandle ownerUuidFieldMh
+    ) {
+    }
+
+    private record EntityTypeSpellMeta(
+            boolean ironsNamespace,
+            boolean nonDissipatingById,
+            String inferredSpellId
+    ) {
+    }
+
+    private static final ClassValue<CastDataAccessors> CAST_DATA_ACCESSORS = new ClassValue<>() {
+        @Override
+        protected CastDataAccessors computeValue(Class<?> cls) {
+            MethodHandles.Lookup lookup = MethodHandles.publicLookup();
+            MethodHandle targetMh = null;
+            MethodHandle posMh = null;
+            MethodHandle centerMh = null;
+            MethodHandle targetsMh = null;
+            try {
+                Method m = cls.getMethod("getTarget", ServerLevel.class);
+                if (LivingEntity.class.isAssignableFrom(m.getReturnType())) {
+                    targetMh = lookup.unreflect(m).asType(MethodType.methodType(LivingEntity.class, Object.class, ServerLevel.class));
+                }
+            } catch (Throwable ignored) {
+            }
+            try {
+                Method m = cls.getMethod("getTargetPosition", ServerLevel.class);
+                if (Vec3.class.isAssignableFrom(m.getReturnType())) {
+                    posMh = lookup.unreflect(m).asType(MethodType.methodType(Vec3.class, Object.class, ServerLevel.class));
+                }
+            } catch (Throwable ignored) {
+            }
+            try {
+                Method m = cls.getMethod("getCenter");
+                if (Vec3.class.isAssignableFrom(m.getReturnType())) {
+                    centerMh = lookup.unreflect(m).asType(MethodType.methodType(Vec3.class, Object.class));
+                }
+            } catch (Throwable ignored) {
+            }
+            try {
+                Method m = cls.getMethod("getTargets");
+                if (Collection.class.isAssignableFrom(m.getReturnType())) {
+                    targetsMh = lookup.unreflect(m).asType(MethodType.methodType(Collection.class, Object.class));
+                }
+            } catch (Throwable ignored) {
+            }
+            return new CastDataAccessors(targetMh, posMh, centerMh, targetsMh);
+        }
+    };
+
+    private static final ClassValue<EntityClassMeta> ENTITY_CLASS_META = new ClassValue<>() {
+        @Override
+        protected EntityClassMeta computeValue(Class<?> cls) {
+            boolean ironsByCls = AbstractMagicProjectile.class.isAssignableFrom(cls)
+                    || AoeEntity.class.isAssignableFrom(cls)
+                    || AbstractConeProjectile.class.isAssignableFrom(cls)
+                    || AbstractShieldEntity.class.isAssignableFrom(cls)
+                    || cls.getPackageName().contains("ironsspellbooks");
+            String simple = cls.getSimpleName();
+            boolean nonDissipatingByCls = simple.endsWith("VisualEntity")
+                    || simple.contains("TargetedArea")
+                    || simple.contains("Portal");
+            MethodHandle ownerMethodMh = null;
+            try {
+                Method m = cls.getMethod("getOwner");
+                if (Entity.class.isAssignableFrom(m.getReturnType())) {
+                    ownerMethodMh = MethodHandles.publicLookup().unreflect(m)
+                            .asType(MethodType.methodType(Entity.class, Object.class));
+                }
+            } catch (Throwable ignored) {
+            }
+            MethodHandle ownerFieldMh = unreflectFieldGetter(findOwnerEntityField(cls), Entity.class);
+            MethodHandle ownerUuidFieldMh = unreflectFieldGetter(findOwnerUuidField(cls), UUID.class);
+            return new EntityClassMeta(ironsByCls, nonDissipatingByCls, ownerMethodMh, ownerFieldMh, ownerUuidFieldMh);
+        }
+    };
+
+    private static MethodHandle unreflectFieldGetter(Field field, Class<?> returnType) {
+        if (field == null) {
+            return null;
+        }
+        try {
+            return MethodHandles.lookup().unreflectGetter(field)
+                    .asType(MethodType.methodType(returnType, Object.class));
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static final EntityTypeSpellMeta EMPTY_ENTITY_TYPE_META = new EntityTypeSpellMeta(false, false, null);
+
+    private static EntityTypeSpellMeta entityTypeMeta(Entity entity) {
+        net.minecraft.world.entity.EntityType<?> type = entity.getType();
+        if (type == null) {
+            return EMPTY_ENTITY_TYPE_META;
+        }
+        EntityTypeSpellMeta cached = ENTITY_TYPE_META_CACHE.get(type);
+        if (cached != null) {
+            return cached;
+        }
+        ResourceLocation key = BuiltInRegistries.ENTITY_TYPE.getKey(type);
+        boolean ironsNs = key != null && "irons_spellbooks".equals(key.getNamespace());
+        boolean nonDissipating = false;
+        String inferred = null;
+        if (key != null) {
+            String p = key.getPath();
+            nonDissipating = p.contains("target_area")
+                    || p.contains("visual")
+                    || p.contains("portal")
+                    || p.contains("summoned_horse")
+                    || p.contains("spectral_hammer");
+            if (ironsNs || entity instanceof MagicSummon) {
+                inferred = inferSpellIdFromPath(p);
+            }
+        }
+        EntityTypeSpellMeta created = new EntityTypeSpellMeta(ironsNs, nonDissipating, inferred);
+        ENTITY_TYPE_META_CACHE.putIfAbsent(type, created);
+        return created;
+    }
+
     private static final ThreadLocal<Deque<OnCastScope>> ON_CAST_SCOPES = new ThreadLocal<>();
     private static final ThreadLocal<IdentityHashMap<DamageSource, HandledDamageEntry>> HANDLED_SPELL_DAMAGES =
             ThreadLocal.withInitial(IdentityHashMap::new);
@@ -423,63 +556,33 @@ final class IronsBookburnerBridge {
     }
 
     private static LivingEntity invokeCastDataTarget(ICastData castData, ServerLevel level) {
-        Optional<Method> method = CAST_DATA_TARGET_METHOD_CACHE.computeIfAbsent(castData.getClass(), cls -> {
+        MethodHandle mh = CAST_DATA_ACCESSORS.get(castData.getClass()).targetMh();
+        if (mh != null) {
             try {
-                Method m = cls.getMethod("getTarget", ServerLevel.class);
-                return LivingEntity.class.isAssignableFrom(m.getReturnType()) ? Optional.of(m) : Optional.empty();
-            } catch (ReflectiveOperationException ignored) {
-                return Optional.empty();
-            }
-        });
-        if (method.isPresent()) {
-            try {
-                Object res = method.get().invoke(castData, level);
-                if (res instanceof LivingEntity living) {
-                    return living;
-                }
-            } catch (ReflectiveOperationException ignored) {
+                return (LivingEntity) mh.invokeExact((Object) castData, level);
+            } catch (Throwable ignored) {
             }
         }
         return null;
     }
 
     private static Vec3 invokeCastDataPosition(ICastData castData, ServerLevel level) {
-        Optional<Method> method = CAST_DATA_POS_METHOD_CACHE.computeIfAbsent(castData.getClass(), cls -> {
+        MethodHandle mh = CAST_DATA_ACCESSORS.get(castData.getClass()).posMh();
+        if (mh != null) {
             try {
-                Method m = cls.getMethod("getTargetPosition", ServerLevel.class);
-                return Vec3.class.isAssignableFrom(m.getReturnType()) ? Optional.of(m) : Optional.empty();
-            } catch (ReflectiveOperationException ignored) {
-                return Optional.empty();
-            }
-        });
-        if (method.isPresent()) {
-            try {
-                Object res = method.get().invoke(castData, level);
-                if (res instanceof Vec3 pos) {
-                    return pos;
-                }
-            } catch (ReflectiveOperationException ignored) {
+                return (Vec3) mh.invokeExact((Object) castData, level);
+            } catch (Throwable ignored) {
             }
         }
         return null;
     }
 
     private static Vec3 invokeCastDataCenter(ICastData castData) {
-        Optional<Method> method = CAST_DATA_CENTER_METHOD_CACHE.computeIfAbsent(castData.getClass(), cls -> {
+        MethodHandle mh = CAST_DATA_ACCESSORS.get(castData.getClass()).centerMh();
+        if (mh != null) {
             try {
-                Method m = cls.getMethod("getCenter");
-                return Vec3.class.isAssignableFrom(m.getReturnType()) ? Optional.of(m) : Optional.empty();
-            } catch (ReflectiveOperationException ignored) {
-                return Optional.empty();
-            }
-        });
-        if (method.isPresent()) {
-            try {
-                Object res = method.get().invoke(castData);
-                if (res instanceof Vec3 pos) {
-                    return pos;
-                }
-            } catch (ReflectiveOperationException ignored) {
+                return (Vec3) mh.invokeExact((Object) castData);
+            } catch (Throwable ignored) {
             }
         }
         return null;
@@ -487,43 +590,42 @@ final class IronsBookburnerBridge {
 
     @SuppressWarnings("unchecked")
     private static Collection<UUID> invokeCastDataTargets(ICastData castData) {
-        Optional<Method> method = CAST_DATA_TARGETS_METHOD_CACHE.computeIfAbsent(castData.getClass(), cls -> {
+        MethodHandle mh = CAST_DATA_ACCESSORS.get(castData.getClass()).targetsMh();
+        if (mh != null) {
             try {
-                Method m = cls.getMethod("getTargets");
-                return Collection.class.isAssignableFrom(m.getReturnType()) ? Optional.of(m) : Optional.empty();
-            } catch (ReflectiveOperationException ignored) {
-                return Optional.empty();
-            }
-        });
-        if (method.isPresent()) {
-            try {
-                Object res = method.get().invoke(castData);
-                if (res instanceof Collection<?> col && !col.isEmpty()) {
+                Collection<?> col = (Collection<?>) mh.invokeExact((Object) castData);
+                if (col != null && !col.isEmpty()) {
                     Object first = col.iterator().next();
                     if (first instanceof UUID) {
                         return (Collection<UUID>) col;
                     }
                 }
-            } catch (ReflectiveOperationException ignored) {
+            } catch (Throwable ignored) {
             }
         }
         return null;
     }
 
     private static boolean isMobilityOrBlinkSpell(AbstractSpell spell) {
-        String name = spell.getSpellName();
-        if (name == null) {
-            return false;
+        Boolean cached = MOBILITY_SPELL_CACHE.get(spell);
+        if (cached != null) {
+            return cached;
         }
-        String lower = name.toLowerCase(Locale.ROOT);
-        return lower.contains("step")
-                || lower.contains("teleport")
-                || lower.contains("dash")
-                || lower.contains("blink")
-                || lower.contains("portal")
-                || lower.contains("recall")
-                || lower.contains("pocket_dimension")
-                || lower.contains("ascension");
+        String name = spell.getSpellName();
+        boolean result = false;
+        if (name != null) {
+            String lower = name.toLowerCase(Locale.ROOT);
+            result = lower.contains("step")
+                    || lower.contains("teleport")
+                    || lower.contains("dash")
+                    || lower.contains("blink")
+                    || lower.contains("portal")
+                    || lower.contains("recall")
+                    || lower.contains("pocket_dimension")
+                    || lower.contains("ascension");
+        }
+        MOBILITY_SPELL_CACHE.putIfAbsent(spell, result);
+        return result;
     }
 
     /**
@@ -858,7 +960,7 @@ final class IronsBookburnerBridge {
     }
 
     private static void onEntityLeaveLevel(EntityLeaveLevelEvent event) {
-        if (!event.getLevel().isClientSide()) {
+        if (!ENTITY_ORIGIN_SPELL.isEmpty() && !event.getLevel().isClientSide()) {
             ENTITY_ORIGIN_SPELL.remove(event.getEntity().getId());
         }
     }
@@ -1002,79 +1104,69 @@ final class IronsBookburnerBridge {
             }
         }
 
-        Class<?> cls = entity.getClass();
-        Optional<Method> getOwnerMethod = OWNER_METHOD_CACHE.computeIfAbsent(cls, c -> {
+        EntityClassMeta meta = ENTITY_CLASS_META.get(entity.getClass());
+        if (meta.ownerMethodMh() != null) {
             try {
-                Method m = c.getMethod("getOwner");
-                return Entity.class.isAssignableFrom(m.getReturnType()) ? Optional.of(m) : Optional.empty();
-            } catch (ReflectiveOperationException ignored) {
-                return Optional.empty();
-            }
-        });
-        if (getOwnerMethod.isPresent()) {
-            try {
-                Object res = getOwnerMethod.get().invoke(entity);
+                Entity res = (Entity) meta.ownerMethodMh().invokeExact((Object) entity);
                 if (res instanceof ServerPlayer sp) {
                     return sp;
                 }
-            } catch (ReflectiveOperationException ignored) {
+            } catch (Throwable ignored) {
             }
         }
 
-        Optional<Field> ownerField = OWNER_FIELD_CACHE.computeIfAbsent(cls, IronsBookburnerBridge::findOwnerEntityField);
-        if (ownerField.isPresent()) {
+        if (meta.ownerFieldMh() != null) {
             try {
-                Object res = ownerField.get().get(entity);
+                Entity res = (Entity) meta.ownerFieldMh().invokeExact((Object) entity);
                 if (res instanceof ServerPlayer sp) {
                     return sp;
                 }
-            } catch (ReflectiveOperationException ignored) {
+            } catch (Throwable ignored) {
             }
         }
 
-        Optional<Field> uuidField = OWNER_UUID_FIELD_CACHE.computeIfAbsent(cls, IronsBookburnerBridge::findOwnerUuidField);
-        if (uuidField.isPresent() && level != null) {
+        if (meta.ownerUuidFieldMh() != null && level != null) {
             try {
-                Object res = uuidField.get().get(entity);
-                if (res instanceof UUID uuid) {
+                UUID uuid = (UUID) meta.ownerUuidFieldMh().invokeExact((Object) entity);
+                if (uuid != null) {
                     return level.getServer().getPlayerList().getPlayer(uuid);
                 }
-            } catch (ReflectiveOperationException ignored) {
+            } catch (Throwable ignored) {
             }
         }
         return null;
     }
 
-    private static Optional<Field> findOwnerEntityField(Class<?> cls) {
+    private static Field findOwnerEntityField(Class<?> cls) {
         for (Class<?> cur = cls; cur != null && cur != Entity.class && cur != Object.class; cur = cur.getSuperclass()) {
             for (String fieldName : new String[]{"cachedOwner", "owner", "summoner"}) {
                 try {
                     Field f = cur.getDeclaredField(fieldName);
                     if (Entity.class.isAssignableFrom(f.getType())) {
                         f.setAccessible(true);
-                        return Optional.of(f);
+                        return f;
                     }
                 } catch (ReflectiveOperationException ignored) {
                 }
             }
         }
-        return Optional.empty();
+        return null;
     }
 
-    private static Optional<Field> findOwnerUuidField(Class<?> cls) {
+    private static Field findOwnerUuidField(Class<?> cls) {
         for (Class<?> cur = cls; cur != null && cur != Entity.class && cur != Object.class; cur = cur.getSuperclass()) {
             for (String fieldName : new String[]{"ownerUUID", "summonerUUID"}) {
                 try {
                     Field f = cur.getDeclaredField(fieldName);
                     if (UUID.class.isAssignableFrom(f.getType())) {
                         f.setAccessible(true);
-                        return Optional.of(f);
+                        return f;
                     }
                 } catch (ReflectiveOperationException ignored) {
                 }
             }
         }
-        return Optional.empty();
+        return null;
     }
 
     /** 供外部模组兼容判断伤害是否属于 Iron's Spells（覆盖 refined_mod / ias_spellbooks 等附属 SpellDamageSource）。 */
@@ -1138,11 +1230,10 @@ final class IronsBookburnerBridge {
     }
 
     private static String inferSpellIdFromEntity(Entity entity) {
-        ResourceLocation key = BuiltInRegistries.ENTITY_TYPE.getKey(entity.getType());
-        if (key == null || (!"irons_spellbooks".equals(key.getNamespace()) && !(entity instanceof MagicSummon))) {
-            return null;
-        }
-        String path = key.getPath();
+        return entityTypeMeta(entity).inferredSpellId();
+    }
+
+    private static String inferSpellIdFromPath(String path) {
         if (path.contains("fire_eruption")) {
             return "irons_spellbooks:raise_hell";
         }
@@ -1192,37 +1283,16 @@ final class IronsBookburnerBridge {
     }
 
     private static boolean isVisualOrUtilityNonDissipatingEntity(Entity entity) {
-        String simple = entity.getClass().getSimpleName();
-        if (simple.endsWith("VisualEntity") || simple.contains("TargetedArea") || simple.contains("Portal")) {
-            return true;
-        }
-        ResourceLocation key = BuiltInRegistries.ENTITY_TYPE.getKey(entity.getType());
-        if (key != null) {
-            String p = key.getPath();
-            return p.contains("target_area")
-                    || p.contains("visual")
-                    || p.contains("portal")
-                    || p.contains("summoned_horse")
-                    || p.contains("spectral_hammer");
-        }
-        return false;
+        return ENTITY_CLASS_META.get(entity.getClass()).nonDissipatingByClass()
+                || entityTypeMeta(entity).nonDissipatingById();
     }
 
     /**
      * 判断是否为铁魔法或其附属模组（如 Illage and Spell-age / Power of the Void 等）的原生法术实体。
      */
     private static boolean isIronsSpellEntity(Entity entity) {
-        if (entity instanceof AbstractMagicProjectile
-                || entity instanceof AoeEntity
-                || entity instanceof AbstractConeProjectile
-                || entity instanceof AbstractShieldEntity) {
-            return true;
-        }
-        ResourceLocation key = BuiltInRegistries.ENTITY_TYPE.getKey(entity.getType());
-        if (key != null && "irons_spellbooks".equals(key.getNamespace())) {
-            return true;
-        }
-        return entity.getClass().getPackageName().contains("ironsspellbooks");
+        return ENTITY_CLASS_META.get(entity.getClass()).ironsNativeByClass()
+                || entityTypeMeta(entity).ironsNamespace();
     }
 
     private static volatile boolean manaSyncProbed;

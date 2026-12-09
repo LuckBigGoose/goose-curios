@@ -1,5 +1,6 @@
 package com.luckgoose.goosecurios.mixin.client;
 
+import com.luckgoose.goosecurios.client.IaijutsuClientDisplay;
 import com.luckgoose.goosecurios.compat.slashblade.IaijutsuEventHandler;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.AbstractClientPlayer;
@@ -20,6 +21,9 @@ public abstract class IaijutsuMovementFovMixin {
 
     @Inject(method = "getFieldOfViewModifier", at = @At("RETURN"), cancellable = true, require = 0)
     private void goose_curios$stabilizeGuardFov(CallbackInfoReturnable<Float> cir) {
+        if (!IaijutsuClientDisplay.isEquipped()) {
+            return;
+        }
         AbstractClientPlayer self = (AbstractClientPlayer) (Object) this;
         AttributeInstance inst = self.getAttribute(Attributes.MOVEMENT_SPEED);
         if (inst == null) {

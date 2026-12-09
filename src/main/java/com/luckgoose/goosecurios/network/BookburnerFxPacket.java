@@ -23,7 +23,8 @@ public record BookburnerFxPacket(
     public enum Kind {
         COOLDOWN_BORROW,
         POINT_BLANK_DETONATION,
-        SPELL_FIZZLE
+        SPELL_FIZZLE;
+        static final Kind[] VALUES = values();
     }
 
     public static BookburnerFxPacket cooldownBorrow(int actorEntityId, double x, double y, double z, float intensity) {
@@ -48,7 +49,7 @@ public record BookburnerFxPacket(
     }
 
     public static BookburnerFxPacket decode(FriendlyByteBuf buf) {
-        Kind[] kinds = Kind.values();
+        Kind[] kinds = Kind.VALUES;
         int ord = Math.max(0, Math.min(kinds.length - 1, buf.readUnsignedByte()));
         return new BookburnerFxPacket(
                 kinds[ord],

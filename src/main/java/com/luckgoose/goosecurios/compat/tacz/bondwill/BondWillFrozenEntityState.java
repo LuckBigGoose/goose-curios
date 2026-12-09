@@ -152,10 +152,11 @@ public class BondWillFrozenEntityState {
         private final double zo;
         private final float xRotO;
         private final float yRotO;
-        private final Float yBodyRot;
-        private final Float yBodyRotO;
-        private final Float yHeadRot;
-        private final Float yHeadRotO;
+        private final boolean hasLivingRot;
+        private final float yBodyRot;
+        private final float yBodyRotO;
+        private final float yHeadRot;
+        private final float yHeadRotO;
         private final SlimePoseState slimePose;
 
         public EntityPoseState(Entity entity) {
@@ -168,21 +169,25 @@ public class BondWillFrozenEntityState {
             this.xRotO = entity.xRotO;
             this.yRotO = entity.yRotO;
             if (entity instanceof LivingEntity living) {
+                this.hasLivingRot = true;
                 this.yBodyRot = living.yBodyRot;
                 this.yBodyRotO = living.yBodyRotO;
                 this.yHeadRot = living.yHeadRot;
                 this.yHeadRotO = living.yHeadRotO;
             } else {
-                this.yBodyRot = null;
-                this.yBodyRotO = null;
-                this.yHeadRot = null;
-                this.yHeadRotO = null;
+                this.hasLivingRot = false;
+                this.yBodyRot = 0.0F;
+                this.yBodyRotO = 0.0F;
+                this.yHeadRot = 0.0F;
+                this.yHeadRotO = 0.0F;
             }
             this.slimePose = entity instanceof Slime slime ? new SlimePoseState(slime) : null;
         }
 
         public void lock(Entity entity) {
-            entity.setPos(position.x, position.y, position.z);
+            if (entity.getX() != position.x || entity.getY() != position.y || entity.getZ() != position.z) {
+                entity.setPos(position.x, position.y, position.z);
+            }
             entity.setXRot(xRot);
             entity.setYRot(yRot);
             entity.xo = xo;
@@ -190,7 +195,7 @@ public class BondWillFrozenEntityState {
             entity.zo = zo;
             entity.xRotO = xRotO;
             entity.yRotO = yRotO;
-            if (entity instanceof LivingEntity living && yBodyRot != null) {
+            if (hasLivingRot && entity instanceof LivingEntity living) {
                 living.yBodyRot = yBodyRot;
                 living.yBodyRotO = yBodyRotO;
                 living.yHeadRot = yHeadRot;
