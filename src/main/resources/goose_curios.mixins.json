@@ -10,6 +10,7 @@
     "IaijutsuDamageSourceMixin",
     "IaijutsuForgeHooksMixin",
     "IaijutsuHurtSoundMuteMixin",
+    "NineCalamitiesHurtSoundThrottleMixin",
     "IaijutsuLivingEntityPenetrationMixin",
     "IaijutsuPlayerAttackMixin",
     "LivingEntityLastHurtAccessor",

@@ -5,8 +5,16 @@ import com.Polarice3.Goety.api.items.magic.IWand;
 import com.Polarice3.Goety.api.magic.IChargingSpell;
 import com.Polarice3.Goety.api.magic.ISpell;
 import com.Polarice3.Goety.api.magic.SpellType;
+import com.Polarice3.Goety.common.entities.projectiles.AbstractBeam;
+import com.Polarice3.Goety.common.entities.projectiles.GroundProjectile;
+import com.Polarice3.Goety.common.entities.projectiles.ScatterMine;
+import com.Polarice3.Goety.common.entities.projectiles.SpellEntity;
+import com.Polarice3.Goety.common.entities.projectiles.SpellLightningBolt;
+import com.Polarice3.Goety.common.entities.projectiles.TangleEntity;
+import com.Polarice3.Goety.common.entities.util.AbstractTrap;
 import com.Polarice3.Goety.common.events.spell.CastMagicEvent;
 import com.Polarice3.Goety.common.events.spell.CastingMagicEvent;
+import com.Polarice3.Goety.utils.NoKnockBackDamageSource;
 import com.luckgoose.goosecurios.advancement.GooseAdvancements;
 import com.luckgoose.goosecurios.compat.irons.IronsCompat;
 import com.luckgoose.goosecurios.config.NineCalamitiesConfig;
@@ -19,14 +27,19 @@ import com.luckgoose.goosecurios.util.CurioPresenceIndex;
 import com.luckgoose.goosecurios.util.EntityPersistentDataPeek;
 import net.minecraft.ChatFormatting;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.core.registries.Registries;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.StringTag;
 import net.minecraft.nbt.Tag;
 import net.minecraft.network.chat.Component;
+import net.minecraft.resources.ResourceKey;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.tags.DamageTypeTags;
 import net.minecraft.world.damagesource.DamageSource;
+import net.minecraft.world.damagesource.DamageType;
+import net.minecraft.world.effect.MobEffects;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.ExperienceOrb;
 import net.minecraft.world.entity.LivingEntity;
@@ -34,6 +47,7 @@ import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.entity.projectile.Projectile;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.Level;
 import net.minecraftforge.event.TickEvent;
 import net.minecraftforge.event.entity.EntityJoinLevelEvent;
 import net.minecraftforge.event.entity.EntityLeaveLevelEvent;
@@ -124,15 +138,21 @@ public class NineCalamitiesEventHandler {
      */
     private static final int DAMAGE_LOCK_MESSAGE_DURATION_TICKS = 30; // 1.5秒
 
+    /** 受击音效防爆音最小间隔（tick）：同一目标在九魔·九厄高频命中下，4 tick（0.2s）内最多播放 1 次受击音效。 */
+    static final long HURT_SOUND_THROTTLE_TICKS = 4L;
+
+    /** Goety 召唤物伤害类型键（避免静态引用 ModDamageSource 触发其类初始化）。 */
+    static final ResourceKey<DamageType> GOETY_SUMMON_DAMAGE_TYPE =
+            ResourceKey.create(Registries.DAMAGE_TYPE, new ResourceLocation("goety", "summon"));
+
     /** 仅追踪佩戴者生成的弹射物发射时是否为魔杖（内存态，离开世界/停服即清理）。 */
     private final Map<UUID, Boolean> trackedProjectiles = new ConcurrentHashMap<>();
 
     /** 追踪副魔杖生成的实体（投射物、法术云、召唤物等）的伤害倍率与批次号。 */
     private final Map<UUID, SecondaryEntityTag> trackedSecondaryEntities = new ConcurrentHashMap<>();
 
-    /** 记录每个受害者最近一次被各攻击者九魔·九厄齐射命中的来源批次，按 victimUuid 主键索引实现 O(1) 离场清理。 */
-    private static final UUID DEFAULT_ATTACKER_KEY = new UUID(0L, 0L);
-    private final Map<UUID, VictimVolleyHits> lastVolleyHitByVictim = new ConcurrentHashMap<>();
+    /** 记录每个受害者在九魔·九厄全程破无敌帧命中下的受击音效节流状态，按 victimUuid 索引实现 O(1) 离场清理。 */
+    private static final Map<UUID, VictimSoundThrottle> HURT_SOUND_THROTTLE_BY_VICTIM = new ConcurrentHashMap<>();
 
     /** 联合齐射中批处理施法共振同步的脏标记（防止一次齐射发多次同步包）。 */
     private static final Set<UUID> DIRTY_CAST_BONUS_SYNC = ConcurrentHashMap.newKeySet();
@@ -146,50 +166,13 @@ public class NineCalamitiesEventHandler {
     record SecondaryEntityTag(UUID casterUuid, float damageScale, long castNonce) {
     }
 
-    private record LastVolleyHit(long gameTime, long sourceKey) {
-    }
-
-    /** 绝大多数受害者仅被 1 名施法者攻击，单槽内联存储避免二级 Map 分配；多人同打时自动升级。 */
-    private static final class VictimVolleyHits {
-        UUID singleAttacker;
-        long singleGameTime;
-        long singleSourceKey;
-        long latestGameTime;
+    private static final class VictimSoundThrottle {
+        long lastPlayedTick = Long.MIN_VALUE;
+        long armedTick = Long.MIN_VALUE;
         @Nullable
-        Map<UUID, LastVolleyHit> multi;
-
-        VictimVolleyHits(UUID attacker, long gameTime, long sourceKey) {
-            this.singleAttacker = attacker;
-            this.singleGameTime = gameTime;
-            this.singleSourceKey = sourceKey;
-            this.latestGameTime = gameTime;
-        }
-
-        boolean shouldResetInvul(UUID attacker, long gameTime, long sourceKey) {
-            if (multi == null) {
-                return singleAttacker.equals(attacker)
-                        && (gameTime - singleGameTime) <= 20L
-                        && singleSourceKey != sourceKey;
-            }
-            LastVolleyHit prev = multi.get(attacker);
-            return prev != null && (gameTime - prev.gameTime()) <= 20L && prev.sourceKey() != sourceKey;
-        }
-
-        void put(UUID attacker, long gameTime, long sourceKey) {
-            if (gameTime > latestGameTime) {
-                latestGameTime = gameTime;
-            }
-            if (multi == null) {
-                if (singleAttacker.equals(attacker)) {
-                    singleGameTime = gameTime;
-                    singleSourceKey = sourceKey;
-                    return;
-                }
-                multi = new ConcurrentHashMap<>(4);
-                multi.put(singleAttacker, new LastVolleyHit(singleGameTime, singleSourceKey));
-            }
-            multi.put(attacker, new LastVolleyHit(gameTime, sourceKey));
-        }
+        DamageSource armedSource;
+        @Nullable
+        UUID armedAttackerUuid;
     }
 
     // ==================== 玩家同步与弹射物追踪 ====================
@@ -248,7 +231,7 @@ public class NineCalamitiesEventHandler {
     public void onServerStopped(ServerStoppedEvent event) {
         trackedProjectiles.clear();
         trackedSecondaryEntities.clear();
-        lastVolleyHitByVictim.clear();
+        HURT_SOUND_THROTTLE_BY_VICTIM.clear();
         lastRightClick.clear();
         DIRTY_CAST_BONUS_SYNC.clear();
         NineCalamitiesVolleyManager.clearAll();
@@ -318,8 +301,8 @@ public class NineCalamitiesEventHandler {
         if (!event.getLevel().isClientSide()) {
             boolean needProj = !trackedProjectiles.isEmpty() && event.getEntity() instanceof Projectile;
             boolean needSec = !trackedSecondaryEntities.isEmpty();
-            boolean needVolley = !lastVolleyHitByVictim.isEmpty();
-            if (!needProj && !needSec && !needVolley) {
+            boolean needSound = !HURT_SOUND_THROTTLE_BY_VICTIM.isEmpty();
+            if (!needProj && !needSec && !needSound) {
                 return;
             }
             UUID uuid = event.getEntity().getUUID();
@@ -329,8 +312,8 @@ public class NineCalamitiesEventHandler {
             if (needSec) {
                 trackedSecondaryEntities.remove(uuid);
             }
-            if (needVolley) {
-                lastVolleyHitByVictim.remove(uuid);
+            if (needSound) {
+                HURT_SOUND_THROTTLE_BY_VICTIM.remove(uuid);
             }
         }
     }
@@ -421,39 +404,82 @@ public class NineCalamitiesEventHandler {
     }
 
     /**
-     * 跨魔杖无敌帧隔离：同一波联合齐射中，来自不同魔杖（主手与各副魔杖不同批次）的命中不应互相被原版 10 tick 无敌帧吞掉，
-     * 同时同一法术实体或同一魔杖的多段弹丸保持原版无敌帧间隔不变。
+     * 九魔·九厄全程无视目标原版无敌帧，并登记本次命中的受击音效防爆音节流上下文。
+     * 注意：仅重置原版 {@code invulnerableTime}，绝不注入 {@code BYPASSES_COOLDOWN}，
+     * 以免触发 Goety Boss（使徒/终末守望者/宰相）的反制硬无敌。
      */
-    void isolateCrossWandInvulnerability(LivingEntity victim, long gameTime, long sourceKey) {
-        isolateCrossWandInvulnerability(DEFAULT_ATTACKER_KEY, victim, gameTime, sourceKey);
-    }
-
-    void isolateCrossWandInvulnerability(@Nullable UUID attackerUuid, LivingEntity victim, long gameTime, long sourceKey) {
-        if (victim == null || victim.getUUID() == null) {
+    static void bypassInvulnerabilityAndArmSoundThrottle(@Nullable UUID attackerUuid, LivingEntity victim,
+                                                         DamageSource source, long gameTime) {
+        if (victim == null) {
             return;
         }
-        if (lastVolleyHitByVictim.size() > 2048) {
-            lastVolleyHitByVictim.entrySet().removeIf(e -> (gameTime - e.getValue().latestGameTime) > 40L);
-        }
-        UUID attacker = attackerUuid != null ? attackerUuid : DEFAULT_ATTACKER_KEY;
-        UUID victimId = victim.getUUID();
-        VictimVolleyHits hits = lastVolleyHitByVictim.get(victimId);
-        if (hits == null) {
-            lastVolleyHitByVictim.put(victimId, new VictimVolleyHits(attacker, gameTime, sourceKey));
-            return;
-        }
-        if (victim.invulnerableTime > 10 && hits.shouldResetInvul(attacker, gameTime, sourceKey)) {
+        if (victim.invulnerableTime > 0) {
             victim.invulnerableTime = 0;
         }
-        hits.put(attacker, gameTime, sourceKey);
+        UUID victimId = victim.getUUID();
+        if (victimId == null || source == null) {
+            return;
+        }
+        if (HURT_SOUND_THROTTLE_BY_VICTIM.size() > 2048) {
+            HURT_SOUND_THROTTLE_BY_VICTIM.entrySet().removeIf(e -> {
+                VictimSoundThrottle st = e.getValue();
+                return (gameTime - st.armedTick) > 80L && (gameTime - st.lastPlayedTick) > 80L;
+            });
+        }
+        VictimSoundThrottle state = HURT_SOUND_THROTTLE_BY_VICTIM.computeIfAbsent(victimId, k -> new VictimSoundThrottle());
+        state.armedTick = gameTime;
+        state.armedSource = source;
+        state.armedAttackerUuid = attackerUuid;
     }
 
-    static long resolveVolleyHitSourceKey(DamageSource source, @Nullable SecondaryEntityTag secTag) {
-        if (secTag != null && secTag.castNonce() != 0L) {
-            return secTag.castNonce();
+    /**
+     * 供 {@code NineCalamitiesHurtSoundThrottleMixin} 在 {@link LivingEntity#playHurtSound(DamageSource)} 入口调用：
+     * 同一 tick 或短间隔（{@link #HURT_SOUND_THROTTLE_TICKS}）内由九魔·九厄触发的重复受击音效予以抑制，防止齐射与持续引导爆音。
+     */
+    public static boolean shouldThrottleHurtSound(@Nullable LivingEntity victim, @Nullable DamageSource source) {
+        if (victim == null || source == null || HURT_SOUND_THROTTLE_BY_VICTIM.isEmpty()) {
+            return false;
         }
-        // 主手全部法术与弹丸共享 sourceKey=0，避免单发散弹/冰雹多弹丸互相清零原版无敌帧
-        return 0L;
+        Level level = victim.level();
+        if (level == null || level.isClientSide()) {
+            return false;
+        }
+        UUID victimId = victim.getUUID();
+        if (victimId == null) {
+            return false;
+        }
+        VictimSoundThrottle state = HURT_SOUND_THROTTLE_BY_VICTIM.get(victimId);
+        if (state == null) {
+            return false;
+        }
+        long gameTime = level.getGameTime();
+        if (state.armedTick != gameTime) {
+            state.armedSource = null;
+            return false;
+        }
+        if (state.armedSource == source) {
+            state.armedSource = null;
+        } else {
+            // 兼容同 tick 内重入伤害：仅当确实来自同一施法者的九魔·九厄命中且本 tick 已放过音效时抑制
+            if (state.lastPlayedTick != gameTime || state.armedAttackerUuid == null) {
+                return false;
+            }
+            Player attacker = resolveDamagePlayer(source);
+            if (attacker == null || !state.armedAttackerUuid.equals(attacker.getUUID())) {
+                return false;
+            }
+        }
+        if (state.lastPlayedTick != Long.MIN_VALUE
+                && gameTime >= state.lastPlayedTick
+                && (gameTime - state.lastPlayedTick) < HURT_SOUND_THROTTLE_TICKS) {
+            return true;
+        }
+        state.lastPlayedTick = gameTime;
+        return false;
+    }
+
+    static void clearHurtSoundThrottles() {
+        HURT_SOUND_THROTTLE_BY_VICTIM.clear();
     }
 
     private boolean isFiringWeaponWand(Player player) {
@@ -579,18 +605,25 @@ public class NineCalamitiesEventHandler {
         GooseAdvancements.trigger(player, GooseAdvancements.NINE_OATHBREAKER);
     }
 
-    /** 仅在攻击未被其他模组（护盾、格挡、无敌阶段等）取消时，于 LOWEST 阶段执行跨魔杖无敌帧隔离。 */
+    /** 仅在攻击未被其他模组（护盾、格挡、无敌阶段等）取消且目标可受该伤害时，于 LOWEST 阶段全程无视原版无敌帧并启用受击音效节流。 */
     @SubscribeEvent(priority = EventPriority.LOWEST)
-    public void onLivingAttackIsolateInvul(LivingAttackEvent event) {
-        Player player = resolveDamagePlayer(event.getSource());
-        if (player == null || player.level().isClientSide() || event.getEntity() == player || event.getEntity() == null
-                || !hasRing(player) || isIronsSpellsDamage(event.getSource())
-                || !isAllowedAttackWeapon(player, event.getSource())) {
+    public void onLivingAttackBypassInvul(LivingAttackEvent event) {
+        LivingEntity victim = event.getEntity();
+        DamageSource source = event.getSource();
+        if (victim == null || source == null || event.getAmount() <= 0.0F) {
             return;
         }
-        SecondaryEntityTag secTag = resolveSecondaryTagFromDamageSource(event.getSource());
-        long sourceKey = resolveVolleyHitSourceKey(event.getSource(), secTag);
-        isolateCrossWandInvulnerability(player.getUUID(), event.getEntity(), player.level().getGameTime(), sourceKey);
+        Player player = resolveDamagePlayer(source);
+        if (player == null || player.level().isClientSide() || victim == player
+                || !hasRing(player) || isIronsSpellsDamage(source)
+                || !isAllowedAttackWeapon(player, source)) {
+            return;
+        }
+        if (victim.isDeadOrDying() || victim.isInvulnerableTo(source)
+                || (source.is(DamageTypeTags.IS_FIRE) && victim.hasEffect(MobEffects.FIRE_RESISTANCE))) {
+            return;
+        }
+        bypassInvulnerabilityAndArmSoundThrottle(player.getUUID(), victim, source, player.level().getGameTime());
     }
 
     /**
@@ -1040,16 +1073,56 @@ public class NineCalamitiesEventHandler {
 
     // ==================== 伤害来源解析 ====================
     
+    /**
+     * 解析伤害归属的施法玩家（补齐 Goety {@link NoKnockBackDamageSource} 与非 {@link Projectile} 法术实体，
+     * 同时排除召唤物本体伤害）。
+     */
     @Nullable
-    private static Player resolveDamagePlayer(DamageSource source) {
+    static Player resolveDamagePlayer(@Nullable DamageSource source) {
+        if (source == null || source.is(GOETY_SUMMON_DAMAGE_TYPE)) {
+            return null;
+        }
+        Entity direct = source.getDirectEntity();
+        if (direct instanceof LivingEntity && !(direct instanceof Player)) {
+            return null;
+        }
         if (source.getEntity() instanceof Player player) {
             return player;
         }
-        Entity direct = source.getDirectEntity();
+        if (source.getEntity() instanceof Projectile projectile && projectile.getOwner() instanceof Player player) {
+            return player;
+        }
+        if (direct instanceof Player player) {
+            return player;
+        }
+        if (source instanceof NoKnockBackDamageSource noKb && noKb.getOwner() instanceof Player player) {
+            return player;
+        }
         if (direct instanceof Projectile projectile && projectile.getOwner() instanceof Player player) {
             return player;
         }
-        return direct instanceof Player player ? player : null;
+        if (direct instanceof SpellEntity spellEntity && spellEntity.getOwner() instanceof Player player) {
+            return player;
+        }
+        if (direct instanceof AbstractTrap trap && trap.getOwner() instanceof Player player) {
+            return player;
+        }
+        if (direct instanceof GroundProjectile groundProj && groundProj.getOwner() instanceof Player player) {
+            return player;
+        }
+        if (direct instanceof TangleEntity tangle && tangle.getOwner() instanceof Player player) {
+            return player;
+        }
+        if (direct instanceof AbstractBeam beam && beam.getOwner() instanceof Player player) {
+            return player;
+        }
+        if (direct instanceof SpellLightningBolt bolt && bolt.getOwner() instanceof Player player) {
+            return player;
+        }
+        if (direct instanceof ScatterMine mine && mine.getOwner() instanceof Player player) {
+            return player;
+        }
+        return null;
     }
 
     // ==================== 消息提示 ====================
