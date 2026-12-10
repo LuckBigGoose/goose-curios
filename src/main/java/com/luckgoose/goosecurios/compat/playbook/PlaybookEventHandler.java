@@ -374,10 +374,12 @@ public class PlaybookEventHandler {
             return;
         }
         PlaybookState.Params params = currentParams();
+        long nowTick = player.level().getGameTime();
+        PlaybookState.PlayerData data = PlaybookState.getOrCreate(player.getUUID());
+        data.recordAnyMeleeAttackTick(nowTick);
         float strength = player.getAttackStrengthScale(0.5F);
         if (strength >= (float) params.minMeleeAttackStrength()) {
-            PlaybookState.getOrCreate(player.getUUID())
-                    .recordValidMeleeSwing(player.level().getGameTime(), event.getTarget().getId());
+            data.recordValidMeleeSwing(nowTick, event.getTarget().getId());
             if (PlaybookQuickSwapHooks.hasActiveMeleePrime(player)
                     && PlaybookQuickSwapHooks.isValidMeleeQuickSwapItem(player.getMainHandItem())) {
                 PlaybookQuickSwapHooks.consumePrimedMeleeIfActive(player);
@@ -435,12 +437,13 @@ public class PlaybookEventHandler {
         PlaybookState.PlayerData data = PlaybookState.getOrCreate(player.getUUID());
         PlaybookStyleResolver.Classification cls = data.consumeCachedClassification(nowTick, event.getSource(), target.getId());
         if (cls != null) {
-            if (cls.kind() == PlaybookStyleResolver.Kind.ACTIVE_STYLE
-                    && event.getSource().getDirectEntity() == player) {
+            if (cls.kind() == PlaybookStyleResolver.Kind.ACTIVE_STYLE) {
                 if (cls.style() == CombatStyle.VANILLA_MELEE
+                        && PlaybookStyleResolver.requiresMeleeSwingToken(event.getSource())
                         && !data.consumeValidMeleeSwing(nowTick, target.getId())) {
                     cls = PlaybookStyleResolver.Classification.PASSIVE;
-                } else if (cls.style() == CombatStyle.SLASHBLADE) {
+                } else if (cls.style() == CombatStyle.SLASHBLADE
+                        && event.getSource().getDirectEntity() == player) {
                     data.consumeValidMeleeSwing(nowTick, target.getId());
                 }
             }

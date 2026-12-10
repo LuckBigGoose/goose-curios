@@ -11,6 +11,7 @@ import net.minecraft.world.damagesource.DamageType;
 import net.minecraft.world.damagesource.DamageTypes;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.TraceableEntity;
 import net.minecraft.world.entity.projectile.AbstractArrow;
 import net.minecraft.world.entity.projectile.Projectile;
 import net.minecraft.world.item.ItemStack;
@@ -90,8 +91,22 @@ public final class PlaybookStyleResolver {
         if (source.getEntity() instanceof ServerPlayer player) {
             return player;
         }
-        if (source.getDirectEntity() instanceof Projectile projectile
+        Entity direct = source.getDirectEntity();
+        if (direct instanceof ServerPlayer player) {
+            return player;
+        }
+        if (GOETY_LOADED) {
+            ServerPlayer goetyPlayer = PlaybookGoetyBridge.resolveAttackingPlayer(source);
+            if (goetyPlayer != null) {
+                return goetyPlayer;
+            }
+        }
+        if (direct instanceof Projectile projectile
                 && projectile.getOwner() instanceof ServerPlayer player) {
+            return player;
+        }
+        if (direct instanceof TraceableEntity traceable
+                && traceable.getOwner() instanceof ServerPlayer player) {
             return player;
         }
         return null;
@@ -140,11 +155,11 @@ public final class PlaybookStyleResolver {
         if (player == null || target == null || source == null || target == player) {
             return Classification.EXCLUDED;
         }
-        if (source.is(DamageTypes.THORNS)) {
+        Entity direct = source.getDirectEntity();
+        // 荆棘附魔反伤（direct 为玩家自身/生物实体或空）彻底排除；但非生物法术实体（如 Goety 缠绕藤蔓）不误杀
+        if (source.is(DamageTypes.THORNS) && (direct == null || direct instanceof LivingEntity)) {
             return Classification.EXCLUDED;
         }
-
-        Entity direct = source.getDirectEntity();
         // 一行通杀全模组生物型召唤兽、车万女仆与宠物，仅保留玩家自身与投射物
         if (direct instanceof LivingEntity && direct != player) {
             return Classification.EXCLUDED;
@@ -206,25 +221,59 @@ public final class PlaybookStyleResolver {
             return Classification.active(CombatStyle.VANILLA_ARROW);
         }
 
-        // 6b. 白刃（持有真实满蓄挥砍令牌的非拔刀近战）
-        if (direct == player) {
+        // 6b. 白刃（持有真实满蓄挥砍令牌的非拔刀近战，兼容灵灾镰刀 malum:scythe_melee 及右键升天战技 malum:scythe_sweep）
+        //     Lodestone 的 DamageTypeHelper.create(level, key, player) 会将 directEntity 置为 null、仅设置 causingEntity=player，
+        //     因此必须同时允许 direct == null 时的灵灾镰刀伤害源进入白刃判定。
+        if (direct == player
+                || (direct == null && (source.is(DamageTypes.PLAYER_ATTACK) || isMalumScytheDamage(damageKey)))) {
             if (SLASHBLADE_LOADED && PlaybookSlashBladeBridge.isHoldingSlashBlade(player)) {
                 // 断刀状态或未持有效攻击凭据的被动追伤不计入有效居合剧目
                 return Classification.PASSIVE;
             }
-            if (source.is(DamageTypes.PLAYER_ATTACK)) {
+            if (source.is(DamageTypes.PLAYER_ATTACK) || isMalumScytheMeleeDamage(damageKey)) {
                 boolean validSwing = consumeMeleeToken
                         ? data.consumeValidMeleeSwing(nowTick, target.getId())
                         : data.hasValidMeleeSwing(nowTick);
                 if (validSwing) {
                     return Classification.active(CombatStyle.VANILLA_MELEE);
                 }
+            } else if (isMalumScytheSweepDamage(damageKey) && !data.isRecentMeleeAttack(nowTick)) {
+                return Classification.active(CombatStyle.VANILLA_MELEE);
             }
             // 无真实挥砍令牌的 playerAttack（月之石/星月遗物被动追伤，或同帧横扫次要目标）继承当前乘区但不乱序
             return Classification.PASSIVE;
         }
 
         return Classification.EXCLUDED;
+    }
+
+    public static boolean requiresMeleeSwingToken(@Nullable DamageSource source) {
+        if (source == null) {
+            return false;
+        }
+        if (source.is(DamageTypes.PLAYER_ATTACK)) {
+            return true;
+        }
+        Optional<ResourceKey<DamageType>> keyOpt = source.typeHolder() != null
+                ? source.typeHolder().unwrapKey()
+                : Optional.empty();
+        return keyOpt.isPresent() && isMalumScytheMeleeDamage(keyOpt.get().location());
+    }
+
+    static boolean isMalumScytheDamage(@Nullable ResourceLocation damageKey) {
+        return isMalumScytheMeleeDamage(damageKey) || isMalumScytheSweepDamage(damageKey);
+    }
+
+    static boolean isMalumScytheMeleeDamage(@Nullable ResourceLocation damageKey) {
+        return damageKey != null
+                && "malum".equals(damageKey.getNamespace())
+                && "scythe_melee".equals(damageKey.getPath());
+    }
+
+    static boolean isMalumScytheSweepDamage(@Nullable ResourceLocation damageKey) {
+        return damageKey != null
+                && "malum".equals(damageKey.getNamespace())
+                && "scythe_sweep".equals(damageKey.getPath());
     }
 
     private static boolean isOccultSpellDamage(ServerPlayer player, DamageSource source, long nowTick,

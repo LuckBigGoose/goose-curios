@@ -766,7 +766,15 @@ public final class NineCalamitiesVolleyManager {
                     if (maxShots > 0) {
                         sec.shotsFired++;
                     }
-                    spell.SpellResult(level, player, wandStack, spell.defaultStats());
+                    boolean enteredScope = com.luckgoose.goosecurios.compat.playbook.PlaybookGoetyBridge
+                            .enterActiveSpellScope(player, spell);
+                    try {
+                        spell.SpellResult(level, player, wandStack, spell.defaultStats());
+                    } finally {
+                        if (enteredScope) {
+                            com.luckgoose.goosecurios.compat.playbook.PlaybookGoetyBridge.exitActiveSpellScope();
+                        }
+                    }
                     if (spell instanceof IBreathingSpell) {
                         emitBreathParticlesFromLaunch(level, player, spell, launchPos, aimPoint);
                     }
@@ -907,6 +915,8 @@ public final class NineCalamitiesVolleyManager {
         ACTIVE_SECONDARY_CTX.set(new SecondaryExecutionContext(
                 player.getUUID(), wandStack, dmgScale, launchPos, aimPoint, nonce
         ));
+        boolean enteredPlaybookScope = com.luckgoose.goosecurios.compat.playbook.PlaybookGoetyBridge
+                .enterActiveSpellScope(player, spell);
         try {
             if (spell instanceof IChargingSpell charging) {
                 charging.startSpell(level, player, wandStack, spell.defaultStats());
@@ -947,6 +957,9 @@ public final class NineCalamitiesVolleyManager {
             LOGGER.warn("Nine Calamities secondary cast failed for wand {}: {}", sec.wandItemId, t.toString());
             return false;
         } finally {
+            if (enteredPlaybookScope) {
+                com.luckgoose.goosecurios.compat.playbook.PlaybookGoetyBridge.exitActiveSpellScope();
+            }
             ACTIVE_SECONDARY_CTX.remove();
         }
     }

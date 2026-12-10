@@ -1,15 +1,21 @@
 package com.luckgoose.goosecurios.mixin.goety;
 
+import com.Polarice3.Goety.api.magic.IBlockSpell;
 import com.Polarice3.Goety.api.magic.IChargingSpell;
 import com.Polarice3.Goety.api.magic.ISpell;
+import com.Polarice3.Goety.api.magic.ITouchSpell;
 import com.Polarice3.Goety.common.items.magic.DarkWand;
+import com.Polarice3.Goety.common.magic.SpellStat;
 import com.Polarice3.Goety.utils.SEHelper;
 import com.luckgoose.goosecurios.combat.CombatStyle;
+import com.luckgoose.goosecurios.compat.playbook.PlaybookGoetyBridge;
 import com.luckgoose.goosecurios.compat.playbook.PlaybookQuickSwapHooks;
 import com.luckgoose.goosecurios.event.NineCalamitiesVolleyManager;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.InteractionHand;
-import net.minecraft.world.InteractionResult;
 import net.minecraft.world.InteractionResultHolder;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.player.Player;
@@ -131,7 +137,7 @@ public abstract class GoetyDarkWandQuickSwapMixin {
         }
     }
 
-    @Inject(
+    @Redirect(
             method = "MagicResults(Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/level/Level;Lnet/minecraft/world/entity/LivingEntity;Lcom/Polarice3/Goety/api/magic/ISpell;)V",
             at = @At(
                     value = "INVOKE",
@@ -141,9 +147,18 @@ public abstract class GoetyDarkWandQuickSwapMixin {
             remap = false,
             require = 0
     )
-    private void goose_curios$markMainHandSpellFired(ItemStack stack, Level level, LivingEntity entity,
-                                                     ISpell spell, CallbackInfo ci) {
+    private void goose_curios$wrapMainHandSpellResult(ISpell targetSpell, ServerLevel serverLevel,
+                                                      LivingEntity caster, ItemStack wandStack, SpellStat stat,
+                                                      ItemStack stack, Level level, LivingEntity entity, ISpell spell) {
         NineCalamitiesVolleyManager.markMainSpellFired(entity, stack);
+        boolean entered = PlaybookGoetyBridge.enterActiveSpellScope(caster, targetSpell);
+        try {
+            targetSpell.SpellResult(serverLevel, caster, wandStack, stat);
+        } finally {
+            if (entered) {
+                PlaybookGoetyBridge.exitActiveSpellScope();
+            }
+        }
     }
 
     @Inject(method = "finishUsingItem", at = @At("TAIL"), require = 0)
@@ -168,34 +183,54 @@ public abstract class GoetyDarkWandQuickSwapMixin {
         }
     }
 
-    @Inject(
+    @Redirect(
             method = "interactLivingEntity",
             at = @At(
                     value = "INVOKE",
                     target = "Lcom/Polarice3/Goety/api/magic/ITouchSpell;touchResult(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/entity/LivingEntity;Lnet/minecraft/world/entity/LivingEntity;Lnet/minecraft/world/item/ItemStack;Lcom/Polarice3/Goety/common/magic/SpellStat;)V",
-                    shift = At.Shift.AFTER,
                     remap = false
             ),
             require = 0
     )
-    private void goose_curios$fireNineCalamitiesAfterTouch(ItemStack stack, Player player, LivingEntity target,
-                                                           InteractionHand hand, CallbackInfoReturnable<InteractionResult> cir) {
+    private void goose_curios$wrapTouchResult(ITouchSpell touchSpell, ServerLevel serverLevel,
+                                              LivingEntity caster, LivingEntity target,
+                                              ItemStack wandStack, SpellStat stat,
+                                              ItemStack stack, Player player, LivingEntity livingTarget,
+                                              InteractionHand hand) {
+        boolean entered = PlaybookGoetyBridge.enterActiveSpellScope(caster, touchSpell);
+        try {
+            touchSpell.touchResult(serverLevel, caster, target, wandStack, stat);
+        } finally {
+            if (entered) {
+                PlaybookGoetyBridge.exitActiveSpellScope();
+            }
+        }
         if (hand == InteractionHand.MAIN_HAND && !player.level().isClientSide() && player instanceof ServerPlayer serverPlayer) {
             NineCalamitiesVolleyManager.onServerTouchOrBlockMainCast(serverPlayer, stack);
         }
     }
 
-    @Inject(
+    @Redirect(
             method = "useOn",
             at = @At(
                     value = "INVOKE",
                     target = "Lcom/Polarice3/Goety/api/magic/IBlockSpell;blockResult(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/entity/LivingEntity;Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/core/BlockPos;Lnet/minecraft/core/Direction;)V",
-                    shift = At.Shift.AFTER,
                     remap = false
             ),
             require = 0
     )
-    private void goose_curios$fireNineCalamitiesAfterBlock(UseOnContext context, CallbackInfoReturnable<InteractionResult> cir) {
+    private void goose_curios$wrapBlockResult(IBlockSpell blockSpell, ServerLevel serverLevel,
+                                              LivingEntity caster, ItemStack wandStack,
+                                              BlockPos pos, Direction direction,
+                                              UseOnContext context) {
+        boolean entered = PlaybookGoetyBridge.enterActiveSpellScope(caster, blockSpell);
+        try {
+            blockSpell.blockResult(serverLevel, caster, wandStack, pos, direction);
+        } finally {
+            if (entered) {
+                PlaybookGoetyBridge.exitActiveSpellScope();
+            }
+        }
         if (context.getHand() == InteractionHand.MAIN_HAND
                 && !context.getLevel().isClientSide()
                 && context.getPlayer() instanceof ServerPlayer serverPlayer) {

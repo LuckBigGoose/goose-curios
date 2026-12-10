@@ -1,5 +1,11 @@
 package com.luckgoose.goosecurios.compat.playbook;
 
+import com.Polarice3.Goety.api.magic.ISpell;
+import com.Polarice3.Goety.api.magic.ISummonSpell;
+import com.Polarice3.Goety.common.entities.projectiles.GroundProjectile;
+import com.Polarice3.Goety.common.entities.projectiles.TangleEntity;
+import com.Polarice3.Goety.utils.ModDamageSource;
+import com.Polarice3.Goety.utils.NoKnockBackDamageSource;
 import com.luckgoose.goosecurios.client.CrosshairHudLayout;
 import com.luckgoose.goosecurios.client.PlaybookMaskModels;
 import com.luckgoose.goosecurios.client.PlaybookMaskTransformClient;
@@ -17,12 +23,20 @@ import com.luckgoose.goosecurios.network.PlaybookMaskSyncPacket;
 import com.luckgoose.goosecurios.network.PlaybookSyncPacket;
 import io.netty.buffer.Unpooled;
 import net.minecraft.SharedConstants;
+import net.minecraft.core.Holder;
+import net.minecraft.core.registries.Registries;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.contents.TranslatableContents;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.Bootstrap;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.util.GsonHelper;
+import net.minecraft.world.damagesource.DamageSource;
+import net.minecraft.world.damagesource.DamageType;
+import net.minecraft.world.damagesource.DamageTypes;
+import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.Level;
@@ -60,6 +74,7 @@ class ThousandMasksPlaybookTest {
         PlaybookQuickSwapHooks.clearAllServer();
         PlaybookQuickSwapHooks.clearAllClient();
         PlaybookQuickSwapHooks.clearIronsCastTimeSkipped();
+        PlaybookGoetyBridge.clearAll();
     }
 
     @Test
@@ -867,5 +882,152 @@ class ThousandMasksPlaybookTest {
         PlaybookQuickSwapHooks.pruneInactiveRangedBoost(player);
         assertFalse(PlaybookQuickSwapHooks.hasActiveRangedBoost(player, spellBow));
         assertTrue(PlaybookQuickSwapHooks.isQuickSwapReady(player, CombatStyle.VANILLA_ARROW));
+    }
+
+    @Test
+    void malumScytheMeleeAndAscensionSweepAreRecognizedWithoutStealingSwingTokenOrCheesingUncharged() {
+        ServerPlayer player = mock(ServerPlayer.class);
+        LivingEntity primaryTarget = mock(LivingEntity.class);
+        LivingEntity sweepTarget = mock(LivingEntity.class);
+        when(primaryTarget.getId()).thenReturn(101);
+        when(sweepTarget.getId()).thenReturn(102);
+
+        Holder<DamageType> scytheMeleeType = mockDamageTypeHolder("malum", "scythe_melee");
+        Holder<DamageType> scytheSweepType = mockDamageTypeHolder("malum", "scythe_sweep");
+        Holder<DamageType> voodooType = mockDamageTypeHolder("malum", "voodoo");
+
+        // Lodestone 的 DamageTypeHelper.create(level, key, player) 会将 directEntity 置为 null、causingEntity 置为 player
+        DamageSource scytheMelee = new DamageSource(scytheMeleeType, null, player);
+        DamageSource scytheSweep = new DamageSource(scytheSweepType, null, player);
+        DamageSource voodoo = new DamageSource(voodooType, null, player);
+
+        assertNull(scytheMelee.getDirectEntity());
+        assertSame(player, PlaybookStyleResolver.resolveAttackingPlayer(scytheMelee));
+        assertTrue(PlaybookStyleResolver.requiresMeleeSwingToken(scytheMelee));
+        assertFalse(PlaybookStyleResolver.requiresMeleeSwingToken(scytheSweep));
+
+        PlayerData data = new PlayerData();
+        long tick = 3000L;
+
+        // 1. 满蓄左键灵灾镰刀（crude_scythe / soul_stained_steel_scythe / edge_of_deliverance）：
+        //    即使副目标的 scythe_sweep 在主目标 scythe_melee 结算前嵌套触发，也不得抢走令牌，主目标稳定识别为白刃
+        data.recordValidMeleeSwing(tick, 101);
+        var nestedSweepCls = PlaybookStyleResolver.classify(player, sweepTarget, scytheSweep, data, tick, params, true);
+        assertEquals(PlaybookStyleResolver.Kind.PASSIVE_PROC, nestedSweepCls.kind());
+        assertTrue(data.hasValidMeleeSwing(tick), "Nested left-click scythe_sweep must not consume validMeleeSwing");
+
+        var primaryMeleeCls = PlaybookStyleResolver.classify(player, primaryTarget, scytheMelee, data, tick, params, true);
+        assertEquals(PlaybookStyleResolver.Kind.ACTIVE_STYLE, primaryMeleeCls.kind());
+        assertEquals(CombatStyle.VANILLA_MELEE, primaryMeleeCls.style());
+        assertFalse(data.hasValidMeleeSwing(tick));
+
+        // 2. 未满蓄左键连点：即使周边触发 scythe_sweep 也必须全部归为 PASSIVE，不能绕过 0.8 蓄力门槛
+        tick += 10L;
+        data.recordAnyMeleeAttackTick(tick);
+        assertEquals(PlaybookStyleResolver.Kind.PASSIVE_PROC,
+                PlaybookStyleResolver.classify(player, primaryTarget, scytheMelee, data, tick, params, true).kind());
+        assertEquals(PlaybookStyleResolver.Kind.PASSIVE_PROC,
+                PlaybookStyleResolver.classify(player, sweepTarget, scytheSweep, data, tick, params, true).kind());
+
+        // 3. 右键「升天」附魔斩击（无 AttackEntityEvent，直接发出 malum:scythe_sweep 且 direct==null）：
+        //    识别为白刃，且伴随的 direct==null voodoo 不误进 ACTIVE
+        tick += 10L;
+        var ascensionCls = PlaybookStyleResolver.classify(player, primaryTarget, scytheSweep, data, tick, params, true);
+        assertEquals(PlaybookStyleResolver.Kind.ACTIVE_STYLE, ascensionCls.kind());
+        assertEquals(CombatStyle.VANILLA_MELEE, ascensionCls.style());
+        assertNotEquals(PlaybookStyleResolver.Kind.ACTIVE_STYLE,
+                PlaybookStyleResolver.classify(player, primaryTarget, voodoo, data, tick, params, true).kind());
+    }
+
+    @Test
+    void goetyNoKnockBackBreathEntitiesAndSyncSpellScopeAreRecognizedWhileSummonsAndArmorThornsStayExcluded() {
+        UUID uuid = UUID.randomUUID();
+        Level level = mock(Level.class);
+        when(level.getGameTime()).thenReturn(4000L);
+        ServerPlayer player = mock(ServerPlayer.class);
+        when(player.getUUID()).thenReturn(uuid);
+        when(player.level()).thenReturn(level);
+        LivingEntity mobTarget = mock(LivingEntity.class);
+        LivingEntity summonMob = mock(LivingEntity.class);
+
+        PlaybookState.setServerEquipped(uuid, true);
+
+        // 1. goety:fire_breath_focus 使用 NoKnockBackDamageSource（source.getEntity() 为 null，direct/owner 均为 player）
+        Holder<DamageType> fireBreathHolder = mockDamageTypeHolder("goety", "fire_breath");
+        NoKnockBackDamageSource fireBreathSource = new NoKnockBackDamageSource(fireBreathHolder, player, player);
+        assertNull(fireBreathSource.getEntity());
+        assertSame(player, PlaybookStyleResolver.resolveAttackingPlayer(fireBreathSource));
+        assertSame(player, PlaybookGoetyBridge.resolveAttackingPlayer(fireBreathSource));
+        assertTrue(PlaybookGoetyBridge.isGoetySpellDamage(
+                player, fireBreathSource, 4000L, new ResourceLocation("goety", "fire_breath"), null));
+
+        // 2. 实体型 NoKnockBackDamageSource（如 IceBouquet / AcidPool / FireTornado）：direct 为法术实体，owner 为 player
+        GroundProjectile iceBouquet = mock(GroundProjectile.class);
+        when(iceBouquet.getOwner()).thenReturn(player);
+        Holder<DamageType> iceBouquetHolder = mockDamageTypeHolder("goety", "ice_bouquet");
+        NoKnockBackDamageSource iceBouquetSource = new NoKnockBackDamageSource(iceBouquetHolder, iceBouquet, player);
+        assertNull(iceBouquetSource.getEntity());
+        assertSame(player, PlaybookGoetyBridge.resolveAttackingPlayer(iceBouquetSource));
+        assertTrue(PlaybookGoetyBridge.isGoetySpellDamage(
+                player, iceBouquetSource, 4000L, new ResourceLocation("goety", "ice_bouquet"), "goety"));
+
+        // 3. 召唤物触发的 NoKnockBackDamageSource（direct 为非玩家生物）绝不误归属玩家
+        NoKnockBackDamageSource summonBreath = new NoKnockBackDamageSource(fireBreathHolder, summonMob, player);
+        assertNull(PlaybookGoetyBridge.resolveAttackingPlayer(summonBreath));
+        assertFalse(PlaybookGoetyBridge.isGoetySpellDamage(
+                player, summonBreath, 4000L, new ResourceLocation("goety", "fire_breath"), null));
+
+        // 4. EntangleVines（TangleEntity 使用 thorns(this)）可解析归属，且玩家护甲真荆棘仍被排除
+        TangleEntity tangle = mock(TangleEntity.class);
+        when(tangle.getOwner()).thenReturn(player);
+        Holder<DamageType> thornsHolder = mockDamageTypeHolder(DamageTypes.THORNS);
+        DamageSource vineThorns = new DamageSource(thornsHolder, tangle, tangle);
+        assertSame(player, PlaybookGoetyBridge.resolveAttackingPlayer(vineThorns));
+
+        DamageSource armorThorns = new DamageSource(thornsHolder, player, player);
+        assertEquals(PlaybookStyleResolver.Kind.EXCLUDED,
+                PlaybookStyleResolver.classify(player, mobTarget, armorThorns, new PlayerData(), 4000L, params, false).kind());
+
+        // 5. 同步施法作用域：QuakingSpell / PrismaBeamSpell 的 mobAttack 及 TelekinesisSpell 的无实体 flyIntoWall 均识别为诡术；
+        //    召唤类法术 ISummonSpell 不得进入作用域
+        ISpell combatSpell = mock(ISpell.class);
+        ISummonSpell summonSpell = mock(ISummonSpell.class);
+        assertFalse(PlaybookGoetyBridge.enterActiveSpellScope(player, summonSpell));
+
+        Holder<DamageType> mobAttackHolder = mockDamageTypeHolder(DamageTypes.MOB_ATTACK);
+        DamageSource quakingHit = new DamageSource(mobAttackHolder, player, player);
+        Holder<DamageType> flyIntoWallHolder = mockDamageTypeHolder(DamageTypes.FLY_INTO_WALL);
+        DamageSource telekinesisWall = new DamageSource(flyIntoWallHolder);
+
+        assertFalse(PlaybookGoetyBridge.isGoetySpellDamage(
+                player, quakingHit, 4000L, DamageTypes.MOB_ATTACK.location(), null));
+        assertTrue(PlaybookGoetyBridge.enterActiveSpellScope(player, combatSpell));
+        try {
+            assertTrue(PlaybookGoetyBridge.isGoetySpellDamage(
+                    player, quakingHit, 4000L, DamageTypes.MOB_ATTACK.location(), null));
+            assertSame(player, PlaybookGoetyBridge.resolveAttackingPlayer(telekinesisWall));
+            assertTrue(PlaybookGoetyBridge.isGoetySpellDamage(
+                    player, telekinesisWall, 4000L, DamageTypes.FLY_INTO_WALL.location(), null));
+        } finally {
+            PlaybookGoetyBridge.exitActiveSpellScope();
+        }
+        assertFalse(PlaybookGoetyBridge.isGoetySpellDamage(
+                player, quakingHit, 4000L, DamageTypes.MOB_ATTACK.location(), null));
+        assertNull(PlaybookGoetyBridge.resolveAttackingPlayer(telekinesisWall));
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Holder<DamageType> mockDamageTypeHolder(String namespace, String path) {
+        return mockDamageTypeHolder(ResourceKey.create(Registries.DAMAGE_TYPE, new ResourceLocation(namespace, path)));
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Holder<DamageType> mockDamageTypeHolder(ResourceKey<DamageType> key) {
+        Holder<DamageType> holder = mock(Holder.class);
+        DamageType type = new DamageType(key.location().getPath(), 0.1F);
+        when(holder.value()).thenReturn(type);
+        when(holder.unwrapKey()).thenReturn(java.util.Optional.of(key));
+        when(holder.is(key)).thenReturn(true);
+        return holder;
     }
 }

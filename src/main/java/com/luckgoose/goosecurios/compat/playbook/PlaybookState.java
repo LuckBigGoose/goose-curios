@@ -216,6 +216,8 @@ public final class PlaybookState {
         // 近战真实满蓄挥砍令牌（AttackEntityEvent 写入，防止饰品被动追伤误推进白刃剧目）
         private long validMeleeSwingTick = -10000L;
         private int validMeleeTargetId = -1;
+        // 任意一次近战左键出手刻（含未满蓄），用于区分灵灾镰刀左键附带横扫与右键升天战技
+        private long lastMeleeAttackTick = -10000L;
 
         // 待在 LivingDamageEvent 结算的本次命中追光补正快照
         private long pendingEchoTick = -10000L;
@@ -291,6 +293,7 @@ public final class PlaybookState {
             peakExpireTick = 0L;
             validMeleeSwingTick = -10000L;
             validMeleeTargetId = -1;
+            lastMeleeAttackTick = -10000L;
             clearPendingEcho();
             speedBoostUntilTick = 0L;
             speedBoostAmount = 0.0D;
@@ -305,6 +308,15 @@ public final class PlaybookState {
         public void recordValidMeleeSwing(long tick, int targetEntityId) {
             this.validMeleeSwingTick = tick;
             this.validMeleeTargetId = targetEntityId;
+            this.lastMeleeAttackTick = tick;
+        }
+
+        public void recordAnyMeleeAttackTick(long tick) {
+            this.lastMeleeAttackTick = tick;
+        }
+
+        public boolean isRecentMeleeAttack(long tick) {
+            return tick >= this.lastMeleeAttackTick && (tick - this.lastMeleeAttackTick) <= 1L;
         }
 
         public boolean hasValidMeleeSwing(long tick) {
