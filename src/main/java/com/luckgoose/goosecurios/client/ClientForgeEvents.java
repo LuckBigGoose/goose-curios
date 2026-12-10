@@ -233,4 +233,12 @@ public class ClientForgeEvents {
         NineCalamitiesClientDisplay.addTooltip(event);
         PlaybookClientDisplay.addTooltip(event);
     }
+
+    @SubscribeEvent(priority = EventPriority.LOW)
+    public static void onItemTooltipLow(ItemTooltipEvent event) {
+        net.minecraft.world.entity.LivingEntity viewer = event.getEntity() != null
+                ? event.getEntity()
+                : Minecraft.getInstance().player;
+        com.luckgoose.goosecurios.compat.irons.IronsCompat.appendBookburnerSpellTooltip(event, viewer);
+    }
 }

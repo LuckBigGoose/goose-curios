@@ -4,6 +4,7 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.level.Level;
+import net.minecraftforge.event.entity.player.ItemTooltipEvent;
 import net.minecraftforge.fml.ModList;
 
 import java.util.UUID;
@@ -128,6 +129,20 @@ public final class IronsCompat {
 
     public static boolean isIronsSpellDamage(net.minecraft.world.damagesource.DamageSource source) {
         return isLoaded() && source != null && IronsBookburnerBridge.isIronsSpellDamage(source);
+    }
+
+    /**
+     * 客户端法术物品 Tooltip 兜底：补充原生瞬发法术减伤标签，并兼容不同版本 Iron's Spells 施法时间行。
+     */
+    public static void appendBookburnerSpellTooltip(ItemTooltipEvent event) {
+        appendBookburnerSpellTooltip(event, event != null ? event.getEntity() : null);
+    }
+
+    public static void appendBookburnerSpellTooltip(ItemTooltipEvent event, LivingEntity fallbackViewer) {
+        if (!BookburnerState.isClientLocalEquipped() || !isLoaded()) {
+            return;
+        }
+        IronsBookburnerTooltipHelper.onItemTooltip(event, fallbackViewer);
     }
 
     /**

@@ -9,8 +9,13 @@ import io.redspace.ironsspellbooks.api.spells.AbstractSpell;
 import io.redspace.ironsspellbooks.api.spells.CastSource;
 import io.redspace.ironsspellbooks.api.spells.CastType;
 import io.redspace.ironsspellbooks.capabilities.magic.PlayerCooldowns;
+import net.minecraft.ChatFormatting;
 import net.minecraft.SharedConstants;
 import net.minecraft.network.FriendlyByteBuf;
+import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.MutableComponent;
+import net.minecraft.network.chat.TextColor;
+import net.minecraft.network.chat.contents.TranslatableContents;
 import net.minecraft.server.Bootstrap;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.util.GsonHelper;
@@ -28,6 +33,8 @@ import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
@@ -387,5 +394,200 @@ class BookburnerTongueStudTest {
         // Issue 11: config cache invalidation works cleanly when ForgeConfigSpec is unloaded
         BookburnerState.invalidateConfigCache();
         assertEquals(Params.defaults(), Params.fromConfig());
+    }
+
+    @Test
+    void spellTooltipTagsShowEffectiveChantTimeBonusCapColorAndNonChantedPenalty() {
+        // 1. Chanted LONG spell below cap: 2s (40t) -> +90% in normal green, instant prefix in gold
+        MutableComponent normalChanted = IronsBookburnerTooltipHelper.buildChantedCastTimeComponent(40, params);
+        // Simulate TooltipsUtils caller applying BLUE to root component
+        normalChanted.withStyle(ChatFormatting.BLUE);
+        assertEquals(2, normalChanted.getSiblings().size());
+        Component normalInstant = normalChanted.getSiblings().get(0);
+        Component normalTag = normalChanted.getSiblings().get(1);
+        assertEquals(TextColor.fromLegacyFormat(ChatFormatting.GOLD), normalInstant.getStyle().getColor());
+        assertEquals(TextColor.fromLegacyFormat(ChatFormatting.GRAY), normalTag.getStyle().getColor());
+        TranslatableContents normalTagContents = assertInstanceOf(TranslatableContents.class, normalTag.getContents());
+        assertEquals(IronsBookburnerTooltipHelper.KEY_CHANTED_TAG, normalTagContents.getKey());
+        assertEquals("2s", ((Component) normalTagContents.getArgs()[0]).getString());
+        Component normalBonusArg = (Component) normalTagContents.getArgs()[1];
+        assertEquals("+90%", normalBonusArg.getString());
+        assertEquals(TextColor.fromLegacyFormat(IronsBookburnerTooltipHelper.BONUS_NORMAL_COLOR),
+                normalBonusArg.getStyle().getColor());
+
+        // 2. Chanted LONG spell hitting cap: 6s (120t) -> +250% in special capped color (LIGHT_PURPLE)
+        MutableComponent cappedChanted = IronsBookburnerTooltipHelper.buildChantedCastTimeComponent(120, params);
+        cappedChanted.withStyle(ChatFormatting.BLUE);
+        TranslatableContents cappedTagContents = assertInstanceOf(TranslatableContents.class,
+                cappedChanted.getSiblings().get(1).getContents());
+        assertEquals("6s", ((Component) cappedTagContents.getArgs()[0]).getString());
+        Component cappedBonusArg = (Component) cappedTagContents.getArgs()[1];
+        assertEquals("+250%", cappedBonusArg.getString());
+        assertEquals(TextColor.fromLegacyFormat(IronsBookburnerTooltipHelper.BONUS_CAPPED_COLOR),
+                cappedBonusArg.getStyle().getColor());
+        assertNotEquals(IronsBookburnerTooltipHelper.BONUS_NORMAL_COLOR,
+                IronsBookburnerTooltipHelper.BONUS_CAPPED_COLOR);
+
+        // 3. Fractional cast-time formatting: 10t (0.5s) -> +22.5%; 15t (0.75s) -> +33.8%
+        MutableComponent halfSec = IronsBookburnerTooltipHelper.buildChantedCastTimeComponent(10, params);
+        TranslatableContents halfSecContents = assertInstanceOf(TranslatableContents.class,
+                halfSec.getSiblings().get(1).getContents());
+        assertEquals("0.5s", ((Component) halfSecContents.getArgs()[0]).getString());
+        assertEquals("+22.5%", ((Component) halfSecContents.getArgs()[1]).getString());
+
+        MutableComponent threeQuarterSec = IronsBookburnerTooltipHelper.buildChantedCastTimeComponent(15, params);
+        TranslatableContents tqContents = assertInstanceOf(TranslatableContents.class,
+                threeQuarterSec.getSiblings().get(1).getContents());
+        assertEquals("0.75s", ((Component) tqContents.getArgs()[0]).getString());
+        assertEquals("+33.8%", ((Component) tqContents.getArgs()[1]).getString());
+
+        // 4. Non-chanted spells: CONTINUOUS preserves duration in blue + red -60%; zero-cast LONG treated as non-chanted
+        MutableComponent continuousComp = IronsBookburnerTooltipHelper.buildNonChantedCastTimeComponent(
+                CastType.CONTINUOUS, "5s", params);
+        continuousComp.withStyle(ChatFormatting.BLUE);
+        assertEquals(TextColor.fromLegacyFormat(ChatFormatting.BLUE),
+                continuousComp.getSiblings().get(0).getStyle().getColor());
+        TranslatableContents contBase = assertInstanceOf(TranslatableContents.class,
+                continuousComp.getSiblings().get(0).getContents());
+        assertEquals("tooltip.irons_spellbooks.cast_continuous", contBase.getKey());
+        TranslatableContents contTag = assertInstanceOf(TranslatableContents.class,
+                continuousComp.getSiblings().get(1).getContents());
+        assertEquals(IronsBookburnerTooltipHelper.KEY_NON_CHANTED_TAG, contTag.getKey());
+        Component penaltyArg = (Component) contTag.getArgs()[0];
+        assertEquals("-60%", penaltyArg.getString());
+        assertEquals(TextColor.fromLegacyFormat(ChatFormatting.RED), penaltyArg.getStyle().getColor());
+
+        AbstractSpell zeroLongSpell = mock(AbstractSpell.class);
+        when(zeroLongSpell.getCastType()).thenReturn(CastType.LONG);
+        when(zeroLongSpell.getCastTime(1)).thenReturn(0);
+        MutableComponent zeroLongComp = IronsBookburnerTooltipHelper.formatCastTimeComponent(
+                zeroLongSpell, 1, null, CastType.LONG, "0s", params);
+        TranslatableContents zeroLongTag = assertInstanceOf(TranslatableContents.class,
+                zeroLongComp.getSiblings().get(1).getContents());
+        assertEquals(IronsBookburnerTooltipHelper.KEY_NON_CHANTED_TAG, zeroLongTag.getKey());
+
+        // 5. ItemTooltipEvent fallback: missing INSTANT line on scroll & imbued item, plus in-place vanilla cast_long replacement (and idempotency)
+        AbstractSpell instantSpell = mock(AbstractSpell.class);
+        when(instantSpell.getCastType()).thenReturn(CastType.INSTANT);
+
+        List<Component> scrollLines = new ArrayList<>();
+        scrollLines.add(Component.literal("Magic Arrow Scroll"));
+        scrollLines.add(Component.literal(" Level 5"));
+        scrollLines.add(Component.literal(" Damage: 10"));
+        scrollLines.add(Component.empty());
+        scrollLines.add(Component.translatable("tooltip.irons_spellbooks.scroll_tooltip"));
+        scrollLines.add(Component.translatable("tooltip.irons_spellbooks.mana_cost", 50));
+
+        assertTrue(IronsBookburnerTooltipHelper.applyTooltipFallback(scrollLines, instantSpell, 5, null, true, params));
+        assertEquals(7, scrollLines.size());
+        // Inserted right above the blank separator line (index 3)
+        assertTrue(scrollLines.get(4).getString().isEmpty());
+        Component insertedScrollCast = scrollLines.get(3).getSiblings().get(0);
+        assertEquals(IronsBookburnerTooltipHelper.KEY_NON_CHANTED_TAG,
+                assertInstanceOf(TranslatableContents.class, insertedScrollCast.getSiblings().get(1).getContents()).getKey());
+        // Calling a second time must not duplicate
+        assertFalse(IronsBookburnerTooltipHelper.applyTooltipFallback(scrollLines, instantSpell, 5, null, true, params));
+        assertEquals(7, scrollLines.size());
+
+        List<Component> activeLines = new ArrayList<>();
+        activeLines.add(Component.literal("Imbued Sword"));
+        activeLines.add(Component.empty());
+        activeLines.add(Component.literal("[Magic Arrow 5]"));
+        activeLines.add(Component.literal(" Damage: 12"));
+        activeLines.add(Component.translatable("tooltip.irons_spellbooks.mana_cost", 30));
+        activeLines.add(Component.translatable("tooltip.irons_spellbooks.cooldown_length_seconds", "3s"));
+
+        assertTrue(IronsBookburnerTooltipHelper.applyTooltipFallback(activeLines, instantSpell, 5, null, false, params));
+        assertEquals(7, activeLines.size());
+        // Inserted right before mana cost (index 4)
+        assertEquals("tooltip.irons_spellbooks.mana_cost",
+                assertInstanceOf(TranslatableContents.class, activeLines.get(5).getContents()).getKey());
+        // Calling a second time must not duplicate
+        assertFalse(IronsBookburnerTooltipHelper.applyTooltipFallback(activeLines, instantSpell, 5, null, false, params));
+        assertEquals(7, activeLines.size());
+
+        // Fallback in-place replacement if vanilla cast_long line survived (e.g. different Iron's Spells method name)
+        AbstractSpell flamingStrike = mock(AbstractSpell.class);
+        when(flamingStrike.getCastType()).thenReturn(CastType.LONG);
+        when(flamingStrike.getCastTime(5)).thenReturn(10);
+        List<Component> rawLongScroll = new ArrayList<>();
+        rawLongScroll.add(Component.literal("Flaming Strike Scroll"));
+        rawLongScroll.add(Component.literal(" Level 5"));
+        rawLongScroll.add(Component.literal(" Damage: 15.6"));
+        rawLongScroll.add(Component.literal(" ").append(Component.translatable("tooltip.irons_spellbooks.cast_long", "0.5s")));
+        rawLongScroll.add(Component.empty());
+        rawLongScroll.add(Component.translatable("tooltip.irons_spellbooks.scroll_tooltip"));
+        assertTrue(IronsBookburnerTooltipHelper.applyTooltipFallback(rawLongScroll, flamingStrike, 5, null, true, params));
+        assertEquals(6, rawLongScroll.size());
+        Component replacedCast = rawLongScroll.get(3).getSiblings().get(0);
+        TranslatableContents replacedTag = assertInstanceOf(TranslatableContents.class,
+                replacedCast.getSiblings().get(1).getContents());
+        assertEquals("0.5s", ((Component) replacedTag.getArgs()[0]).getString());
+        assertEquals("+22.5%", ((Component) replacedTag.getArgs()[1]).getString());
+        assertFalse(IronsBookburnerTooltipHelper.applyTooltipFallback(rawLongScroll, flamingStrike, 5, null, true, params));
+
+        // 6. Zero penalty config uses non_chanted_tag_zero cleanly without "-0%"
+        Params zeroPenaltyParams = new Params(1.0D, 0.45D, 2.50D, 1.0D,
+                6.0D, 0.80D, 14.0D, 0.35D,
+                0.0D, 1.0D, 0.10D, 0.0D, 12000);
+        MutableComponent zeroPenaltyComp = IronsBookburnerTooltipHelper.buildNonChantedCastTimeComponent(
+                CastType.INSTANT, "0s", zeroPenaltyParams);
+        assertEquals(IronsBookburnerTooltipHelper.KEY_NON_CHANTED_TAG_ZERO,
+                assertInstanceOf(TranslatableContents.class, zeroPenaltyComp.getSiblings().get(1).getContents()).getKey());
+
+        // 7. Cast-time reduction inversion formats directly as the effective duration (no "before -> after")
+        int invertedTicks = BookburnerState.computeInvertedCastTimeTicks(40, 1.50D, params);
+        MutableComponent ctrChanted = IronsBookburnerTooltipHelper.buildChantedCastTimeComponent(invertedTicks, params);
+        TranslatableContents ctrContents = assertInstanceOf(TranslatableContents.class,
+                ctrChanted.getSiblings().get(1).getContents());
+        assertEquals("3s", ((Component) ctrContents.getArgs()[0]).getString());
+        assertEquals("+135%", ((Component) ctrContents.getArgs()[1]).getString());
+
+        // 8. Redirect capture pairs spell context safely and guards mismatched castType
+        BookburnerState.setClientSyncedParams(params);
+        AbstractSpell longSpell = mock(AbstractSpell.class);
+        when(longSpell.getCastType()).thenReturn(CastType.LONG);
+        when(longSpell.getCastTime(3)).thenReturn(40);
+
+        IronsBookburnerTooltipHelper.recordCastTimeContext(longSpell, 3, null);
+        MutableComponent captured = IronsBookburnerTooltipHelper.formatCapturedCastTime(CastType.LONG, "0s");
+        TranslatableContents capturedTag = assertInstanceOf(TranslatableContents.class,
+                captured.getSiblings().get(1).getContents());
+        assertEquals("2s", ((Component) capturedTag.getArgs()[0]).getString());
+        assertEquals("+90%", ((Component) capturedTag.getArgs()[1]).getString());
+
+        // Stale LONG context must never hijack a subsequent INSTANT call
+        IronsBookburnerTooltipHelper.recordCastTimeContext(longSpell, 3, null);
+        MutableComponent instantAfterStale = IronsBookburnerTooltipHelper.formatCapturedCastTime(CastType.INSTANT, "0s");
+        assertEquals(IronsBookburnerTooltipHelper.KEY_NON_CHANTED_TAG,
+                assertInstanceOf(TranslatableContents.class, instantAfterStale.getSiblings().get(1).getContents()).getKey());
+
+        // 9. Shift-expanded SpellBook indentation preservation & cross-version SpellSlot/SelectionOption resolution
+        List<Component> spellBookLines = new ArrayList<>();
+        spellBookLines.add(Component.literal("Netherite Spell Book"));
+        spellBookLines.add(Component.literal(" > [Magic Arrow 5]"));
+        spellBookLines.add(Component.literal("  Damage: 12"));
+        spellBookLines.add(Component.literal(" ").append(Component.translatable("tooltip.irons_spellbooks.mana_cost", 30)));
+        assertTrue(IronsBookburnerTooltipHelper.applyTooltipFallback(spellBookLines, instantSpell, 5, null, false, params));
+        assertTrue(spellBookLines.get(3).getString().startsWith("  "));
+        assertEquals("tooltip.irons_spellbooks.mana_cost",
+                assertInstanceOf(TranslatableContents.class, spellBookLines.get(4).getSiblings().get(0).getContents()).getKey());
+
+        when(flamingStrike.getSpellId()).thenReturn("irons_spellbooks:flaming_strike");
+        when(flamingStrike.getLevelFor(5, null)).thenReturn(5);
+        record FakeSpellData(AbstractSpell getSpell, int getLevel) {
+        }
+        record FakeSpellSlot(FakeSpellData spellData) {
+        }
+        var extracted = IronsBookburnerTooltipHelper.extractResolvedSpell(
+                new FakeSpellSlot(new FakeSpellData(flamingStrike, 5)), null, true);
+        assertNotNull(extracted);
+        assertSame(flamingStrike, extracted.spell());
+        assertEquals(5, extracted.effectiveLevel());
+        assertTrue(extracted.isScroll());
+
+        AbstractSpell noneSpell = mock(AbstractSpell.class);
+        when(noneSpell.getSpellId()).thenReturn("irons_spellbooks:none");
+        assertNull(IronsBookburnerTooltipHelper.extractResolvedSpell(new FakeSpellData(noneSpell, 0), null, true));
     }
 }

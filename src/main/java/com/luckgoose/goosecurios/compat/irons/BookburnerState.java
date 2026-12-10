@@ -87,6 +87,9 @@ public final class BookburnerState {
         public static final DamageEval DISSIPATED = new DamageEval(true, 0.0D, 0.0D, 0.0D, 0.0D, false);
     }
 
+    public record CastTimeBonusInfo(double bonusRatio, boolean capped) {
+    }
+
     public record CastSnapshot(int spellLevel, double castTimeReduction) {
     }
 
@@ -372,11 +375,7 @@ public final class BookburnerState {
         }
 
         if (isChantedLongSpell) {
-            double seconds = Math.max(0, effectiveCastTimeTicks) / 20.0D;
-            double stepSeconds = Math.max(0.01D, params.castTimeBonusStepSeconds());
-            double units = seconds / stepSeconds;
-            double castBonus = Math.min(Math.max(0.0D, params.maxCastTimeBonus()),
-                    units * Math.max(0.0D, params.castTimeBonusPerStep()));
+            double castBonus = evaluateCastTimeBonus(effectiveCastTimeTicks, params).bonusRatio();
             double castMult = 1.0D + castBonus;
 
             double peakMult = 1.0D + Math.max(0.0D, params.pointBlankPeakBonus());
@@ -407,6 +406,20 @@ public final class BookburnerState {
         double nonChantedMult = 1.0D - penalty;
         double total = Math.max(0.0D, rangeMult * nonChantedMult);
         return new DamageEval(false, 1.0D, rangeMult, nonChantedMult, total, false);
+    }
+
+    /**
+     * 计算需吟唱法术按有效吟唱时间（tick）获得的增伤比例，以及是否已触及配置上限。
+     */
+    public static CastTimeBonusInfo evaluateCastTimeBonus(int effectiveCastTimeTicks, Params params) {
+        double seconds = Math.max(0, effectiveCastTimeTicks) / 20.0D;
+        double stepSeconds = Math.max(0.01D, params.castTimeBonusStepSeconds());
+        double units = seconds / stepSeconds;
+        double maxBonus = Math.max(0.0D, params.maxCastTimeBonus());
+        double rawBonus = units * Math.max(0.0D, params.castTimeBonusPerStep());
+        double castBonus = Math.min(maxBonus, rawBonus);
+        boolean capped = maxBonus > 1.0E-5D && rawBonus >= maxBonus - 1.0E-5D;
+        return new CastTimeBonusInfo(castBonus, capped);
     }
 
     /**
