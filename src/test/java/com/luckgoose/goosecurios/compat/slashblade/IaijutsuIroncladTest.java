@@ -1,5 +1,7 @@
 package com.luckgoose.goosecurios.compat.slashblade;
 
+import com.luckgoose.goosecurios.compat.playbook.PlaybookRoughBladeBridge;
+import com.luckgoose.goosecurios.compat.slashblade.IaijutsuIroncladState.AutoGuardMode;
 import com.luckgoose.goosecurios.compat.slashblade.IaijutsuIroncladState.GuardGrade;
 import com.luckgoose.goosecurios.compat.slashblade.IaijutsuIroncladState.Params;
 import com.luckgoose.goosecurios.compat.slashblade.IaijutsuIroncladState.Phase;
@@ -12,13 +14,19 @@ import io.netty.buffer.Unpooled;
 import mods.flammpfeil.slashblade.capability.concentrationrank.ConcentrationRank;
 import mods.flammpfeil.slashblade.capability.concentrationrank.IConcentrationRank;
 import mods.flammpfeil.slashblade.capability.slashblade.ISlashBladeState;
+import mods.flammpfeil.slashblade.entity.BladeStandEntity;
 import mods.flammpfeil.slashblade.event.Scheduler;
+import mods.flammpfeil.slashblade.slasharts.SlashArts;
+import net.minecraft.ChatFormatting;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.FriendlyByteBuf;
+import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.MutableComponent;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.util.GsonHelper;
 import net.minecraft.world.damagesource.DamageSource;
+import net.minecraft.world.damagesource.DamageTypes;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.level.Level;
@@ -1024,5 +1032,294 @@ class IaijutsuIroncladTest {
         vData.setActiveInputId(999L);
         IaijutsuIroncladState.resetTransientOnDeath(vData);
         assertEquals(0L, vData.activeInputId());
+    }
+
+    @Test
+    void perfectCounterSaBypassesDoArtsAndUnusableOrNoIntentSaFallsBackToRapidSlash() {
+        ResourceLocation noneId = new ResourceLocation("slashblade", "none");
+        ResourceLocation rapidSlashId = new ResourceLocation("slashblade", "rapid_slash");
+        ResourceLocation justCombo = new ResourceLocation("slashblade", "judgement_cut_just");
+        ResourceLocation normalCombo = new ResourceLocation("slashblade", "judgement_cut");
+        ResourceLocation customCombo = new ResourceLocation("slashblade", "custom_override_sa");
+        LivingEntity wearer = Mockito.mock(LivingEntity.class);
+
+        // 1. 标准 SlashArts（含原版拔刀剑与无锋道全部 SA）：完美反击直接读取 getComboStateJust/getComboState，不调用 doArts
+        SlashArts standardArts = new SlashArts(e -> normalCombo).setComboStateJust(e -> justCombo);
+        SlashArts spiedStandard = Mockito.spy(standardArts);
+
+        var perfectResult = SlashBladeIaijutsuBridge.resolveCounterSaCombo(
+                true, spiedStandard, wearer, true, noneId, rapidSlashId);
+        assertEquals(justCombo, perfectResult.comboId());
+        assertTrue(perfectResult.usedOwnSa());
+        Mockito.verify(spiedStandard, Mockito.never()).doArts(Mockito.any(), Mockito.any());
+
+        // 2. 精准反击（perfectSa=false）：仍走 doArts(Success)，保留无锋道剑意校验、消耗与红字提示
+        var preciseResult = SlashBladeIaijutsuBridge.resolveCounterSaCombo(
+                true, spiedStandard, wearer, false, noneId, rapidSlashId);
+        assertEquals(normalCombo, preciseResult.comboId());
+        assertTrue(preciseResult.usedOwnSa());
+        Mockito.verify(spiedStandard).doArts(SlashArts.ArtsType.Success, wearer);
+
+        // 3. 精准反击时剑意不足（doArts 返回 NONE）：保留 doArts 调用以触发无锋道红字提示，并回退为迅冲斩（不扣 SA 消耗）
+        SlashArts noIntentArts = Mockito.spy(new SlashArts(e -> normalCombo) {
+            @Override
+            public ResourceLocation doArts(ArtsType type, LivingEntity entity) {
+                return noneId;
+            }
+        });
+        var lowIntentResult = SlashBladeIaijutsuBridge.resolveCounterSaCombo(
+                true, noIntentArts, wearer, false, noneId, rapidSlashId);
+        assertEquals(rapidSlashId, lowIntentResult.comboId());
+        assertFalse(lowIntentResult.usedOwnSa());
+        Mockito.verify(noIntentArts).doArts(SlashArts.ArtsType.Success, wearer);
+
+        // 4. 断刀 / 封刀 / 未附魔（canUseOwnSa=false）或无 SA 拔刀剑（arts=null）：直接回退迅冲斩，不调用 doArts
+        SlashArts brokenBladeArts = Mockito.spy(new SlashArts(e -> normalCombo).setComboStateJust(e -> justCombo));
+        var brokenResult = SlashBladeIaijutsuBridge.resolveCounterSaCombo(
+                false, brokenBladeArts, wearer, false, noneId, rapidSlashId);
+        assertEquals(rapidSlashId, brokenResult.comboId());
+        assertFalse(brokenResult.usedOwnSa());
+        Mockito.verify(brokenBladeArts, Mockito.never()).doArts(Mockito.any(), Mockito.any());
+
+        var noSaResult = SlashBladeIaijutsuBridge.resolveCounterSaCombo(
+                true, null, wearer, true, noneId, rapidSlashId);
+        assertEquals(rapidSlashId, noSaResult.comboId());
+        assertFalse(noSaResult.usedOwnSa());
+
+        // 5. 第三方拔刀附属覆写 doArts 且标准 getter 返回 NONE 时，完美反击能安全回退至覆写的 doArts
+        SlashArts customOverrideArts = new SlashArts(e -> noneId) {
+            @Override
+            public ResourceLocation doArts(ArtsType type, LivingEntity entity) {
+                return type == ArtsType.Jackpot ? customCombo : noneId;
+            }
+        };
+        var customResult = SlashBladeIaijutsuBridge.resolveCounterSaCombo(
+                true, customOverrideArts, wearer, true, noneId, rapidSlashId);
+        assertEquals(customCombo, customResult.comboId());
+        assertTrue(customResult.usedOwnSa());
+    }
+
+    @Test
+    void moltenAffixReentrantInFireIsCanceledDuringGuardedOuterAttackAndCleanedUp() {
+        java.util.UUID defenderId = java.util.UUID.randomUUID();
+        LivingEntity defender = Mockito.mock(LivingEntity.class);
+        Mockito.when(defender.getUUID()).thenReturn(defenderId);
+
+        LivingEntity other = Mockito.mock(LivingEntity.class);
+        Mockito.when(other.getUUID()).thenReturn(java.util.UUID.randomUUID());
+
+        DamageSource outerMobAttack = Mockito.mock(DamageSource.class);
+        Mockito.when(outerMobAttack.is(DamageTypes.IN_FIRE)).thenReturn(false);
+
+        DamageSource moltenReentrantInFire = Mockito.mock(DamageSource.class);
+        Mockito.when(moltenReentrantInFire.is(DamageTypes.IN_FIRE)).thenReturn(true);
+        Mockito.when(moltenReentrantInFire.getEntity()).thenReturn(null);
+        Mockito.when(moltenReentrantInFire.getDirectEntity()).thenReturn(null);
+
+        try {
+            // 无外层格挡帧时，不拦截普通环境 in_fire
+            assertFalse(IaijutsuEventHandler.shouldCancelReentrantMoltenFire(defender, moltenReentrantInFire, 12.0F, 100L));
+
+            // 推入外层格挡帧（精准/普通格挡待 LOW 结算）：同目标、同 tick、同伤害值的无归属重入 in_fire 必须拦截
+            IaijutsuEventHandler.pushActiveGuardAttackFrame(defenderId, outerMobAttack, 12.0F, 100L);
+            assertTrue(IaijutsuEventHandler.shouldCancelReentrantMoltenFire(defender, moltenReentrantInFire, 12.0F, 100L));
+            // 外层攻击源本身、其他目标、不同伤害值、或非 IN_FIRE 绝不误杀
+            assertFalse(IaijutsuEventHandler.shouldCancelReentrantMoltenFire(defender, outerMobAttack, 12.0F, 100L));
+            assertFalse(IaijutsuEventHandler.shouldCancelReentrantMoltenFire(other, moltenReentrantInFire, 12.0F, 100L));
+            assertFalse(IaijutsuEventHandler.shouldCancelReentrantMoltenFire(defender, moltenReentrantInFire, 1.0F, 100L));
+
+            // 弹出外层帧后立即恢复，不泄漏
+            IaijutsuEventHandler.popActiveGuardAttackFrame(defender, outerMobAttack);
+            assertFalse(IaijutsuEventHandler.shouldCancelReentrantMoltenFire(defender, moltenReentrantInFire, 12.0F, 100L));
+        } finally {
+            IaijutsuEventHandler.clearActiveGuardAttackFrames();
+        }
+    }
+
+    @Test
+    void bladeStandEntityDetectionRecognizesBladeStandsOnly() {
+        BladeStandEntity stand = Mockito.mock(BladeStandEntity.class);
+        Entity nonStand = Mockito.mock(Entity.class);
+        assertTrue(SlashBladeIaijutsuBridge.isBladeStandEntity(stand));
+        assertFalse(SlashBladeIaijutsuBridge.isBladeStandEntity(nonStand));
+        assertFalse(SlashBladeIaijutsuBridge.isBladeStandEntity(null));
+    }
+
+    @Test
+    void autoPerfectGuardLuckgooseTriggersFromIdleBackArcAndContinuousStreamWhenHoldingBlade() {
+        PlayerData data = new PlayerData();
+        String boss = "mob:boss";
+
+        // 1. 持刀且处于 IDLE、背面受击、连续高频流压制：仍自动触发完美格挡并可弹反投射物
+        assertTrue(IaijutsuIroncladState.willReflectIncomingProjectile(
+                data, true, false, boss, 100L, true, AutoGuardMode.PERFECT, params));
+        var first = IaijutsuIroncladState.evaluateIncomingHit(
+                data, true, false, boss, 100L, true, AutoGuardMode.PERFECT, params);
+        assertEquals(GuardGrade.PERFECT_GUARD, first.grade());
+        assertFalse(first.followUpAutoParry());
+        assertEquals(0.0D, first.incomingDamageMultiplier(), 1.0E-6D);
+        assertEquals(Phase.COUNTER_READY, data.phase());
+        assertEquals(GuardGrade.PERFECT_GUARD, data.primedCounterGrade());
+        assertEquals(params.guardPressureGain(), data.stacks(params.maxPressureStacks()));
+
+        // 2. 连击保护窗内快速续击：自动偏折（0 伤、不刷层、保持完美格挡反击态）
+        var followUp = IaijutsuIroncladState.evaluateIncomingHit(
+                data, true, false, boss, 102L, true, AutoGuardMode.PERFECT, params);
+        assertEquals(GuardGrade.PERFECT_GUARD, followUp.grade());
+        assertTrue(followUp.followUpAutoParry());
+        assertEquals(0.0D, followUp.incomingDamageMultiplier(), 1.0E-6D);
+        assertEquals(GuardGrade.PERFECT_GUARD, data.primedCounterGrade());
+
+        // 3. 过了同源冷却且仍在反击窗口内再次受击：自动续防叠加连段
+        for (int t = 0; t < params.sameSourceParryMinIntervalTicks(); t++) {
+            IaijutsuIroncladState.tick(data, true, params);
+        }
+        var chained = IaijutsuIroncladState.evaluateIncomingHit(
+                data, true, false, boss, 100L + params.sameSourceParryMinIntervalTicks(), true, AutoGuardMode.PERFECT, params);
+        assertEquals(GuardGrade.PERFECT_GUARD, chained.grade());
+        assertFalse(chained.followUpAutoParry());
+        assertEquals(1, chained.chainBonusCount());
+        assertEquals(GuardGrade.PERFECT_GUARD, data.primedCounterGrade());
+
+        // 4. 左键反击直接打出完美反击 SA
+        var counter = IaijutsuIroncladState.triggerLeftClickCounter(data, params);
+        assertTrue(counter.triggered());
+        assertEquals(GuardGrade.PERFECT_GUARD, counter.grade());
+        assertTrue(counter.perfectSaFreeAndCrit());
+
+        // 5. 未手持拔刀剑时绝不生效
+        PlayerData unarmed = new PlayerData();
+        assertFalse(IaijutsuIroncladState.willReflectIncomingProjectile(
+                unarmed, false, true, boss, 200L, false, AutoGuardMode.PERFECT, params));
+        var unarmedOut = IaijutsuIroncladState.evaluateIncomingHit(
+                unarmed, false, true, boss, 200L, false, AutoGuardMode.PERFECT, params);
+        assertEquals(GuardGrade.NONE, unarmedOut.grade());
+        assertEquals(1.0D, unarmedOut.incomingDamageMultiplier(), 1.0E-6D);
+    }
+
+    @Test
+    void autoPreciseGuardHuanghuangTriggersPreciseGuardWithoutPerfectReflection() {
+        PlayerData data = new PlayerData();
+        String boss = "mob:boss";
+        double expectedIncoming = 1.0D - params.preciseDamageReduction();
+
+        // 1. 持刀且处于 IDLE、背面受击、连续高频流压制：自动触发精准格挡且绝不按完美格挡弹反投射物
+        assertFalse(IaijutsuIroncladState.willReflectIncomingProjectile(
+                data, true, true, boss, 100L, false, AutoGuardMode.PRECISE, params));
+        var first = IaijutsuIroncladState.evaluateIncomingHit(
+                data, true, false, boss, 100L, true, AutoGuardMode.PRECISE, params);
+        assertEquals(GuardGrade.PRECISE_GUARD, first.grade());
+        assertFalse(first.followUpAutoParry());
+        assertEquals(expectedIncoming, first.incomingDamageMultiplier(), 1.0E-6D);
+        assertEquals(Phase.COUNTER_READY, data.phase());
+        assertEquals(GuardGrade.PRECISE_GUARD, data.primedCounterGrade());
+        assertEquals(params.guardPressureGain(), data.stacks(params.maxPressureStacks()));
+
+        // 2. 短间隔连击：保持精准格挡减伤，不升级为完美格挡也不降级破防
+        var rapid = IaijutsuIroncladState.evaluateIncomingHit(
+                data, true, false, boss, 102L, true, AutoGuardMode.PRECISE, params);
+        assertEquals(GuardGrade.PRECISE_GUARD, rapid.grade());
+        assertFalse(rapid.followUpAutoParry());
+        assertFalse(rapid.brokeIntoStagger());
+        assertEquals(expectedIncoming, rapid.incomingDamageMultiplier(), 1.0E-6D);
+        assertEquals(GuardGrade.PRECISE_GUARD, data.primedCounterGrade());
+
+        // 3. 即使手动正处于完美窗内架刀，huanghuang 模式下仍稳定判定为精准格挡
+        PlayerData manualGuard = new PlayerData();
+        assertTrue(IaijutsuIroncladState.tryStartGuard(manualGuard, 1L, params));
+        assertFalse(IaijutsuIroncladState.willReflectIncomingProjectile(
+                manualGuard, true, true, boss, 120L, false, AutoGuardMode.PRECISE, params));
+        var forcedPrecise = IaijutsuIroncladState.evaluateIncomingHit(
+                manualGuard, true, true, boss, 120L, false, AutoGuardMode.PRECISE, params);
+        assertEquals(GuardGrade.PRECISE_GUARD, forcedPrecise.grade());
+        assertEquals(GuardGrade.PRECISE_GUARD, manualGuard.primedCounterGrade());
+
+        // 4. 左键反击打出精准反击 SA（非完美免消耗必暴）
+        var counter = IaijutsuIroncladState.triggerLeftClickCounter(data, params);
+        assertTrue(counter.triggered());
+        assertEquals(GuardGrade.PRECISE_GUARD, counter.grade());
+        assertFalse(counter.perfectSaFreeAndCrit());
+
+        // 5. 未手持拔刀剑时绝不生效
+        PlayerData unarmed = new PlayerData();
+        var unarmedOut = IaijutsuIroncladState.evaluateIncomingHit(
+                unarmed, false, true, boss, 200L, false, AutoGuardMode.PRECISE, params);
+        assertEquals(GuardGrade.NONE, unarmedOut.grade());
+        assertEquals(1.0D, unarmedOut.incomingDamageMultiplier(), 1.0E-6D);
+    }
+
+    @Test
+    void autoGuardModePersistsAcrossUnequipAndClearsOnLogoutOrClearAll() {
+        java.util.UUID playerId = java.util.UUID.randomUUID();
+        IaijutsuIroncladState.setEquippedCount(playerId, 1);
+        IaijutsuIroncladState.setAutoGuardMode(playerId, AutoGuardMode.PERFECT);
+        assertEquals(AutoGuardMode.PERFECT, IaijutsuIroncladState.getAutoGuardMode(playerId));
+
+        // 摘下饰品保留模式（仅在再次佩戴且手持拔刀剑时生效）
+        IaijutsuIroncladState.setEquippedCount(playerId, 0);
+        assertEquals(AutoGuardMode.PERFECT, IaijutsuIroncladState.getAutoGuardMode(playerId));
+
+        // 登出清理（clearPlayer）移除模式
+        IaijutsuIroncladState.clearPlayer(playerId);
+        assertEquals(AutoGuardMode.NONE, IaijutsuIroncladState.getAutoGuardMode(playerId));
+
+        // 停服清理（clearAll）移除模式
+        IaijutsuIroncladState.setAutoGuardMode(playerId, AutoGuardMode.PRECISE);
+        IaijutsuIroncladState.clearAll();
+        assertEquals(AutoGuardMode.NONE, IaijutsuIroncladState.getAutoGuardMode(playerId));
+    }
+
+    @Test
+    void roughBladeSa20OptionBDecisionBoostTagsSkillMessageAndDelayedDriveWindow() {
+        ResourceLocation ownCombo = new ResourceLocation("slashblade", "judgement_cut_slash_just");
+        ResourceLocation rapidSlash = new ResourceLocation("slashblade", "rapid_slash");
+        SlashArts dummyArts = new SlashArts(e -> ownCombo);
+
+        var ownSaRes = new SlashBladeIaijutsuBridge.CounterSaResolution(ownCombo, true);
+        var fallbackRes = new SlashBladeIaijutsuBridge.CounterSaResolution(rapidSlash, false);
+
+        // 1. 仅当已加载无锋道 + 完美反击 + 释放自身 SA 时启用方案 B SA 2.0 增幅
+        assertTrue(SlashBladeIaijutsuBridge.shouldApplyRoughBladeSa20(true, true, ownSaRes, dummyArts));
+        assertFalse(SlashBladeIaijutsuBridge.shouldApplyRoughBladeSa20(false, true, ownSaRes, dummyArts));
+        assertFalse(SlashBladeIaijutsuBridge.shouldApplyRoughBladeSa20(true, false, ownSaRes, dummyArts));
+        assertFalse(SlashBladeIaijutsuBridge.shouldApplyRoughBladeSa20(true, true, fallbackRes, dummyArts));
+        assertFalse(SlashBladeIaijutsuBridge.shouldApplyRoughBladeSa20(true, true, ownSaRes, null));
+
+        // 2. boost2=16 / boost3=21 写入与精准/回退前清理无残留
+        CompoundTag nbt = new CompoundTag();
+        ServerPlayer player = Mockito.mock(ServerPlayer.class);
+        Mockito.when(player.getPersistentData()).thenReturn(nbt);
+
+        PlaybookRoughBladeBridge.applySa20BoostTags(player);
+        assertEquals(16, nbt.getInt(PlaybookRoughBladeBridge.BOOST2_TAG));
+        assertEquals(21, nbt.getInt(PlaybookRoughBladeBridge.BOOST3_TAG));
+
+        PlaybookRoughBladeBridge.clearSa20BoostTags(player);
+        assertFalse(nbt.contains(PlaybookRoughBladeBridge.BOOST2_TAG));
+        assertFalse(nbt.contains(PlaybookRoughBladeBridge.BOOST3_TAG));
+
+        // 3. 深红加粗 "<SA名称> 2.0" 提示构造
+        MutableComponent msg = PlaybookRoughBladeBridge.buildSa20SkillMessage(Component.literal("次元斩"));
+        assertNotNull(msg);
+        assertEquals("次元斩 2.0", msg.getString());
+        assertTrue(msg.getStyle().isBold());
+        assertEquals(ChatFormatting.DARK_RED.getColor(), msg.getStyle().getColor().getValue());
+        assertNull(PlaybookRoughBladeBridge.buildSa20SkillMessage(null));
+
+        // 4. OnCharge2 延迟大剑气（如无锋道 ZJ +54t）放行窗与清理
+        java.util.UUID wearerId = java.util.UUID.randomUUID();
+        try {
+            assertFalse(SlashBladeIaijutsuBridge.isWithinSa20DelayedDriveWindow(wearerId, 100L));
+            SlashBladeIaijutsuBridge.markSa20DelayedDriveWindow(wearerId, 100L);
+            assertTrue(SlashBladeIaijutsuBridge.isWithinSa20DelayedDriveWindow(wearerId, 154L));
+            assertTrue(SlashBladeIaijutsuBridge.isWithinSa20DelayedDriveWindow(wearerId, 180L));
+            assertFalse(SlashBladeIaijutsuBridge.isWithinSa20DelayedDriveWindow(wearerId, 181L));
+
+            SlashBladeIaijutsuBridge.markSa20DelayedDriveWindow(wearerId, 200L);
+            SlashBladeIaijutsuBridge.clearPlayer(wearerId);
+            assertFalse(SlashBladeIaijutsuBridge.isWithinSa20DelayedDriveWindow(wearerId, 210L));
+        } finally {
+            SlashBladeIaijutsuBridge.clearAll();
+        }
     }
 }

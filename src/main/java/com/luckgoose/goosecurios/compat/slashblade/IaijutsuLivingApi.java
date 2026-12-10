@@ -89,7 +89,7 @@ public final class IaijutsuLivingApi {
     }
 
     /**
-     * 同步激活或停用非玩家活体的《寸鞘·明镜见切》托管状态。
+     * 同步激活或停用非玩家活体的《寸鞘·明镜见切》托管状态（默认要求 Curios 栏位佩戴真饰品）。
      *
      * @param wearer            目标非玩家活体（如女仆）
      * @param enabled           外部控制器是否允许该活体运转明镜见切流派
@@ -97,7 +97,22 @@ public final class IaijutsuLivingApi {
      * @return 当前是否处于真实激活状态（需同时满足 {@code enabled} 且 Curios 栏佩戴《寸鞘·明镜见切》）
      */
     public static boolean syncExternalWearer(@Nullable LivingEntity wearer, boolean enabled, boolean externalSaStepper) {
-        return IaijutsuEventHandler.syncExternalWearer(wearer, enabled, externalSaStepper);
+        return IaijutsuEventHandler.syncExternalWearer(wearer, enabled, externalSaStepper, true);
+    }
+
+    /**
+     * 同步激活或停用非玩家活体的《寸鞘·明镜见切》托管状态。
+     *
+     * @param wearer            目标非玩家活体（如女仆）
+     * @param enabled           外部控制器是否允许该活体运转明镜见切流派
+     * @param externalSaStepper 是否由外部控制器通过 {@link #consumePendingExtraSaSteps} 自行步进反击 SA 加速帧
+     * @param requireCurio      是否要求目标活体 Curios 栏位实际佩戴 {@code goose_curios:iaijutsu_ironclad}；
+     *                          传 {@code false} 时允许外部模组免 Curios 栏位直接托管激活（例如整合包未启用女仆 Curios 栏位，由女仆专属信物驱动）
+     * @return 当前是否处于真实激活状态
+     */
+    public static boolean syncExternalWearer(@Nullable LivingEntity wearer, boolean enabled, boolean externalSaStepper,
+                                             boolean requireCurio) {
+        return IaijutsuEventHandler.syncExternalWearer(wearer, enabled, externalSaStepper, requireCurio);
     }
 
     /**

@@ -248,4 +248,36 @@ class IaijutsuClientInputBufferTest {
         assertEquals(89, IaijutsuClientDisplay.resolveConfiguredRankHoldTicks(false));
         assertEquals(0.72D, IaijutsuIroncladState.getClientParams().guardMoveSpeedMultiplier(), 1.0E-6D);
     }
+
+    @Test
+    void rankAnchoredGaugeUsesSilverFullPressureBluePerfectAndGoldPrecise() {
+        // 1. 满值剑势为金属银色（R/G/B 接近中性灰银，不再是高饱和亮青蓝）
+        int silverMid = IaijutsuClientDisplay.FULL_PRESSURE_SILVER_MID;
+        int sr = (silverMid >>> 16) & 0xFF;
+        int sg = (silverMid >>> 8) & 0xFF;
+        int sb = silverMid & 0xFF;
+        assertTrue(Math.abs(sb - sr) <= 24 && Math.abs(sg - sr) <= 16,
+                "Full pressure silver must stay near-neutral metallic silver, not cyan/blue");
+
+        // 2. 架刀前摇窗口：完美窗口 = 蓝色渐变，精准窗口 = 金色渐变
+        int[] perfectGuardGrad = IaijutsuClientDisplay.resolveGuardWindowGradient(true);
+        int[] preciseGuardGrad = IaijutsuClientDisplay.resolveGuardWindowGradient(false);
+        assertTrue((perfectGuardGrad[0] & 0xFF) > ((perfectGuardGrad[0] >>> 16) & 0xFF),
+                "Perfect guard window gradient must be blue-dominant");
+        assertTrue(((preciseGuardGrad[0] >>> 16) & 0xFF) > (preciseGuardGrad[0] & 0xFF),
+                "Precise guard window gradient must be gold-dominant");
+
+        // 3. 格挡成功反击窗口：完美 = 蓝色渐变（续防更亮），精准 = 金色渐变
+        int[] perfectCounterGrad = IaijutsuClientDisplay.resolveCounterWindowGradient(true, 0);
+        int[] perfectChainGrad = IaijutsuClientDisplay.resolveCounterWindowGradient(true, 1);
+        int[] preciseCounterGrad = IaijutsuClientDisplay.resolveCounterWindowGradient(false, 0);
+        assertTrue((perfectCounterGrad[0] & 0xFF) > ((perfectCounterGrad[0] >>> 16) & 0xFF),
+                "Perfect counter bar must be blue-dominant");
+        assertTrue((perfectChainGrad[0] & 0xFF) > ((perfectChainGrad[0] >>> 16) & 0xFF),
+                "Chained perfect counter bar must remain blue-dominant");
+        assertNotEquals(perfectCounterGrad[0], perfectChainGrad[0],
+                "Chained perfect counter bar should visually brighten");
+        assertTrue(((preciseCounterGrad[0] >>> 16) & 0xFF) > (preciseCounterGrad[0] & 0xFF),
+                "Precise counter bar must be gold-dominant");
+    }
 }

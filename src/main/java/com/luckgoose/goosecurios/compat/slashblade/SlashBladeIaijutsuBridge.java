@@ -1,12 +1,15 @@
 package com.luckgoose.goosecurios.compat.slashblade;
 
+import com.luckgoose.goosecurios.compat.playbook.PlaybookRoughBladeBridge;
 import com.luckgoose.goosecurios.util.EntityPersistentDataPeek;
 import com.mojang.logging.LogUtils;
 import mods.flammpfeil.slashblade.capability.concentrationrank.CapabilityConcentrationRank;
 import mods.flammpfeil.slashblade.capability.concentrationrank.IConcentrationRank;
 import mods.flammpfeil.slashblade.capability.inputstate.IInputState;
 import mods.flammpfeil.slashblade.capability.slashblade.ISlashBladeState;
+import mods.flammpfeil.slashblade.entity.BladeStandEntity;
 import mods.flammpfeil.slashblade.entity.EntityAbstractSummonedSword;
+import mods.flammpfeil.slashblade.entity.EntityDrive;
 import mods.flammpfeil.slashblade.entity.EntityJudgementCut;
 import mods.flammpfeil.slashblade.entity.EntitySlashEffect;
 import mods.flammpfeil.slashblade.entity.IShootable;
@@ -86,6 +89,7 @@ final class SlashBladeIaijutsuBridge {
     private static final String COUNTER_SA_CRIT_FALLBACK_TAG = "goose_curios_iaijutsu_sa_crit_fallback";
     private static final double PERFECT_ENTITY_CRIT_FALLBACK_MULT = 1.5D;
     private static final int DEFAULT_PROUD_SOUL_COST = 20;
+    private static final long SA_20_DELAYED_DRIVE_ALLOW_TICKS = 80L;
 
     private record HomingContext(int targetEntityId, long expireGameTime) {
     }
@@ -110,9 +114,21 @@ final class SlashBladeIaijutsuBridge {
     private static final ThreadLocal<Boolean> AUTHORIZED_COUNTER_CAST = ThreadLocal.withInitial(() -> false);
     private static final ThreadLocal<UUID> AUTHORIZED_COUNTER_CAST_PLAYER = new ThreadLocal<>();
     private static final Map<UUID, HomingContext> PARRY_HOMING_TARGETS = new ConcurrentHashMap<>();
+    private static final Map<UUID, Long> SA_20_DELAYED_DRIVE_ALLOW_UNTIL = new ConcurrentHashMap<>();
     private static final ConcurrentLinkedQueue<TrackedProjectile> TRACKED_PROJECTILES = new ConcurrentLinkedQueue<>();
     private static final Map<Integer, CounterSaEntityMeta> COUNTER_SA_ENTITIES = new ConcurrentHashMap<>();
     private static final AtomicInteger ACTIVE_COUNTER_JUDGEMENT_CUT_COUNT = new AtomicInteger();
+    private static final ClassValue<Boolean> HAS_CUSTOM_DO_ARTS_OVERRIDE = new ClassValue<>() {
+        @Override
+        protected Boolean computeValue(Class<?> type) {
+            try {
+                Method m = type.getMethod("doArts", SlashArts.ArtsType.class, LivingEntity.class);
+                return m.getDeclaringClass() != SlashArts.class;
+            } catch (Throwable ignored) {
+                return false;
+            }
+        }
+    };
     private static final Map<Integer, ClientSaSpeedTracker> CLIENT_SA_SPEEDS = new ConcurrentHashMap<>();
     private static final Map<Class<?>, Boolean> COMBAT_ENTITY_CLASS_CACHE = new ConcurrentHashMap<>();
     private static volatile boolean playerAnimLookedUp;
@@ -157,6 +173,10 @@ final class SlashBladeIaijutsuBridge {
 
     static boolean isSlashBlade(ItemStack stack) {
         return !stack.isEmpty() && stack.getItem() instanceof ItemSlashBlade;
+    }
+
+    static boolean isBladeStandEntity(@Nullable Entity entity) {
+        return entity instanceof BladeStandEntity;
     }
 
     static boolean canBladeUseSlashArts(ItemStack stack) {
@@ -413,11 +433,13 @@ final class SlashBladeIaijutsuBridge {
     static void clearPlayer(UUID uuid) {
         if (uuid != null) {
             PARRY_HOMING_TARGETS.remove(uuid);
+            SA_20_DELAYED_DRIVE_ALLOW_UNTIL.remove(uuid);
         }
     }
 
     static void clearAll() {
         PARRY_HOMING_TARGETS.clear();
+        SA_20_DELAYED_DRIVE_ALLOW_UNTIL.clear();
         TRACKED_PROJECTILES.clear();
         COUNTER_SA_ENTITIES.clear();
         ACTIVE_COUNTER_JUDGEMENT_CUT_COUNT.set(0);
@@ -639,6 +661,20 @@ final class SlashBladeIaijutsuBridge {
         return triggerCounterSlashArt(wearer, perfectSa, fallbackTarget, null);
     }
 
+    record CounterSaResolution(ResourceLocation comboId, boolean usedOwnSa) {
+    }
+
+    private static boolean isNoneSlashArt(@Nullable SlashArts arts) {
+        if (arts == null) {
+            return true;
+        }
+        try {
+            return arts == SlashArtsRegistry.NONE.get();
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     static String triggerCounterSlashArt(LivingEntity wearer, boolean perfectSa, @Nullable Entity fallbackTarget,
                                          @Nullable BiFunction<LivingEntity, Boolean, String> customSaLauncher) {
         ItemStack stack = wearer.getMainHandItem();
@@ -647,13 +683,9 @@ final class SlashBladeIaijutsuBridge {
         }
         AtomicReference<String> triggered = new AtomicReference<>("");
         stack.getCapability(ItemSlashBlade.BLADESTATE).ifPresent((ISlashBladeState state) -> {
-            if (!canStateUseSlashArts(stack, state)) {
-                return;
-            }
-            SlashArts arts = state.getSlashArts();
-            if (arts == null || arts == SlashArtsRegistry.NONE.get()) {
-                arts = SlashArtsRegistry.JUDGEMENT_CUT.get();
-            }
+            boolean canUseOwnSa = canStateUseSlashArts(stack, state);
+            SlashArts rawArts = state.getSlashArts();
+            boolean hasOwnSa = canUseOwnSa && !isNoneSlashArt(rawArts);
 
             Entity resolvedTarget;
             if (!(wearer instanceof Player) && fallbackTarget != null && fallbackTarget.isAlive()
@@ -674,18 +706,26 @@ final class SlashBladeIaijutsuBridge {
                         new HomingContext(resolvedTarget.getId(), wearer.level().getGameTime() + 52L));
             }
 
+            ResourceLocation rapidSlashId = ComboStateRegistry.RAPID_SLASH.getId();
             if (customSaLauncher != null) {
+                int savedSwordIntent = perfectSa ? PlaybookRoughBladeBridge.snapshotSwordIntent(wearer) : -1;
                 AUTHORIZED_COUNTER_CAST.set(true);
                 AUTHORIZED_COUNTER_CAST_PLAYER.set(wearer.getUUID());
                 try {
                     String combo = customSaLauncher.apply(wearer, perfectSa);
                     if (combo != null && !combo.isEmpty()) {
-                        if (!perfectSa) {
-                            consumeNormalSaCost(wearer, stack, state, arts);
+                        if (!perfectSa && hasOwnSa && !rapidSlashId.toString().equals(combo)) {
+                            consumeNormalSaCost(wearer, stack, state, rawArts);
+                        } else if (perfectSa && hasOwnSa && !rapidSlashId.toString().equals(combo)
+                                && PlaybookRoughBladeBridge.isPowerModeEnabled()) {
+                            markSa20DelayedDriveWindow(wearer.getUUID(), wearer.level().getGameTime());
                         }
                         triggered.set(combo);
                     }
                 } finally {
+                    if (perfectSa && savedSwordIntent >= 0) {
+                        PlaybookRoughBladeBridge.restoreSwordIntentIfDecreased(wearer, savedSwordIntent);
+                    }
                     AUTHORIZED_COUNTER_CAST.set(false);
                     AUTHORIZED_COUNTER_CAST_PLAYER.remove();
                 }
@@ -693,49 +733,119 @@ final class SlashBladeIaijutsuBridge {
             }
 
             ResourceLocation noneId = ComboStateRegistry.NONE.getId();
-            ResourceLocation saCombo = resolveCounterSaCombo(arts, wearer, perfectSa, noneId);
-            if (saCombo == null || noneId.equals(saCombo)) {
-                return;
+            boolean roughBladePowerActive = PlaybookRoughBladeBridge.isPowerModeEnabled();
+            if (PlaybookRoughBladeBridge.isAvailable()) {
+                // 清理上一次完美反击可能残留的 boost2/boost3，确保精准反击与迅冲斩回退严格回归 SA 1.0
+                PlaybookRoughBladeBridge.clearSa20BoostTags(wearer);
             }
-
-            if (!perfectSa) {
-                consumeNormalSaCost(wearer, stack, state, arts);
-                if (state.isBroken()) {
+            int savedSwordIntent = perfectSa ? PlaybookRoughBladeBridge.snapshotSwordIntent(wearer) : -1;
+            try {
+                CounterSaResolution resolution = resolveCounterSaCombo(
+                        canUseOwnSa, rawArts, wearer, perfectSa, noneId, rapidSlashId);
+                ResourceLocation saCombo = resolution.comboId();
+                if (saCombo == null || noneId.equals(saCombo)) {
                     return;
                 }
-            }
 
-            AUTHORIZED_COUNTER_CAST.set(true);
-            AUTHORIZED_COUNTER_CAST_PLAYER.set(wearer.getUUID());
-            try {
-                state.updateComboSeq(wearer, saCombo);
-                if (wearer instanceof Player) {
-                    wearer.swing(InteractionHand.MAIN_HAND, true);
+                if (!perfectSa && resolution.usedOwnSa() && rawArts != null) {
+                    consumeNormalSaCost(wearer, stack, state, rawArts);
                 }
-                triggered.set(saCombo.toString());
+
+                boolean applyRoughBladeSa20 = shouldApplyRoughBladeSa20(roughBladePowerActive, perfectSa, resolution, rawArts);
+
+                AUTHORIZED_COUNTER_CAST.set(true);
+                AUTHORIZED_COUNTER_CAST_PLAYER.set(wearer.getUUID());
+                try {
+                    if (applyRoughBladeSa20) {
+                        // 方案 B：在主 SA 释放前写入 boost2/boost3、触发震荡波与深红 2.0 提示并派发 OnCharge2，
+                        // 使单次释放的 SA 实体同步继承无锋道 SA 2.0 增幅与变色，不二次重放。
+                        markSa20DelayedDriveWindow(wearer.getUUID(), wearer.level().getGameTime());
+                        PlaybookRoughBladeBridge.activatePerfectCounterSa20(
+                                wearer, state, rawArts, rawArts.getDescription());
+                    }
+                    state.updateComboSeq(wearer, saCombo);
+                    if (wearer instanceof Player) {
+                        wearer.swing(InteractionHand.MAIN_HAND, true);
+                    }
+                    triggered.set(saCombo.toString());
+                } finally {
+                    AUTHORIZED_COUNTER_CAST.set(false);
+                    AUTHORIZED_COUNTER_CAST_PLAYER.remove();
+                }
             } finally {
-                AUTHORIZED_COUNTER_CAST.set(false);
-                AUTHORIZED_COUNTER_CAST_PLAYER.remove();
+                if (perfectSa && savedSwordIntent >= 0) {
+                    PlaybookRoughBladeBridge.restoreSwordIntentIfDecreased(wearer, savedSwordIntent);
+                }
             }
         });
         return triggered.get();
     }
 
-    private static ResourceLocation resolveCounterSaCombo(SlashArts arts, LivingEntity wearer,
-                                                          boolean perfectSa, ResourceLocation noneId) {
+    static boolean shouldApplyRoughBladeSa20(boolean roughBladeLoaded,
+                                             boolean perfectSa,
+                                             @Nullable CounterSaResolution resolution,
+                                             @Nullable SlashArts rawArts) {
+        return roughBladeLoaded && perfectSa && resolution != null && resolution.usedOwnSa() && rawArts != null;
+    }
+
+    static void markSa20DelayedDriveWindow(UUID wearerId, long gameTime) {
+        if (wearerId != null) {
+            SA_20_DELAYED_DRIVE_ALLOW_UNTIL.put(wearerId, gameTime + SA_20_DELAYED_DRIVE_ALLOW_TICKS);
+        }
+    }
+
+    static boolean isWithinSa20DelayedDriveWindow(UUID wearerId, long gameTime) {
+        Long until = wearerId != null ? SA_20_DELAYED_DRIVE_ALLOW_UNTIL.get(wearerId) : null;
+        if (until == null) {
+            return false;
+        }
+        if (gameTime > until) {
+            SA_20_DELAYED_DRIVE_ALLOW_UNTIL.remove(wearerId, until);
+            return false;
+        }
+        return true;
+    }
+
+    static CounterSaResolution resolveCounterSaCombo(boolean canUseOwnSa,
+                                                     @Nullable SlashArts arts,
+                                                     LivingEntity wearer,
+                                                     boolean perfectSa,
+                                                     ResourceLocation noneId,
+                                                     ResourceLocation fallbackRapidSlashId) {
+        if (!canUseOwnSa || isNoneSlashArt(arts)) {
+            return new CounterSaResolution(fallbackRapidSlashId, false);
+        }
         ResourceLocation combo;
         if (perfectSa) {
+            // 完美格挡反击 SA 免除无锋道（RoughBlade）剑意消耗与剑意不足拦截：
+            // 标准 SlashArts#doArts 仅将 Jackpot/Success 分发至 getComboStateJust/getComboState，
+            // 直接读取目标 Combo 可完全绕过无锋道 DoSlashAttackMixin#doArts$LS 的扣剑意检查（0 剑意亦可触发）。
+            combo = resolveFreePerfectSaCombo(arts, wearer, noneId);
+        } else {
+            // 精准格挡保留 SlashArts#doArts(Success) 以保留无锋道剑意校验、消耗与剑意不足红字提示；
+            // 若剑意不足或返回 NONE，则回退为全拔刀剑通用的迅冲斩（rapid_slash）。
+            combo = arts.doArts(SlashArts.ArtsType.Success, wearer);
+        }
+        if (combo == null || noneId.equals(combo)) {
+            return new CounterSaResolution(fallbackRapidSlashId, false);
+        }
+        return new CounterSaResolution(combo, true);
+    }
+
+    private static ResourceLocation resolveFreePerfectSaCombo(@Nullable SlashArts arts, LivingEntity wearer,
+                                                              ResourceLocation noneId) {
+        if (arts == null) {
+            return noneId;
+        }
+        ResourceLocation combo = arts.getComboStateJust(wearer);
+        if (combo == null || noneId.equals(combo)) {
+            combo = arts.getComboState(wearer);
+        }
+        // 仅当第三方拔刀附属覆写了 doArts 且上述标准 getter 未返回有效 Combo 时，才回退调用 doArts
+        if ((combo == null || noneId.equals(combo)) && HAS_CUSTOM_DO_ARTS_OVERRIDE.get(arts.getClass())) {
             combo = arts.doArts(SlashArts.ArtsType.Jackpot, wearer);
             if (combo == null || noneId.equals(combo)) {
                 combo = arts.doArts(SlashArts.ArtsType.Success, wearer);
-            }
-            if (combo == null || noneId.equals(combo)) {
-                combo = SlashArtsRegistry.JUDGEMENT_CUT.get().doArts(SlashArts.ArtsType.Jackpot, wearer);
-            }
-        } else {
-            combo = arts.doArts(SlashArts.ArtsType.Success, wearer);
-            if (combo == null || noneId.equals(combo)) {
-                combo = SlashArtsRegistry.JUDGEMENT_CUT.get().doArts(SlashArts.ArtsType.Success, wearer);
             }
         }
         return combo == null ? noneId : combo;
@@ -1478,8 +1588,10 @@ final class SlashBladeIaijutsuBridge {
         IaijutsuIroncladState.PlayerData data = IaijutsuIroncladState.getOrCreate(owner.getUUID());
         boolean saAuthorized = data.isExecutingSaAuthorized() || isAuthorizedCastFor(owner);
         if (entity instanceof EntityAbstractSummonedSword && !saAuthorized) {
-            event.setCanceled(true);
-            return;
+            if (!(entity instanceof EntityDrive && isWithinSa20DelayedDriveWindow(owner.getUUID(), level.getGameTime()))) {
+                event.setCanceled(true);
+                return;
+            }
         }
 
         if (saAuthorized) {

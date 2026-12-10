@@ -57,6 +57,10 @@ public final class SlashBladeCompat {
         return isLoaded() && SlashBladeIaijutsuBridge.isSlashBlade(stack);
     }
 
+    public static boolean isBladeStandEntity(@Nullable Entity entity) {
+        return isLoaded() && SlashBladeIaijutsuBridge.isBladeStandEntity(entity);
+    }
+
     public static boolean canBladeUseSlashArts(ItemStack stack) {
         return isLoaded() && SlashBladeIaijutsuBridge.canBladeUseSlashArts(stack);
     }

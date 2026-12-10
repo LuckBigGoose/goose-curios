@@ -41,6 +41,14 @@ public final class IaijutsuIroncladState {
         public static final GuardGrade[] VALUES = values();
     }
 
+    public enum AutoGuardMode {
+        NONE,
+        /** 测试指令 /goose i am luckgoose：佩戴寸鞘·明镜见切且手持拔刀剑时自动完美格挡 */
+        PERFECT,
+        /** 测试指令 /goose i am huanghuang：佩戴寸鞘·明镜见切且手持拔刀剑时自动精准格挡 */
+        PRECISE
+    }
+
     public record Params(
             double pressurePerSecond,
             int guardPressureGain,
@@ -338,6 +346,7 @@ public final class IaijutsuIroncladState {
     private static final Set<UUID> EQUIPMENT_REFRESHES = ConcurrentHashMap.newKeySet();
     private static final Map<UUID, PlayerData> STATES = new ConcurrentHashMap<>();
     private static final Map<UUID, StaggeredTarget> STAGGERED_TARGETS = new ConcurrentHashMap<>();
+    private static final Map<UUID, AutoGuardMode> AUTO_GUARD_MODES = new ConcurrentHashMap<>();
     private static volatile boolean anyEquipped;
     @Nullable
     private static volatile Params cachedServerParams;
@@ -454,11 +463,36 @@ public final class IaijutsuIroncladState {
         return STATES.computeIfAbsent(uuid, k -> new PlayerData());
     }
 
+    public static AutoGuardMode getAutoGuardMode(@Nullable UUID uuid) {
+        if (uuid == null || AUTO_GUARD_MODES.isEmpty()) {
+            return AutoGuardMode.NONE;
+        }
+        return AUTO_GUARD_MODES.getOrDefault(uuid, AutoGuardMode.NONE);
+    }
+
+    public static void setAutoGuardMode(@Nullable UUID uuid, @Nullable AutoGuardMode mode) {
+        if (uuid == null) {
+            return;
+        }
+        if (mode == null || mode == AutoGuardMode.NONE) {
+            AUTO_GUARD_MODES.remove(uuid);
+        } else {
+            AUTO_GUARD_MODES.put(uuid, mode);
+        }
+    }
+
+    public static void clearAutoGuardMode(@Nullable UUID uuid) {
+        if (uuid != null) {
+            AUTO_GUARD_MODES.remove(uuid);
+        }
+    }
+
     public static void clearPlayer(UUID uuid) {
         EQUIPPED_COUNTS.remove(uuid);
         anyEquipped = !EQUIPPED_COUNTS.isEmpty();
         EQUIPMENT_REFRESHES.remove(uuid);
         STATES.remove(uuid);
+        AUTO_GUARD_MODES.remove(uuid);
     }
 
     public static void clearAll() {
@@ -467,6 +501,7 @@ public final class IaijutsuIroncladState {
         EQUIPMENT_REFRESHES.clear();
         STATES.clear();
         STAGGERED_TARGETS.clear();
+        AUTO_GUARD_MODES.clear();
     }
 
     public static void applyTargetStagger(UUID targetUuid, long currentTick, int durationTicks) {
@@ -943,12 +978,25 @@ public final class IaijutsuIroncladState {
     public static GuardOutcome evaluateIncomingHit(PlayerData data, boolean holdingBlade, boolean frontArc,
                                                    String sourceKey, long gameTime,
                                                    boolean continuousStreamSuppressed, Params params) {
+        return evaluateIncomingHit(data, holdingBlade, frontArc, sourceKey, gameTime,
+                continuousStreamSuppressed, AutoGuardMode.NONE, params);
+    }
+
+    public static GuardOutcome evaluateIncomingHit(PlayerData data, boolean holdingBlade, boolean frontArc,
+                                                   String sourceKey, long gameTime,
+                                                   boolean continuousStreamSuppressed,
+                                                   AutoGuardMode autoGuardMode, Params params) {
         if (!holdingBlade) {
             if (data.phase == Phase.VULNERABLE && data.vulnerableTicksRemaining > 0) {
                 return new GuardOutcome(GuardGrade.NONE, false, 0, 0, 0, 1.0D,
                         1.0D + Math.max(0.0D, params.staggerExtraDamage()), false);
             }
             return new GuardOutcome(GuardGrade.NONE, false, 0, 0, 0, 1.0D, 1.0D, false);
+        }
+
+        AutoGuardMode effectiveAutoMode = autoGuardMode != null ? autoGuardMode : AutoGuardMode.NONE;
+        if (effectiveAutoMode != AutoGuardMode.NONE) {
+            return evaluateAutoGuardHit(data, effectiveAutoMode, sourceKey, gameTime, params);
         }
 
         // 1. 失衡期间受击：承受 +200%（staggerExtraDamage）额外伤害
@@ -961,13 +1009,7 @@ public final class IaijutsuIroncladState {
 
         // 2. 架刀态且来自正面可格挡扇区
         if (data.phase == Phase.GUARDING && frontArc) {
-            boolean sameSourceTooFast = params.sameSourceParryMinIntervalTicks() > 0
-                    && sourceKey != null && !sourceKey.isEmpty()
-                    && gameTime != Long.MIN_VALUE
-                    && sourceKey.equals(data.lastParrySourceKey)
-                    && data.lastParrySuccessTick != Long.MIN_VALUE
-                    && gameTime >= data.lastParrySuccessTick
-                    && (gameTime - data.lastParrySuccessTick) < params.sameSourceParryMinIntervalTicks();
+            boolean sameSourceTooFast = isSameSourceTooFast(data, sourceKey, gameTime, params);
 
             if (continuousStreamSuppressed || sameSourceTooFast) {
                 // 1) 仍在首击保护窗口内，或属于离散快速二连击（未触发高频持续流）落入 [followUpSafetyTicks, sameSourceParryMinIntervalTicks) 间隙：
@@ -988,51 +1030,7 @@ public final class IaijutsuIroncladState {
             // 2a. 完美格挡（0 ~ X 秒）或 精准格挡（X ~ Y 秒）
             if (elapsed < params.preciseWindowTicks()) {
                 boolean isPerfect = elapsed < params.perfectWindowTicks();
-                GuardGrade grade = isPerfect ? GuardGrade.PERFECT_GUARD : GuardGrade.PRECISE_GUARD;
-
-                // 完美/精准格挡立即额外获得剑势与评分
-                int beforeStacks = data.stacks(params.maxPressureStacks());
-                if (params.guardPressureGain() > 0) {
-                    data.pressure = Math.min(params.maxPressureStacks(), data.pressure + params.guardPressureGain());
-                }
-                int afterStacks = data.stacks(params.maxPressureStacks());
-                int gainedStacks = Math.max(0, afterStacks - beforeStacks);
-                int rankHoldTicks = isPerfect
-                        ? Math.max(0, params.perfectGuardRankHoldTicks())
-                        : Math.max(0, params.preciseGuardRankHoldTicks());
-                data.rankHoldTicksRemaining = Math.max(data.rankHoldTicksRemaining, rankHoldTicks);
-
-                // 兑现续防累计加成
-                int chain = Math.max(0, Math.min(params.maxChainBonusCount(), data.pendingChainBonusCount));
-                data.pendingChainBonusCount = 0;
-                data.activeChainBonusCount = chain;
-                // 成就追踪：续防成功则连段 +1，否则从本次（第 1 次）重新计数
-                data.advChainGuardCount = data.advChainFromCounterWindow ? data.advChainGuardCount + 1 : 1;
-                data.advChainFromCounterWindow = false;
-
-                data.guardInputHeld = false;
-                data.guardElapsedTicks = 0;
-                data.normalBlockHitsThisStance = 0;
-                data.phase = Phase.COUNTER_READY;
-                data.primedCounterGrade = grade;
-                data.counterWindowTicksRemaining = Math.max(1, params.counterLeftClickWindowTicks());
-                data.followUpSafetyTicksRemaining = Math.max(0, params.followUpSafetyTicks());
-                data.guardCooldownTicks = 0;
-                if (sourceKey != null && !sourceKey.isEmpty() && gameTime != Long.MIN_VALUE) {
-                    data.lastParrySourceKey = sourceKey;
-                    data.lastParrySuccessTick = gameTime;
-                }
-
-                double previewMult = computeCounterMultiplier(grade, afterStacks, chain, params);
-                double incomingMult;
-                if (isPerfect) {
-                    incomingMult = 0.0D;
-                } else {
-                    incomingMult = Math.max(0.0D, 1.0D - MthClamp01(params.preciseDamageReduction()));
-                    data.hurtSoundMuteTicks = 3;
-                }
-
-                return new GuardOutcome(grade, false, gainedStacks, rankHoldTicks, chain, previewMult, incomingMult, false);
+                return resolveTimedGuardSuccess(data, isPerfect, sourceKey, gameTime, params);
             }
 
             // 2b. 普通格挡（Y 秒后 / 高频流降级）：按配置减免伤害（默认 60%），未达成完美/精准则清空累计续防加成；累计承受 N 次后破防失衡
@@ -1067,6 +1065,108 @@ public final class IaijutsuIroncladState {
                 1.0D + Math.max(0.0D, params.unguardedExtraDamage()), false);
     }
 
+    private static boolean isSameSourceTooFast(PlayerData data, String sourceKey, long gameTime, Params params) {
+        return params.sameSourceParryMinIntervalTicks() > 0
+                && sourceKey != null && !sourceKey.isEmpty()
+                && gameTime != Long.MIN_VALUE
+                && sourceKey.equals(data.lastParrySourceKey)
+                && data.lastParrySuccessTick != Long.MIN_VALUE
+                && gameTime >= data.lastParrySuccessTick
+                && (gameTime - data.lastParrySuccessTick) < params.sameSourceParryMinIntervalTicks();
+    }
+
+    private static GuardOutcome evaluateAutoGuardHit(PlayerData data, AutoGuardMode mode,
+                                                     String sourceKey, long gameTime, Params params) {
+        boolean sameSourceTooFast = isSameSourceTooFast(data, sourceKey, gameTime, params);
+        boolean isPerfectMode = mode == AutoGuardMode.PERFECT;
+
+        if (isPerfectMode) {
+            if (data.phase == Phase.COUNTER_READY
+                    && data.primedCounterGrade == GuardGrade.PERFECT_GUARD
+                    && (data.followUpSafetyTicksRemaining > 0 || sameSourceTooFast)) {
+                double preview = computeCounterMultiplier(
+                        data.primedCounterGrade, data.stacks(params.maxPressureStacks()), data.activeChainBonusCount, params);
+                return new GuardOutcome(
+                        GuardGrade.PERFECT_GUARD, true, 0, 0, data.activeChainBonusCount, preview, 0.0D, false
+                );
+            }
+        } else {
+            if (data.phase == Phase.COUNTER_READY
+                    && data.primedCounterGrade == GuardGrade.PRECISE_GUARD
+                    && (data.followUpSafetyTicksRemaining > 0 || sameSourceTooFast)) {
+                data.hurtSoundMuteTicks = 3;
+                data.counterWindowTicksRemaining = Math.max(
+                        data.counterWindowTicksRemaining, Math.max(1, params.counterLeftClickWindowTicks()));
+                double preview = computeCounterMultiplier(
+                        GuardGrade.PRECISE_GUARD, data.stacks(params.maxPressureStacks()), data.activeChainBonusCount, params);
+                double incomingMult = Math.max(0.0D, 1.0D - MthClamp01(params.preciseDamageReduction()));
+                return new GuardOutcome(
+                        GuardGrade.PRECISE_GUARD, false, 0, 0, data.activeChainBonusCount, preview, incomingMult, false
+                );
+            }
+        }
+
+        if (data.phase == Phase.COUNTER_READY && data.counterWindowTicksRemaining > 0) {
+            data.pendingChainBonusCount = Math.min(params.maxChainBonusCount(), data.activeChainBonusCount + 1);
+            data.activeChainBonusCount = 0;
+            data.advChainFromCounterWindow = true;
+        } else if (data.phase != Phase.GUARDING) {
+            data.pendingChainBonusCount = 0;
+            data.advChainFromCounterWindow = false;
+        }
+        data.vulnerableTicksRemaining = 0;
+        return resolveTimedGuardSuccess(data, isPerfectMode, sourceKey, gameTime, params);
+    }
+
+    private static GuardOutcome resolveTimedGuardSuccess(PlayerData data, boolean isPerfect,
+                                                         String sourceKey, long gameTime, Params params) {
+        GuardGrade grade = isPerfect ? GuardGrade.PERFECT_GUARD : GuardGrade.PRECISE_GUARD;
+
+        // 完美/精准格挡立即额外获得剑势与评分
+        int beforeStacks = data.stacks(params.maxPressureStacks());
+        if (params.guardPressureGain() > 0) {
+            data.pressure = Math.min(params.maxPressureStacks(), data.pressure + params.guardPressureGain());
+        }
+        int afterStacks = data.stacks(params.maxPressureStacks());
+        int gainedStacks = Math.max(0, afterStacks - beforeStacks);
+        int rankHoldTicks = isPerfect
+                ? Math.max(0, params.perfectGuardRankHoldTicks())
+                : Math.max(0, params.preciseGuardRankHoldTicks());
+        data.rankHoldTicksRemaining = Math.max(data.rankHoldTicksRemaining, rankHoldTicks);
+
+        // 兑现续防累计加成
+        int chain = Math.max(0, Math.min(params.maxChainBonusCount(), data.pendingChainBonusCount));
+        data.pendingChainBonusCount = 0;
+        data.activeChainBonusCount = chain;
+        // 成就追踪：续防成功则连段 +1，否则从本次（第 1 次）重新计数
+        data.advChainGuardCount = data.advChainFromCounterWindow ? data.advChainGuardCount + 1 : 1;
+        data.advChainFromCounterWindow = false;
+
+        data.guardInputHeld = false;
+        data.guardElapsedTicks = 0;
+        data.normalBlockHitsThisStance = 0;
+        data.phase = Phase.COUNTER_READY;
+        data.primedCounterGrade = grade;
+        data.counterWindowTicksRemaining = Math.max(1, params.counterLeftClickWindowTicks());
+        data.followUpSafetyTicksRemaining = Math.max(0, params.followUpSafetyTicks());
+        data.guardCooldownTicks = 0;
+        if (sourceKey != null && !sourceKey.isEmpty() && gameTime != Long.MIN_VALUE) {
+            data.lastParrySourceKey = sourceKey;
+            data.lastParrySuccessTick = gameTime;
+        }
+
+        double previewMult = computeCounterMultiplier(grade, afterStacks, chain, params);
+        double incomingMult;
+        if (isPerfect) {
+            incomingMult = 0.0D;
+        } else {
+            incomingMult = Math.max(0.0D, 1.0D - MthClamp01(params.preciseDamageReduction()));
+            data.hurtSoundMuteTicks = 3;
+        }
+
+        return new GuardOutcome(grade, false, gainedStacks, rankHoldTicks, chain, previewMult, incomingMult, false);
+    }
+
     /**
      * 预测本次正面来袭投射物是否会触发【完美格挡弹反】或【连击自动偏折】，用于提前在 {@code ProjectileImpactEvent}
      * 截断碰撞，避免原版箭矢 {@code scale(-0.1)} 反转落地或火球 {@code explode/discard}。
@@ -1074,20 +1174,32 @@ public final class IaijutsuIroncladState {
     public static boolean willReflectIncomingProjectile(PlayerData data, boolean holdingBlade, boolean frontArc,
                                                         String sourceKey, long gameTime,
                                                         boolean continuousStreamSuppressed, Params params) {
-        if (!holdingBlade || !frontArc) {
+        return willReflectIncomingProjectile(data, holdingBlade, frontArc, sourceKey, gameTime,
+                continuousStreamSuppressed, AutoGuardMode.NONE, params);
+    }
+
+    public static boolean willReflectIncomingProjectile(PlayerData data, boolean holdingBlade, boolean frontArc,
+                                                        String sourceKey, long gameTime,
+                                                        boolean continuousStreamSuppressed,
+                                                        AutoGuardMode autoGuardMode, Params params) {
+        if (!holdingBlade) {
+            return false;
+        }
+        AutoGuardMode effectiveAutoMode = autoGuardMode != null ? autoGuardMode : AutoGuardMode.NONE;
+        if (effectiveAutoMode == AutoGuardMode.PERFECT) {
+            return true;
+        }
+        if (effectiveAutoMode == AutoGuardMode.PRECISE) {
+            return false;
+        }
+        if (!frontArc) {
             return false;
         }
         if (data.phase == Phase.VULNERABLE && data.vulnerableTicksRemaining > 0) {
             return false;
         }
         if (data.phase == Phase.GUARDING) {
-            boolean sameSourceTooFast = params.sameSourceParryMinIntervalTicks() > 0
-                    && sourceKey != null && !sourceKey.isEmpty()
-                    && gameTime != Long.MIN_VALUE
-                    && sourceKey.equals(data.lastParrySourceKey)
-                    && data.lastParrySuccessTick != Long.MIN_VALUE
-                    && gameTime >= data.lastParrySuccessTick
-                    && (gameTime - data.lastParrySuccessTick) < params.sameSourceParryMinIntervalTicks();
+            boolean sameSourceTooFast = isSameSourceTooFast(data, sourceKey, gameTime, params);
             if (continuousStreamSuppressed) {
                 return data.followUpSafetyTicksRemaining > 0;
             }

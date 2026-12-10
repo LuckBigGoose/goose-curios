@@ -176,4 +176,48 @@ class IaijutsuLivingApiTest {
         assertSame(proxy, IaijutsuEventHandler.resolveCanonicalWearer(proxy),
                 "Clearing external wearer must also clear its proxy binding");
     }
+
+    @Test
+    void virtualExternalWearerActivatesWithoutCuriosAndCleansUpWhenRequiredOrDisabled() {
+        ServerLevel level = mock(ServerLevel.class);
+        when(level.isClientSide()).thenReturn(false);
+        when(level.getGameTime()).thenReturn(2000L);
+        when(level.dimension()).thenReturn(Level.OVERWORLD);
+
+        UUID maidUuid = UUID.randomUUID();
+        LivingEntity maid = mock(LivingEntity.class);
+        when(maid.getUUID()).thenReturn(maidUuid);
+        when(maid.getId()).thenReturn(404);
+        when(maid.level()).thenReturn(level);
+        when(maid.isAlive()).thenReturn(true);
+        when(maid.getMainHandItem()).thenReturn(ItemStack.EMPTY);
+        when(maid.getCapability(any())).thenReturn(net.minecraftforge.common.util.LazyOptional.empty());
+        when(maid.getCapability(any(), any())).thenReturn(net.minecraftforge.common.util.LazyOptional.empty());
+
+        // 1. requireCurio = true (default 3-arg & explicit 4-arg) rejects a maid without Curios slots
+        assertFalse(IaijutsuLivingApi.syncExternalWearer(maid, true, true));
+        assertFalse(IaijutsuLivingApi.isExternalWearerActive(maid));
+
+        // 2. requireCurio = false activates cleanly without Curios slots and defaults settings mask
+        assertTrue(IaijutsuLivingApi.syncExternalWearer(maid, true, true, false));
+        assertTrue(IaijutsuLivingApi.isExternalWearerActive(maid));
+        assertTrue(IaijutsuLivingApi.getStateSnapshot(maid).active());
+        assertEquals(IaijutsuSettings.DEFAULT_MASK, IaijutsuIroncladState.getOrCreate(maidUuid).equippedSettingsMask());
+
+        // 3. Equipment refresh flag does not evict a virtual external wearer
+        IaijutsuIroncladState.requestEquipmentRefresh(maidUuid);
+        assertTrue(IaijutsuLivingApi.syncExternalWearer(maid, true, true, false));
+        assertTrue(IaijutsuLivingApi.isExternalWearerActive(maid));
+
+        // 4. Switching requireCurio back to true immediately clears the virtual wearer
+        assertFalse(IaijutsuLivingApi.syncExternalWearer(maid, true, true, true));
+        assertFalse(IaijutsuLivingApi.isExternalWearerActive(maid));
+        assertFalse(IaijutsuLivingApi.getStateSnapshot(maid).active());
+
+        // 5. Re-activating and then disabling clears cleanly
+        assertTrue(IaijutsuLivingApi.syncExternalWearer(maid, true, true, false));
+        assertTrue(IaijutsuLivingApi.isExternalWearerActive(maid));
+        assertFalse(IaijutsuLivingApi.syncExternalWearer(maid, false, true, false));
+        assertFalse(IaijutsuLivingApi.isExternalWearerActive(maid));
+    }
 }

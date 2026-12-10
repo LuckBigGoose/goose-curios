@@ -18,6 +18,7 @@ import net.minecraft.util.Mth;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.phys.EntityHitResult;
 import net.minecraftforge.client.event.RenderGuiEvent;
 import net.minecraftforge.event.entity.player.PlayerInteractEvent;
 
@@ -55,6 +56,30 @@ public final class IaijutsuClientDisplay {
     private static boolean clientRankFrozen;
     private static int rankHoldTicksRemaining;
 
+    // 评分下状态条配色常量：满值剑势=镜银、完美格挡/窗口=蓝、精准格挡/窗口=金
+    static final int FULL_PRESSURE_BORDER_COLOR = 0xEEE2EAF2;
+    static final int FULL_PRESSURE_GLOW_COLOR = 0x42D4DEE8;
+    static final int FULL_PRESSURE_SILVER_TOP = 0xFFF5F8FC;
+    static final int FULL_PRESSURE_SILVER_MID = 0xFFC2CCD6;
+    static final int FULL_PRESSURE_SILVER_BOT = 0xFF8E9AA8;
+
+    static final int PERFECT_BLUE_LEFT = 0xFF1F74E6;
+    static final int PERFECT_BLUE_RIGHT = 0xFF8CE2FF;
+    static final int PERFECT_CHAIN_BLUE_LEFT = 0xFF3898FF;
+    static final int PERFECT_CHAIN_BLUE_RIGHT = 0xFFD4F6FF;
+    static final int PERFECT_WINDOW_BLUE_LEFT = 0xFF1F74E6;
+    static final int PERFECT_WINDOW_BLUE_RIGHT = 0xFF9BE6FF;
+    static final int PERFECT_BLUE_BORDER = 0xFF66C8FF;
+    static final int PERFECT_CHAIN_BLUE_BORDER = 0xFFB8ECFF;
+    static final int PERFECT_BLUE_FLASH = 0xFF66D4FF;
+
+    static final int PRECISE_GOLD_LEFT = 0xFFE6A522;
+    static final int PRECISE_GOLD_RIGHT = 0xFFFFEE96;
+    static final int PRECISE_WINDOW_GOLD_LEFT = 0xFFE6A522;
+    static final int PRECISE_WINDOW_GOLD_RIGHT = 0xFFFFF0A0;
+    static final int PRECISE_GOLD_BORDER = 0xFFFFE47A;
+    static final int PRECISE_GOLD_FLASH = 0xFFFFE57A;
+
     // 60fps+ 独立弹簧与震颤动效状态
     private static long lastFrameNanos;
     private static float animTime;
@@ -64,7 +89,7 @@ public final class IaijutsuClientDisplay {
     private static float shakePhase;
     private static float sweepProgress;
     private static float rimFlashAlpha;
-    private static int rimFlashColor = 0xFFFFE98A;
+    private static int rimFlashColor = PERFECT_BLUE_FLASH;
     private static int lastKnownStackInt;
     private static int stackPopIndex = -1;
     private static float stackPopTimer;
@@ -135,20 +160,19 @@ public final class IaijutsuClientDisplay {
             INPUT_BUFFER.onParryOrInterrupt();
             activeInputId = ++nextInputId;
             ModNetwork.CHANNEL.sendToServer(IaijutsuGuardInputPacket.triggerCounter(activeInputId));
-            if (SlashBladeCompat.canBladeUseSlashArts(mainHand)) {
-                boolean wasPerfect = primedGrade == GuardGrade.PERFECT_GUARD;
-                serverPhase = Phase.IDLE;
-                counterWindowTicksRemaining = 0;
-                primedGrade = GuardGrade.NONE;
-                chainBonusCount = 0;
-                pressure = 0.0F;
-                lastKnownStackInt = 0;
-                hudScale = 1.14F;
-                hudScaleVel = -0.8F;
-                sweepProgress = 0.01F;
-                rimFlashAlpha = 0.72F;
-                rimFlashColor = wasPerfect ? 0xFFFFE98A : 0xFF72F2FF;
-            }
+            // 服务端对断刀/未开封/无 SA 刀已统一回退释放迅冲斩，客户端同步执行乐观反击清空与 HUD 闪边反馈
+            boolean wasPerfect = primedGrade == GuardGrade.PERFECT_GUARD;
+            serverPhase = Phase.IDLE;
+            counterWindowTicksRemaining = 0;
+            primedGrade = GuardGrade.NONE;
+            chainBonusCount = 0;
+            pressure = 0.0F;
+            lastKnownStackInt = 0;
+            hudScale = 1.14F;
+            hudScaleVel = -0.8F;
+            sweepProgress = 0.01F;
+            rimFlashAlpha = 0.72F;
+            rimFlashColor = wasPerfect ? PERFECT_BLUE_FLASH : PRECISE_GOLD_FLASH;
         }
         return true;
     }
@@ -183,6 +207,7 @@ public final class IaijutsuClientDisplay {
         Minecraft mc = Minecraft.getInstance();
         if (equipped && mc.player != null && event.getEntity() == mc.player
                 && !mc.player.isShiftKeyDown()
+                && !SlashBladeCompat.isBladeStandEntity(event.getTarget())
                 && SlashBladeCompat.isSlashBlade(mc.player.getMainHandItem())) {
             event.setCancellationResult(InteractionResult.CONSUME);
             event.setCanceled(true);
@@ -200,12 +225,12 @@ public final class IaijutsuClientDisplay {
             primedGrade = perfect ? GuardGrade.PERFECT_GUARD : GuardGrade.PRECISE_GUARD;
             counterWindowTicksRemaining = counterWindowMaxTicks;
             rankHoldTicksRemaining = Math.max(rankHoldTicksRemaining, resolveConfiguredRankHoldTicks(perfect));
-            // 完美 = 璀璨鎏金强回弹脉冲；精准 = 清冽冰青干脆脉冲
+            // 完美 = 澄澈苍蓝强回弹脉冲；精准 = 璀璨鎏金干脆脉冲
             hudScale = perfect ? 1.24F : 1.15F;
             hudScaleVel = perfect ? -1.2F : -0.9F;
             sweepProgress = 0.01F;
             rimFlashAlpha = perfect ? 0.95F : 0.78F;
-            rimFlashColor = perfect ? 0xFFFFE57A : 0xFF72F2FF;
+            rimFlashColor = perfect ? PERFECT_BLUE_FLASH : PRECISE_GOLD_FLASH;
             shakeAmp = Math.max(shakeAmp, perfect ? 0.65F : 0.35F);
         } else if (keepStance) {
             normalBlockHits = Math.min(normalGuardMaxHits, normalBlockHits + 1);
@@ -436,8 +461,10 @@ public final class IaijutsuClientDisplay {
         boolean nowHoldingBlade = SlashBladeCompat.isSlashBlade(player.getMainHandItem());
         holdingBlade = nowHoldingBlade;
         boolean canHoldBlade = equipped && nowHoldingBlade && mc.screen == null;
-        boolean useDown = canHoldBlade && mc.options.keyUse.isDown();
         boolean currentlyGuarding = predictedGuarding || serverPhase == Phase.GUARDING;
+        boolean aimingBladeStand = mc.hitResult instanceof EntityHitResult entityHit
+                && SlashBladeCompat.isBladeStandEntity(entityHit.getEntity());
+        boolean useDown = canHoldBlade && mc.options.keyUse.isDown() && (currentlyGuarding || !aimingBladeStand);
         int currentGuardElapsed = effectiveGuardElapsed();
 
         IaijutsuClientInputBuffer.Action inputAction = INPUT_BUFFER.step(
@@ -463,12 +490,12 @@ public final class IaijutsuClientDisplay {
             guardCooldownTicks = guardCooldownMaxTicks;
             // 右键架刀立即打断正在进行的 SA 动作或收刀后摇，确保无后摇锁死、零延迟举刀
             SlashBladeCompat.interruptClientComboForGuard(player);
-            // 架刀起手弹性弹入 + 完美窗口金白闪边
+            // 架刀起手弹性弹入 + 完美窗口苍蓝闪边
             hudScale = 0.88F;
             hudScaleVel = 3.2F;
             sweepProgress = 0.01F;
             rimFlashAlpha = 0.65F;
-            rimFlashColor = 0xFFFFE98A;
+            rimFlashColor = PERFECT_BLUE_FLASH;
             IaijutsuPoseController.setEntityGuarding(player.getId(), true);
             applyClientPredictedSlow(player, true);
             ModNetwork.CHANNEL.sendToServer(IaijutsuGuardInputPacket.guardDown(activeInputId));
@@ -647,11 +674,13 @@ public final class IaijutsuClientDisplay {
         switch (curPhase) {
             case GUARDING -> {
                 if (inPerfect) {
-                    borderCol = 0xFFFFE98A;
-                    glowCol = 0x50FFE47A;
+                    // 完美窗口：苍蓝
+                    borderCol = PERFECT_BLUE_BORDER;
+                    glowCol = 0x4C4AB8FF;
                 } else if (inPrecise) {
-                    borderCol = 0xDD82E2FF;
-                    glowCol = 0x386EDBFF;
+                    // 精准窗口：鎏金
+                    borderCol = 0xDDFFE47A;
+                    glowCol = 0x38FFD85A;
                 } else {
                     borderCol = lowNormalWarn ? 0xEEFF9650 : 0xBB7B8FA6;
                     glowCol = lowNormalWarn ? 0x40FF8840 : 0x209AB4CC;
@@ -660,13 +689,13 @@ public final class IaijutsuClientDisplay {
             case COUNTER_READY -> {
                 float pulse = 0.24F + 0.22F * Mth.sin(animTime * 8.0F);
                 if (primedPerfect) {
-                    // 完美反击：璀璨鎏金（续防叠加时更明亮）
-                    borderCol = chainBonusCount > 0 ? 0xFFFFF5B8 : 0xFFFFE47A;
-                    glowCol = withAlpha(0xFFE47A, pulse + (chainBonusCount > 0 ? 0.14F : 0.06F));
+                    // 完美反击：苍蓝（续防叠加时更明亮）
+                    borderCol = chainBonusCount > 0 ? PERFECT_CHAIN_BLUE_BORDER : PERFECT_BLUE_BORDER;
+                    glowCol = withAlpha(0x4AB8FF, pulse + (chainBonusCount > 0 ? 0.14F : 0.06F));
                 } else {
-                    // 精准反击：清冽冰青
-                    borderCol = 0xFF72E8FF;
-                    glowCol = withAlpha(0x5AE2FF, pulse);
+                    // 精准反击：鎏金
+                    borderCol = PRECISE_GOLD_BORDER;
+                    glowCol = withAlpha(0xFFE47A, pulse);
                 }
             }
             case VULNERABLE -> {
@@ -683,8 +712,8 @@ public final class IaijutsuClientDisplay {
                     borderCol = lerpColor(0xFF47576C, 0xFFEAF6FF, cooldownReadyFlash);
                     glowCol = withAlpha(0xDCF2FF, cooldownReadyFlash * 0.45F);
                 } else {
-                    borderCol = full ? 0xEE78F2FF : 0xAA3A485C;
-                    glowCol = full ? 0x3A78F2FF : 0;
+                    borderCol = full ? FULL_PRESSURE_BORDER_COLOR : 0xAA3A485C;
+                    glowCol = full ? FULL_PRESSURE_GLOW_COLOR : 0;
                 }
             }
         }
@@ -721,11 +750,22 @@ public final class IaijutsuClientDisplay {
                     graphics.fill(segX, iy, segR, iy + innerH, inCooldown ? 0x33202630 : 0x66222C3A);
                     if (segFill > 0.01F) {
                         int fillW = Math.max(1, Math.round((segR - segX) * segFill));
+                        int fillR = Math.min(segR, segX + fillW);
                         boolean popping = !inCooldown && i == stackPopIndex && stackPopTimer > 0.05F;
-                        int baseCol = inCooldown ? 0x486E7B8B : (full ? 0xFF78F2FF : 0xFFC5DCEB);
-                        int col = popping ? lerpColor(baseCol, 0xFFFFFFFF, stackPopTimer) : baseCol;
                         int extraY = popping && stackPopTimer > 0.35F ? 1 : 0;
-                        graphics.fill(segX, iy - extraY, Math.min(segR, segX + fillW), iy + innerH + extraY, col);
+                        if (!inCooldown && full) {
+                            // 满值剑势：冷冽金属镜银（顶部镜面高光 + 中段拉丝银 + 底部冷钢阴影）
+                            int topCol = popping ? lerpColor(FULL_PRESSURE_SILVER_TOP, 0xFFFFFFFF, stackPopTimer) : FULL_PRESSURE_SILVER_TOP;
+                            int midCol = popping ? lerpColor(FULL_PRESSURE_SILVER_MID, 0xFFFFFFFF, stackPopTimer) : FULL_PRESSURE_SILVER_MID;
+                            int botCol = popping ? lerpColor(FULL_PRESSURE_SILVER_BOT, 0xFFFFFFFF, stackPopTimer) : FULL_PRESSURE_SILVER_BOT;
+                            graphics.fill(segX, iy - extraY, fillR, iy + innerH + extraY, midCol);
+                            graphics.fill(segX, iy - extraY, fillR, iy - extraY + 1, topCol);
+                            graphics.fill(segX, iy + innerH + extraY - 1, fillR, iy + innerH + extraY, botCol);
+                        } else {
+                            int baseCol = inCooldown ? 0x486E7B8B : 0xFFC5DCEB;
+                            int col = popping ? lerpColor(baseCol, 0xFFFFFFFF, stackPopTimer) : baseCol;
+                            graphics.fill(segX, iy - extraY, fillR, iy + innerH + extraY, col);
+                        }
                     }
                 }
                 if (inCooldown) {
@@ -748,13 +788,8 @@ public final class IaijutsuClientDisplay {
                     float remain = Mth.clamp(1.0F - smoothElapsed / preciseWindowTicks, 0.0F, 1.0F);
                     int fillW = Math.round(innerW * remain);
                     if (fillW > 0) {
-                        if (smoothElapsed < perfectWindowTicks) {
-                            // 完美窗口：灿金 → 鎏金白
-                            fillHorizontalGradient(graphics, ix, iy, fillW, innerH, 0xFFF0B830, 0xFFFFF3B0);
-                        } else {
-                            // 精准窗口：冰青 → 浅青白
-                            fillHorizontalGradient(graphics, ix, iy, fillW, innerH, 0xFF34B8EB, 0xFFB0F2FF);
-                        }
+                        int[] grad = resolveGuardWindowGradient(smoothElapsed < perfectWindowTicks);
+                        fillHorizontalGradient(graphics, ix, iy, fillW, innerH, grad[0], grad[1]);
                         if (fillW > 2) {
                             graphics.fill(ix + fillW - 1, iy, ix + fillW, iy + innerH, 0xFFFFFFFF);
                         }
@@ -775,15 +810,8 @@ public final class IaijutsuClientDisplay {
                 float ratio = Mth.clamp(smoothRemain / counterWindowMaxTicks, 0.0F, 1.0F);
                 int fillW = Math.round(innerW * ratio);
                 if (fillW > 0) {
-                    if (primedPerfect) {
-                        // 完美反击：璀璨鎏金流光条（续防后高光更炽亮）
-                        int leftCol = chainBonusCount > 0 ? 0xFFFFC83B : 0xFFE6A522;
-                        int rightCol = chainBonusCount > 0 ? 0xFFFFFBE0 : 0xFFFFEE96;
-                        fillHorizontalGradient(graphics, ix, iy, fillW, innerH, leftCol, rightCol);
-                    } else {
-                        // 精准反击：清冽冰青流光条
-                        fillHorizontalGradient(graphics, ix, iy, fillW, innerH, 0xFF2EAEE6, 0xFF9DF4FF);
-                    }
+                    int[] grad = resolveCounterWindowGradient(primedPerfect, chainBonusCount);
+                    fillHorizontalGradient(graphics, ix, iy, fillW, innerH, grad[0], grad[1]);
                     if (fillW > 2) {
                         graphics.fill(ix + fillW - 2, iy, ix + fillW, iy + innerH, 0xFFFFFFFF);
                     }
@@ -826,6 +854,26 @@ public final class IaijutsuClientDisplay {
         }
 
         pose.popPose();
+    }
+
+    static int[] resolveGuardWindowGradient(boolean inPerfectWindow) {
+        if (inPerfectWindow) {
+            // 完美窗口：深海蓝 → 澄澈冰蓝
+            return new int[]{PERFECT_WINDOW_BLUE_LEFT, PERFECT_WINDOW_BLUE_RIGHT};
+        }
+        // 精准窗口：琥珀金 → 浅金白
+        return new int[]{PRECISE_WINDOW_GOLD_LEFT, PRECISE_WINDOW_GOLD_RIGHT};
+    }
+
+    static int[] resolveCounterWindowGradient(boolean primedPerfect, int chainBonus) {
+        if (primedPerfect) {
+            // 完美反击：蓝色流光渐变条（续防后更炽亮）
+            return chainBonus > 0
+                    ? new int[]{PERFECT_CHAIN_BLUE_LEFT, PERFECT_CHAIN_BLUE_RIGHT}
+                    : new int[]{PERFECT_BLUE_LEFT, PERFECT_BLUE_RIGHT};
+        }
+        // 精准反击：金色流光渐变条
+        return new int[]{PRECISE_GOLD_LEFT, PRECISE_GOLD_RIGHT};
     }
 
     private static void fillHorizontalGradient(GuiGraphics graphics, int x, int y, int width, int height,

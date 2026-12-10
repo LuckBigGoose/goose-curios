@@ -1,6 +1,7 @@
 package com.luckgoose.goosecurios.compat.slashblade;
 
 import com.luckgoose.goosecurios.advancement.GooseAdvancements;
+import com.luckgoose.goosecurios.command.GooseIaijutsuCommands;
 import com.luckgoose.goosecurios.compat.playbook.PlaybookState;
 import com.luckgoose.goosecurios.config.IaijutsuIroncladConfig;
 import com.luckgoose.goosecurios.init.ModItems;
@@ -11,10 +12,8 @@ import com.luckgoose.goosecurios.network.IaijutsuFxPacket;
 import com.luckgoose.goosecurios.network.IaijutsuGuardInputPacket;
 import com.luckgoose.goosecurios.network.IaijutsuSyncPacket;
 import com.luckgoose.goosecurios.network.ModNetwork;
-import com.luckgoose.goosecurios.network.ShortStatusMessagePacket;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.registries.Registries;
-import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.game.ClientboundSetEntityMotionPacket;
 import net.minecraft.network.protocol.game.ClientboundTeleportEntityPacket;
 import net.minecraft.resources.ResourceKey;
@@ -73,6 +72,7 @@ import net.minecraft.world.level.Level;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.EntityHitResult;
 import net.minecraft.world.phys.Vec3;
+import net.minecraftforge.event.RegisterCommandsEvent;
 import net.minecraftforge.event.TickEvent;
 import net.minecraftforge.event.entity.EntityJoinLevelEvent;
 import net.minecraftforge.event.entity.EntityLeaveLevelEvent;
@@ -98,6 +98,7 @@ import top.theillusivec4.curios.api.CuriosApi;
 import top.theillusivec4.curios.api.event.CurioChangeEvent;
 
 import java.lang.ref.WeakReference;
+import java.util.ArrayDeque;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -148,6 +149,8 @@ public class IaijutsuEventHandler {
     private static final Set<UUID> WEARER_MODIFIER_ACTIVE = ConcurrentHashMap.newKeySet();
     /** 由外部驱动器自行步进反击 SA 提速的托管活体集合（避免绕过外部代理直接执行附属 SA tickAction）。 */
     private static final Set<UUID> EXTERNAL_SA_STEPPER_WEARERS = ConcurrentHashMap.newKeySet();
+    /** 经由 {@link IaijutsuLivingApi#syncExternalWearer(LivingEntity, boolean, boolean, boolean)} 免 Curios 栏位托管激活的活体集合。 */
+    private static final Set<UUID> EXTERNAL_VIRTUAL_WEARERS = ConcurrentHashMap.newKeySet();
     private static final Map<UUID, Integer> PENDING_EXTERNAL_SA_STEPS = new ConcurrentHashMap<>();
     /** 外部同伴 AI 代理假人 UUID -> 真实佩戴者弱引用，用于将代理打出的 DoSlash / 近战 SA / 实体准确归属到真实佩戴者。 */
     private static final Map<UUID, WeakReference<LivingEntity>> PROXY_TO_WEARER = new ConcurrentHashMap<>();
@@ -169,6 +172,70 @@ public class IaijutsuEventHandler {
     }
 
     private record TauntLease(UUID playerUuid, ResourceKey<Level> dimension, long expireGameTime, double radiusSq) {
+    }
+
+    /**
+     * 追踪佩戴者正处于“可格挡外层 LivingAttackEvent（精准/普通格挡待 LOW 结算）”的调用栈帧，
+     * 用于拦截 Champions「熔融（MoltenAffix）」在 NORMAL 阶段重入打出的无归属 {@code in_fire} 同额火伤
+     * （否则该重入火伤会直接绕过格挡并占满 {@code invulnerableTime/lastHurt}，导致 LOW 阶段的精准/普通格挡被吞掉）。
+     */
+    private record ActiveGuardAttackFrame(UUID defenderUuid, DamageSource outerSource, float rawAmount, long gameTime) {
+    }
+
+    private static final ThreadLocal<ArrayDeque<ActiveGuardAttackFrame>> ACTIVE_GUARD_ATTACK_FRAMES =
+            ThreadLocal.withInitial(() -> new ArrayDeque<>(2));
+
+    static void pushActiveGuardAttackFrame(UUID defenderUuid, DamageSource outerSource, float rawAmount, long gameTime) {
+        if (defenderUuid == null || outerSource == null) {
+            return;
+        }
+        ArrayDeque<ActiveGuardAttackFrame> stack = ACTIVE_GUARD_ATTACK_FRAMES.get();
+        if (stack.size() >= 8) {
+            stack.clear();
+        }
+        stack.push(new ActiveGuardAttackFrame(defenderUuid, outerSource, rawAmount, gameTime));
+    }
+
+    static boolean shouldCancelReentrantMoltenFire(LivingEntity defender, DamageSource source, float amount, long now) {
+        if (defender == null || source == null) {
+            return false;
+        }
+        ArrayDeque<ActiveGuardAttackFrame> stack = ACTIVE_GUARD_ATTACK_FRAMES.get();
+        if (stack.isEmpty()) {
+            return false;
+        }
+        ActiveGuardAttackFrame top = stack.peek();
+        if (top == null || top.outerSource() == source) {
+            return false;
+        }
+        if (!top.defenderUuid().equals(defender.getUUID()) || Math.abs(now - top.gameTime()) > 1L) {
+            return false;
+        }
+        return source.is(DamageTypes.IN_FIRE)
+                && source.getEntity() == null
+                && source.getDirectEntity() == null
+                && Math.abs(amount - top.rawAmount()) <= 1.0E-3F;
+    }
+
+    static void popActiveGuardAttackFrame(@Nullable LivingEntity defender, @Nullable DamageSource source) {
+        if (defender == null || source == null) {
+            return;
+        }
+        ArrayDeque<ActiveGuardAttackFrame> stack = ACTIVE_GUARD_ATTACK_FRAMES.get();
+        if (stack.isEmpty()) {
+            return;
+        }
+        UUID uuid = defender.getUUID();
+        ActiveGuardAttackFrame top = stack.peek();
+        if (top != null && top.outerSource() == source && top.defenderUuid().equals(uuid)) {
+            stack.pop();
+            return;
+        }
+        stack.removeIf(frame -> frame.outerSource() == source && frame.defenderUuid().equals(uuid));
+    }
+
+    static void clearActiveGuardAttackFrames() {
+        ACTIVE_GUARD_ATTACK_FRAMES.get().clear();
     }
 
     public static boolean shouldMuteHurtSound(LivingEntity entity) {
@@ -213,6 +280,10 @@ public class IaijutsuEventHandler {
     }
 
     static boolean syncExternalWearer(LivingEntity wearer, boolean enabled, boolean externalSaStepper) {
+        return syncExternalWearer(wearer, enabled, externalSaStepper, true);
+    }
+
+    static boolean syncExternalWearer(LivingEntity wearer, boolean enabled, boolean externalSaStepper, boolean requireCurio) {
         if (wearer == null || wearer.level().isClientSide() || wearer instanceof ServerPlayer) {
             return false;
         }
@@ -221,10 +292,18 @@ public class IaijutsuEventHandler {
             clearExternalWearer(wearer);
             return false;
         }
-        int count = countEquippedIaijutsu(wearer);
-        if (count <= 0) {
-            clearExternalWearer(wearer);
-            return false;
+        int effectiveCount;
+        if (requireCurio) {
+            int count = countEquippedIaijutsu(wearer);
+            if (count <= 0) {
+                clearExternalWearer(wearer);
+                return false;
+            }
+            effectiveCount = count;
+            EXTERNAL_VIRTUAL_WEARERS.remove(uuid);
+        } else {
+            effectiveCount = 1;
+            EXTERNAL_VIRTUAL_WEARERS.add(uuid);
         }
         EXTERNAL_WEARERS.put(uuid, new WeakReference<>(wearer));
         if (externalSaStepper) {
@@ -234,7 +313,7 @@ public class IaijutsuEventHandler {
             PENDING_EXTERNAL_SA_STEPS.remove(uuid);
         }
         if (!IaijutsuIroncladState.isEquipped(uuid)) {
-            IaijutsuIroncladState.setEquippedCount(uuid, count);
+            IaijutsuIroncladState.setEquippedCount(uuid, effectiveCount);
         }
         IaijutsuIroncladState.getOrCreate(uuid).setEquippedSettingsMask(readEquippedSettingsMask(wearer));
         return true;
@@ -277,6 +356,7 @@ public class IaijutsuEventHandler {
         }
         UUID uuid = wearer.getUUID();
         boolean wasActive = EXTERNAL_WEARERS.remove(uuid) != null || IaijutsuIroncladState.isEquipped(uuid);
+        EXTERNAL_VIRTUAL_WEARERS.remove(uuid);
         EXTERNAL_SA_STEPPER_WEARERS.remove(uuid);
         PENDING_EXTERNAL_SA_STEPS.remove(uuid);
         if (!PROXY_TO_WEARER.isEmpty()) {
@@ -294,7 +374,6 @@ public class IaijutsuEventHandler {
         PENDING_DEFENDER_RANK_RESTORES.remove(uuid);
         BUFFERED_RANK_POINTS.remove(uuid);
         ONE_THOUGHT_ARMED_UNTIL.remove(uuid);
-        SEALED_NOTIFY_COOLDOWN.remove(uuid);
         LAST_SENT_SYNC.remove(uuid);
         clearTauntLeasesForPlayer(uuid);
         SlashBladeCompat.clearPlayer(uuid);
@@ -324,9 +403,17 @@ public class IaijutsuEventHandler {
         if (entity == null) {
             return 0;
         }
-        return CuriosApi.getCuriosInventory(entity)
-                .map(inv -> inv.findCurios(ModItems.IAIJUTSU_IRONCLAD.get()).size())
+        var invOpt = CuriosApi.getCuriosInventory(entity);
+        if (invOpt == null) {
+            return 0;
+        }
+        return invOpt.map(inv -> inv.findCurios(ModItems.IAIJUTSU_IRONCLAD.get()).size())
                 .orElse(0);
+    }
+
+    @SubscribeEvent
+    public void onRegisterCommands(RegisterCommandsEvent event) {
+        GooseIaijutsuCommands.register(event.getDispatcher());
     }
 
     @SubscribeEvent
@@ -384,7 +471,6 @@ public class IaijutsuEventHandler {
         PENDING_DEFENDER_RANK_RESTORES.remove(uuid);
         BUFFERED_RANK_POINTS.remove(uuid);
         ONE_THOUGHT_ARMED_UNTIL.remove(uuid);
-        SEALED_NOTIFY_COOLDOWN.remove(uuid);
         LAST_SENT_SYNC.remove(uuid);
         clearTauntLeasesForPlayer(uuid);
         removeAllMovementModifiers(event.getEntity());
@@ -405,19 +491,21 @@ public class IaijutsuEventHandler {
         STAGGER_SLOW_APPLIED.clear();
         ACTIVE_STAGGERED_ENTITIES.clear();
         EXTERNAL_WEARERS.clear();
+        EXTERNAL_VIRTUAL_WEARERS.clear();
         WEARER_MODIFIER_ACTIVE.clear();
         EXTERNAL_SA_STEPPER_WEARERS.clear();
         PENDING_EXTERNAL_SA_STEPS.clear();
         PROXY_TO_WEARER.clear();
         ONE_THOUGHT_ARMED_UNTIL.clear();
-        SEALED_NOTIFY_COOLDOWN.clear();
         LAST_SENT_SYNC.clear();
         serverTickPruneCounter = 0;
+        clearActiveGuardAttackFrames();
         IaijutsuPenetrationHandler.cleanupLeakedThreadLocals();
     }
 
     private static void cleanupRemovedExternalWearerState(UUID uuid) {
         IaijutsuIroncladState.clearPlayer(uuid);
+        EXTERNAL_VIRTUAL_WEARERS.remove(uuid);
         EXTERNAL_SA_STEPPER_WEARERS.remove(uuid);
         PENDING_EXTERNAL_SA_STEPS.remove(uuid);
         WEARER_MODIFIER_ACTIVE.remove(uuid);
@@ -431,7 +519,6 @@ public class IaijutsuEventHandler {
         PENDING_DEFENDER_RANK_RESTORES.remove(uuid);
         BUFFERED_RANK_POINTS.remove(uuid);
         ONE_THOUGHT_ARMED_UNTIL.remove(uuid);
-        SEALED_NOTIFY_COOLDOWN.remove(uuid);
         LAST_SENT_SYNC.remove(uuid);
         clearTauntLeasesForPlayer(uuid);
         SlashBladeCompat.clearPlayer(uuid);
@@ -475,6 +562,7 @@ public class IaijutsuEventHandler {
         if (event.phase != TickEvent.Phase.END) {
             return;
         }
+        clearActiveGuardAttackFrames();
         IaijutsuPenetrationHandler.cleanupLeakedThreadLocals();
 
         // 1. O(K_ext) 驱动外部托管非玩家佩戴者（替代全服 O(E_world) LivingTickEvent）
@@ -661,7 +749,7 @@ public class IaijutsuEventHandler {
             return;
         }
         if (IaijutsuIroncladState.consumeEquipmentRefresh(uuid) || (wearer.tickCount & 31) == 0) {
-            if (countEquippedIaijutsu(wearer) <= 0) {
+            if (!EXTERNAL_VIRTUAL_WEARERS.contains(uuid) && countEquippedIaijutsu(wearer) <= 0) {
                 clearExternalWearer(wearer);
                 return;
             }
@@ -810,9 +898,6 @@ public class IaijutsuEventHandler {
         }
     }
 
-    /** 记录每个玩家最近一次播放“封印/断刀无法释放 SA”提示音的 gameTime，防止连点发包刷屏刷音效。 */
-    private static final Map<UUID, Long> SEALED_NOTIFY_COOLDOWN = new ConcurrentHashMap<>();
-
     @SubscribeEvent(priority = EventPriority.HIGHEST)
     public void onRightClickItem(PlayerInteractEvent.RightClickItem event) {
         Player player = event.getEntity();
@@ -851,6 +936,7 @@ public class IaijutsuEventHandler {
         Player player = event.getEntity();
         if (player.isShiftKeyDown()
                 || !(player instanceof ServerPlayer serverPlayer)
+                || SlashBladeCompat.isBladeStandEntity(event.getTarget())
                 || !IaijutsuIroncladState.isEquipped(serverPlayer.getUUID())
                 || !SlashBladeCompat.isSlashBlade(serverPlayer.getMainHandItem())) {
             return;
@@ -934,23 +1020,6 @@ public class IaijutsuEventHandler {
         if (!holdingBlade || data.phase() != IaijutsuIroncladState.Phase.COUNTER_READY) {
             data.setActiveInputId(inputId);
             syncToClientIfPlayer(wearer, holdingBlade, data, params, true);
-            return IaijutsuLivingApi.CounterTriggerResult.NONE;
-        }
-        if (!SlashBladeCompat.canBladeUseSlashArts(mainHand)) {
-            data.setActiveInputId(inputId);
-            long now = wearer.level().getGameTime();
-            Long lastNotify = SEALED_NOTIFY_COOLDOWN.get(uuid);
-            if (lastNotify == null || now - lastNotify >= 20L || now < lastNotify) {
-                SEALED_NOTIFY_COOLDOWN.put(uuid, now);
-                wearer.level().playSound(null, wearer.getX(), wearer.getY(), wearer.getZ(),
-                        SoundEvents.SHIELD_BREAK, SoundSource.PLAYERS, 0.45F, 1.35F);
-                if (wearer instanceof ServerPlayer sp) {
-                    ModNetwork.sendToPlayer(sp,
-                            new ShortStatusMessagePacket(
-                                    Component.translatable("message.goose_curios.iaijutsu_ironclad.sealed_or_broken"), 30));
-                }
-            }
-            syncToClientIfPlayer(wearer, true, data, params, true);
             return IaijutsuLivingApi.CounterTriggerResult.NONE;
         }
 
@@ -1153,16 +1222,23 @@ public class IaijutsuEventHandler {
             return;
         }
 
+        IaijutsuIroncladState.AutoGuardMode autoGuardMode = IaijutsuIroncladState.getAutoGuardMode(uuid);
+        if (autoGuardMode == IaijutsuIroncladState.AutoGuardMode.PRECISE) {
+            return;
+        }
+        boolean autoPerfect = autoGuardMode == IaijutsuIroncladState.AutoGuardMode.PERFECT;
         IaijutsuIroncladState.Params params = IaijutsuIroncladState.Params.fromConfig();
         IaijutsuIroncladState.PlayerData data = IaijutsuIroncladState.getOrCreate(uuid);
-        boolean candidatePerfect = data.phase() == IaijutsuIroncladState.Phase.GUARDING
-                && data.guardElapsedTicks() < params.perfectWindowTicks();
+        boolean candidatePerfect = autoPerfect
+                || (data.phase() == IaijutsuIroncladState.Phase.GUARDING
+                && data.guardElapsedTicks() < params.perfectWindowTicks());
         boolean candidateFollowUp = data.followUpSafetyTicksRemaining() > 0;
         if (!candidatePerfect && !candidateFollowUp) {
             return;
         }
 
-        boolean frontArc = isInFrontGuardArc(defender, projectile.getBoundingBox().getCenter(), params.guardFacingAngleDegrees());
+        boolean frontArc = autoPerfect
+                || isInFrontGuardArc(defender, projectile.getBoundingBox().getCenter(), params.guardFacingAngleDegrees());
         if (!frontArc) {
             return;
         }
@@ -1171,13 +1247,13 @@ public class IaijutsuEventHandler {
         String sourceKey = resolveProjectileSourceKey(projectile);
         boolean previewContinuous = IaijutsuIroncladState.wouldRecordAsContinuousStream(data, sourceKey, now, params);
         if (!IaijutsuIroncladState.willReflectIncomingProjectile(
-                data, true, true, sourceKey, now, previewContinuous, params)) {
+                data, true, frontArc, sourceKey, now, previewContinuous, autoGuardMode, params)) {
             return;
         }
 
         boolean continuousStream = IaijutsuIroncladState.recordIncomingSourceHit(data, sourceKey, now, params);
         IaijutsuIroncladState.GuardOutcome outcome =
-                IaijutsuIroncladState.evaluateIncomingHit(data, true, true, sourceKey, now, continuousStream, params);
+                IaijutsuIroncladState.evaluateIncomingHit(data, true, frontArc, sourceKey, now, continuousStream, autoGuardMode, params);
         triggerGuardAdvancementsIfPlayer(defender, data, params, outcome);
         if (outcome.grade() != IaijutsuIroncladState.GuardGrade.PERFECT_GUARD) {
             return;
@@ -1255,6 +1331,11 @@ public class IaijutsuEventHandler {
         if (event.getEntity().level().isClientSide()) {
             return;
         }
+        if (shouldCancelReentrantMoltenFire(event.getEntity(), event.getSource(), event.getAmount(),
+                event.getEntity().level().getGameTime())) {
+            event.setCanceled(true);
+            return;
+        }
         if (IaijutsuPenetrationHandler.isLivingInReflectionGuard(event.getEntity(), event.getSource())) {
             event.setCanceled(true);
             return;
@@ -1306,12 +1387,17 @@ public class IaijutsuEventHandler {
             return;
         }
 
+        IaijutsuIroncladState.AutoGuardMode autoGuardMode = IaijutsuIroncladState.getAutoGuardMode(uuid);
+        boolean autoPerfect = autoGuardMode == IaijutsuIroncladState.AutoGuardMode.PERFECT;
+        boolean autoPrecise = autoGuardMode == IaijutsuIroncladState.AutoGuardMode.PRECISE;
         IaijutsuIroncladState.Params params = IaijutsuIroncladState.Params.fromConfig();
         IaijutsuIroncladState.PlayerData data = IaijutsuIroncladState.getOrCreate(uuid);
-        boolean candidatePerfect = data.phase() == IaijutsuIroncladState.Phase.GUARDING
-                && data.guardElapsedTicks() < params.perfectWindowTicks();
-        boolean candidateFollowUp = data.followUpSafetyTicksRemaining() > 0;
-        if (!candidatePerfect && !candidateFollowUp) {
+        boolean inGuardingPhase = data.phase() == IaijutsuIroncladState.Phase.GUARDING;
+        boolean candidatePerfect = !autoPrecise && (autoPerfect
+                || (inGuardingPhase && data.guardElapsedTicks() < params.perfectWindowTicks()));
+        boolean candidateFollowUp = !autoPrecise && data.followUpSafetyTicksRemaining() > 0;
+        boolean candidateNonPerfectGuard = autoPrecise || inGuardingPhase;
+        if (!candidatePerfect && !candidateFollowUp && !candidateNonPerfectGuard) {
             return;
         }
         if (!isBlockableDirectAttack(defender, event.getSource())) {
@@ -1321,7 +1407,8 @@ public class IaijutsuEventHandler {
             data.setLastIframeDamage(0.0F);
         }
 
-        boolean frontArc = isInFrontGuardArc(defender, event.getSource(), params.guardFacingAngleDegrees());
+        boolean frontArc = autoPerfect || autoPrecise
+                || isInFrontGuardArc(defender, event.getSource(), params.guardFacingAngleDegrees());
         if (!frontArc) {
             return;
         }
@@ -1335,8 +1422,17 @@ public class IaijutsuEventHandler {
                 : 0.0F;
         float effectiveLastHurt = Math.max(vanillaLastHurt, data.lastIframeDamage());
 
+        if (!candidatePerfect && !candidateFollowUp) {
+            if (bypassesCooldown || defender.invulnerableTime <= 10.0F || rawDamage > effectiveLastHurt + 1.0E-4F) {
+                pushActiveGuardAttackFrame(uuid, event.getSource(), rawDamage, now);
+            }
+            return;
+        }
+
         if (!bypassesCooldown && defender.invulnerableTime > 10.0F) {
-            if (data.followUpSafetyTicksRemaining() > 0) {
+            if (data.followUpSafetyTicksRemaining() > 0
+                    && (!autoPerfect || (data.phase() == IaijutsuIroncladState.Phase.COUNTER_READY
+                    && data.primedCounterGrade() == IaijutsuIroncladState.GuardGrade.PERFECT_GUARD))) {
                 IaijutsuIroncladState.recordIncomingSourceHit(data, sourceKey, now, params);
                 event.setCanceled(true);
                 Entity direct = event.getSource().getDirectEntity();
@@ -1365,13 +1461,16 @@ public class IaijutsuEventHandler {
 
         boolean wouldBeContinuous = IaijutsuIroncladState.wouldRecordAsContinuousStream(data, sourceKey, now, params);
         if (!IaijutsuIroncladState.willReflectIncomingProjectile(
-                data, true, true, sourceKey, now, wouldBeContinuous, params)) {
+                data, true, frontArc, sourceKey, now, wouldBeContinuous, autoGuardMode, params)) {
+            if (candidateNonPerfectGuard) {
+                pushActiveGuardAttackFrame(uuid, event.getSource(), rawDamage, now);
+            }
             return;
         }
 
         boolean continuousStream = IaijutsuIroncladState.recordIncomingSourceHit(data, sourceKey, now, params);
         IaijutsuIroncladState.GuardOutcome outcome =
-                IaijutsuIroncladState.evaluateIncomingHit(data, true, true, sourceKey, now, continuousStream, params);
+                IaijutsuIroncladState.evaluateIncomingHit(data, true, frontArc, sourceKey, now, continuousStream, autoGuardMode, params);
         triggerGuardAdvancementsIfPlayer(defender, data, params, outcome);
         if (outcome.grade() == IaijutsuIroncladState.GuardGrade.NONE) {
             return;
@@ -1446,7 +1545,11 @@ public class IaijutsuEventHandler {
         }
 
         String sourceKey = resolveSourceKey(event.getSource());
-        boolean frontArc = isInFrontGuardArc(defender, event.getSource(), params.guardFacingAngleDegrees());
+        IaijutsuIroncladState.AutoGuardMode autoGuardMode = holdingBlade
+                ? IaijutsuIroncladState.getAutoGuardMode(uuid)
+                : IaijutsuIroncladState.AutoGuardMode.NONE;
+        boolean frontArc = autoGuardMode != IaijutsuIroncladState.AutoGuardMode.NONE
+                || isInFrontGuardArc(defender, event.getSource(), params.guardFacingAngleDegrees());
 
         if (!bypassesCooldown && defender.invulnerableTime > 10.0F) {
             // 原版无敌帧内未超过上次有效伤害的幽灵受击：直接忽略，若原版 lastHurt 落后于记录值则同步并取消以防差额漏伤
@@ -1463,7 +1566,7 @@ public class IaijutsuEventHandler {
         boolean continuousStream = IaijutsuIroncladState.recordIncomingSourceHit(data, sourceKey, now, params);
 
         IaijutsuIroncladState.GuardOutcome outcome =
-                IaijutsuIroncladState.evaluateIncomingHit(data, holdingBlade, frontArc, sourceKey, now, continuousStream, params);
+                IaijutsuIroncladState.evaluateIncomingHit(data, holdingBlade, frontArc, sourceKey, now, continuousStream, autoGuardMode, params);
         triggerGuardAdvancementsIfPlayer(defender, data, params, outcome);
 
         // 未格挡 / 背后受击 / 失衡期受击
@@ -1567,7 +1670,7 @@ public class IaijutsuEventHandler {
         boolean clashSoundAllowed = IaijutsuSettings.isSoundEnabledForGrade(settingsMask, isPerfect, isPrecise);
 
         if (outcome.followUpAutoParry()) {
-            if (direct instanceof Projectile proj) {
+            if (isPerfect && direct instanceof Projectile proj) {
                 reflectProjectile(defender, proj, true);
             }
             if (data.shouldEmitFollowUpFx(now)) {
@@ -1631,6 +1734,7 @@ public class IaijutsuEventHandler {
 
     @SubscribeEvent(priority = EventPriority.LOWEST, receiveCanceled = true)
     public void onLivingAttackCleanup(LivingAttackEvent event) {
+        popActiveGuardAttackFrame(event.getEntity(), event.getSource());
         if (event.isCanceled() && isSupportedWearer(event.getEntity())) {
             LivingEntity defender = event.getEntity();
             UUID uuid = defender.getUUID();
@@ -1990,6 +2094,7 @@ public class IaijutsuEventHandler {
         STAGGER_SLOW_APPLIED.clear();
         ACTIVE_STAGGERED_ENTITIES.clear();
         EXTERNAL_WEARERS.clear();
+        EXTERNAL_VIRTUAL_WEARERS.clear();
         WEARER_MODIFIER_ACTIVE.clear();
         EXTERNAL_SA_STEPPER_WEARERS.clear();
         PENDING_EXTERNAL_SA_STEPS.clear();
@@ -2810,8 +2915,11 @@ public class IaijutsuEventHandler {
     }
 
     private static int readEquippedSettingsMask(LivingEntity wearer) {
-        return CuriosApi.getCuriosInventory(wearer)
-                .resolve()
+        var invOpt = CuriosApi.getCuriosInventory(wearer);
+        if (invOpt == null) {
+            return IaijutsuSettings.DEFAULT_MASK;
+        }
+        return invOpt.resolve()
                 .flatMap(inv -> inv.findCurios(ModItems.IAIJUTSU_IRONCLAD.get()).stream().findFirst())
                 .map(res -> IaijutsuSettings.maskOf(res.stack()))
                 .orElse(IaijutsuSettings.DEFAULT_MASK);
