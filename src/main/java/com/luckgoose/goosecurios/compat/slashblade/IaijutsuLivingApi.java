@@ -82,7 +82,7 @@ public final class IaijutsuLivingApi {
     }
 
     public static boolean canBladeUseSlashArts(ItemStack stack) {
-        return SlashBladeCompat.canBladeUseSlashArts(stack);
+        return SlashBladeIaijutsuBridge.canBladeUseSlashArts(stack);
     }
 
     public static boolean startGuard(@Nullable LivingEntity wearer, long inputId) {

@@ -5,7 +5,6 @@ import mods.flammpfeil.slashblade.entity.EntityDrive;
 import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.entity.Entity;
 import org.spongepowered.asm.mixin.Mixin;
-import org.spongepowered.asm.mixin.Pseudo;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.ModifyArg;
 import org.spongepowered.asm.mixin.injection.Redirect;
@@ -20,7 +19,6 @@ import org.spongepowered.asm.mixin.injection.Redirect;
  *       整型溢出为 {@link Integer#MIN_VALUE} 时，将非正上界钳位至 {@code 1}（{@code nextInt(1) == 0}），杜绝 {@code Bound must be positive} 崩服。</li>
  * </ul>
  */
-@Pseudo
 @Mixin(EntityDrive.class)
 public abstract class SlashBladeDrivePenetrationMixin {
 

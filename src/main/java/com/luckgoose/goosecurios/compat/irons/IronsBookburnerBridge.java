@@ -284,7 +284,7 @@ public final class IronsBookburnerBridge {
     private IronsBookburnerBridge() {
     }
 
-    static void registerEvents() {
+    public static void registerEvents() {
         MinecraftForge.EVENT_BUS.register(new IronsAsmListener());
     }
 
@@ -370,7 +370,8 @@ public final class IronsBookburnerBridge {
                 && magicData.getCastDurationRemaining() < magicData.getCastDuration() - 10;
     }
 
-    static void clearPlayerState(UUID uuid) {
+    public static void clearPlayerState(UUID uuid) {
+        if (uuid == null) return;
         if (uuid == null) {
             return;
         }
@@ -418,7 +419,7 @@ public final class IronsBookburnerBridge {
         }
     }
 
-    static void clearAllRuntimeState() {
+    public static void clearAllRuntimeState() {
         TRACKED_ENTITIES.clear();
         ENTITY_ORIGIN_SPELL.clear();
         originSpellGeneration++;
@@ -1127,7 +1128,7 @@ public final class IronsBookburnerBridge {
     }
 
     /** 供外部模组兼容判断伤害是否属于 Iron's Spells（覆盖 refined_mod / ias_spellbooks 等附属 SpellDamageSource）。 */
-    static boolean isIronsSpellDamage(DamageSource source) {
+    public static boolean isIronsSpellDamage(DamageSource source) {
         return source != null && isIronsSpellOrSummonDamage(source);
     }
 
@@ -1146,9 +1147,12 @@ public final class IronsBookburnerBridge {
         if (causing != null && !(causing instanceof Player) && getEntityOriginSpell(causing) != null) {
             return true;
         }
-        var dmgKeyOpt = source.typeHolder().unwrapKey();
-        if (dmgKeyOpt.isPresent() && "irons_spellbooks".equals(dmgKeyOpt.get().location().getNamespace())) {
-            return true;
+        var typeHolder = source.typeHolder();
+        if (typeHolder != null) {
+            var dmgKeyOpt = typeHolder.unwrapKey();
+            if (dmgKeyOpt.isPresent() && "irons_spellbooks".equals(dmgKeyOpt.get().location().getNamespace())) {
+                return true;
+            }
         }
         return direct != null && isIronsSpellEntity(direct);
     }
@@ -1191,9 +1195,6 @@ public final class IronsBookburnerBridge {
     }
 
     private static String inferSpellIdFromPath(String path) {
-        if (path.contains("fire_eruption")) {
-            return "irons_spellbooks:raise_hell";
-        }
         if (path.contains("earthquake")) {
             return "irons_spellbooks:earthquake";
         }
@@ -1205,15 +1206,6 @@ public final class IronsBookburnerBridge {
         }
         if (path.contains("dragon_breath")) {
             return "irons_spellbooks:dragon_breath";
-        }
-        if (path.contains("thrown_spear")) {
-            return "irons_spellbooks:throw";
-        }
-        if (path.contains("fiery_dagger")) {
-            return "irons_spellbooks:fiery_dagger";
-        }
-        if (path.contains("ice_tomb")) {
-            return "irons_spellbooks:ice_tomb";
         }
         if (path.contains("wisp")) {
             return "irons_spellbooks:wisp";
@@ -1232,9 +1224,6 @@ public final class IronsBookburnerBridge {
         }
         if (path.contains("summoned_polar_bear")) {
             return "irons_spellbooks:summon_polar_bear";
-        }
-        if (path.contains("summoned_sword") || path.contains("summoned_claymore") || path.contains("summoned_rapier")) {
-            return "irons_spellbooks:summon_swords";
         }
         return null;
     }

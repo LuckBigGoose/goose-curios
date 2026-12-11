@@ -1,7 +1,6 @@
 package com.luckgoose.goosecurios.compat.playbook;
 
 import com.luckgoose.goosecurios.combat.CombatStyle;
-import com.luckgoose.goosecurios.combat.CombatStyleAvailability;
 import com.luckgoose.goosecurios.config.ThousandMasksConfig;
 import org.jetbrains.annotations.Nullable;
 
@@ -96,14 +95,14 @@ public final class PlaybookState {
             );
         }
 
-        public static Params fromConfig(int availableStyles) {
-            CachedConfigParams cached = cachedServerParams;
-            if (cached != null && cached.availableStyles() == availableStyles) {
-                return cached.params();
+        public static Params fromConfig() {
+            Params cached = cachedServerParams;
+            if (cached != null) {
+                return cached;
             }
             try {
-                int effectiveFinale = CombatStyleAvailability.resolveEffectiveFinaleTarget(
-                        ThousandMasksConfig.FINALE_REQUIRED_STYLES.get(), availableStyles);
+                int effectiveFinale = Math.max(2, Math.min(CombatStyle.VALUES.length,
+                        ThousandMasksConfig.FINALE_REQUIRED_STYLES.get()));
                 Params loaded = new Params(
                         ThousandMasksConfig.ACT_WINDOW_TICKS.get(),
                         ThousandMasksConfig.MIN_SWITCH_TICKS.get(),
@@ -140,7 +139,7 @@ public final class PlaybookState {
                         ThousandMasksConfig.QUICK_SWAP_MIN_TIER.get(),
                         ThousandMasksConfig.QUICK_SWAP_WINDOW_TICKS.get()
                 );
-                cachedServerParams = new CachedConfigParams(availableStyles, loaded);
+                cachedServerParams = loaded;
                 return loaded;
             } catch (IllegalStateException ignored) {
                 return defaults();
@@ -526,15 +525,12 @@ public final class PlaybookState {
         }
     }
 
-    private record CachedConfigParams(int availableStyles, Params params) {
-    }
-
     private static final Map<UUID, PlayerData> PLAYER_DATA = new ConcurrentHashMap<>();
     private static final Set<UUID> SERVER_EQUIPPED = ConcurrentHashMap.newKeySet();
     private static final Set<UUID> PENDING_REFRESH = ConcurrentHashMap.newKeySet();
     private static volatile boolean anyServerEquipped;
     @Nullable
-    private static volatile CachedConfigParams cachedServerParams;
+    private static volatile Params cachedServerParams;
     @Nullable
     private static volatile Params clientParams;
 
@@ -597,7 +593,7 @@ public final class PlaybookState {
 
     public static Params getClientParams() {
         Params synced = clientParams;
-        return synced != null ? synced : Params.fromConfig(CombatStyleAvailability.activeCount());
+        return synced != null ? synced : Params.fromConfig();
     }
 
     public static void clearClientParams() {

@@ -139,6 +139,12 @@ public final class SlashBladeIaijutsuBridge {
             return computeIsSlashBladeCombatEntity(type);
         }
     };
+    public enum RankTarget {
+        PRESERVE,
+        SS,
+        SSS
+    }
+
     private static volatile boolean playerAnimLookedUp;
     @Nullable
     private static MethodHandle playerAnimGetLayerMh;
@@ -150,20 +156,17 @@ public final class SlashBladeIaijutsuBridge {
     private static MethodHandle playerAnimRemoveLayerMh;
     @Nullable
     private static Class<?> abstractClientPlayerCls;
-    /** 必须保留反射：Yuusha 3 的 SlashBladeResharped 1.9.65 无 {@code peekCurrentComboStateTicks}（1.9.67 新增）。 */
-    @Nullable
-    private static final MethodHandle PEEK_CURRENT_COMBO_STATE_TICKS_MH = resolvePeekCurrentComboStateTicks();
     @Nullable
     private static final Field SCHEDULER_QUEUE_FIELD = resolveSchedulerQueueField();
 
     private SlashBladeIaijutsuBridge() {
     }
 
-    static void registerEvents() {
+    public static void registerEvents() {
         registerEvents(MinecraftForge.EVENT_BUS);
     }
 
-    static void registerEvents(IEventBus eventBus) {
+    public static void registerEvents(IEventBus eventBus) {
         eventBus.register(new SlashBladeForgeAsmListener());
     }
 
@@ -252,15 +255,15 @@ public final class SlashBladeIaijutsuBridge {
         }
     }
 
-    static boolean isSlashBlade(ItemStack stack) {
+    public static boolean isSlashBlade(ItemStack stack) {
         return !stack.isEmpty() && stack.getItem() instanceof ItemSlashBlade;
     }
 
-    static boolean isBladeStandEntity(@Nullable Entity entity) {
+    public static boolean isBladeStandEntity(@Nullable Entity entity) {
         return entity instanceof BladeStandEntity;
     }
 
-    static boolean canBladeUseSlashArts(ItemStack stack) {
+    public static boolean canBladeUseSlashArts(ItemStack stack) {
         if (!isSlashBlade(stack)) {
             return false;
         }
@@ -277,7 +280,7 @@ public final class SlashBladeIaijutsuBridge {
                 && types.contains(SwordType.ENCHANTED);
     }
 
-    static boolean isBladeCurrentlySheathed(LivingEntity entity, ItemStack stack) {
+    public static boolean isBladeCurrentlySheathed(LivingEntity entity, ItemStack stack) {
         if (!isSlashBlade(stack)) {
             return true;
         }
@@ -290,15 +293,6 @@ public final class SlashBladeIaijutsuBridge {
     @Nullable
     static ResourceLocation resolveComboId(ISlashBladeState state, @Nullable LivingEntity entity, boolean readOnly) {
         if (readOnly) {
-            if (entity != null && PEEK_CURRENT_COMBO_STATE_TICKS_MH != null) {
-                try {
-                    Map.Entry<?, ?> entry = (Map.Entry<?, ?>) PEEK_CURRENT_COMBO_STATE_TICKS_MH.invokeExact(state, entity);
-                    if (entry != null && entry.getValue() instanceof ResourceLocation loc) {
-                        return loc;
-                    }
-                } catch (Throwable ignored) {
-                }
-            }
             return state.getComboSeq();
         }
         return entity != null ? state.resolvCurrentComboState(entity) : state.getComboSeq();
@@ -560,14 +554,14 @@ public final class SlashBladeIaijutsuBridge {
         return mult > 1.0001D ? mult : 1.0D;
     }
 
-    static void clearPlayer(UUID uuid) {
+    public static void clearPlayer(UUID uuid) {
         if (uuid != null) {
             PARRY_HOMING_TARGETS.remove(uuid);
             SA_20_DELAYED_DRIVE_ALLOW_UNTIL.remove(uuid);
         }
     }
 
-    static void clearAll() {
+    public static void clearAll() {
         PARRY_HOMING_TARGETS.clear();
         SA_20_DELAYED_DRIVE_ALLOW_UNTIL.clear();
         TRACKED_PROJECTILES.clear();
@@ -657,7 +651,7 @@ public final class SlashBladeIaijutsuBridge {
         return false;
     }
 
-    static void elevateConcentrationToTier(LivingEntity entity, SlashBladeCompat.RankTarget tier, boolean wasFrozen) {
+    static void elevateConcentrationToTier(LivingEntity entity, RankTarget tier, boolean wasFrozen) {
         long now = entity.level().getGameTime();
         entity.getCapability(CapabilityConcentrationRank.RANK_POINT).ifPresent(rank -> {
             long base = readEffectiveConcentrationPoint(rank, now, wasFrozen);
@@ -675,7 +669,7 @@ public final class SlashBladeIaijutsuBridge {
     /**
      * 在拔刀剑 {@code RankPointHandler} 响应 {@code LivingHurtEvent} 扣分之后，恢复基准并按格挡阶位抬升至 SS / SSS（绝不向下覆盖更高评分）。
      */
-    static void restoreAndElevateConcentration(LivingEntity entity, long basePoints, SlashBladeCompat.RankTarget tier) {
+    static void restoreAndElevateConcentration(LivingEntity entity, long basePoints, RankTarget tier) {
         if (basePoints < 0L) {
             return;
         }
@@ -685,7 +679,7 @@ public final class SlashBladeIaijutsuBridge {
     }
 
     static void restoreAndElevateConcentration(IConcentrationRank rank, LivingEntity entity, long now,
-                                               long basePoints, SlashBladeCompat.RankTarget tier) {
+                                               long basePoints, RankTarget tier) {
         long maxCap = rank.getMaxCapacity();
         long clampedBase = Math.max(0L, Math.min(maxCap, basePoints));
         long target = switch (tier) {
@@ -701,8 +695,8 @@ public final class SlashBladeIaijutsuBridge {
     /**
      * 客户端每 tick 分级镜像冻结：S 阶及以内与 3 秒 SS/SSS 保鲜期内冻结，超出保鲜期允许自然回落并在 S 止跌。
      */
-    static boolean tickClientConcentrationFreeze(Player player, boolean shouldFreeze,
-                                                 boolean wasClientFrozen, boolean holdActive) {
+    public static boolean tickClientConcentrationFreeze(Player player, boolean shouldFreeze,
+                                                        boolean wasClientFrozen, boolean holdActive) {
         if (!shouldFreeze || player == null) {
             return false;
         }
@@ -1037,18 +1031,6 @@ public final class SlashBladeIaijutsuBridge {
     }
 
     @Nullable
-    private static MethodHandle resolvePeekCurrentComboStateTicks() {
-        try {
-            return MethodHandles.publicLookup().findVirtual(
-                    ISlashBladeState.class,
-                    "peekCurrentComboStateTicks",
-                    MethodType.methodType(Map.Entry.class, LivingEntity.class));
-        } catch (Throwable ignored) {
-            return null;
-        }
-    }
-
-    @Nullable
     private static Field resolveSchedulerQueueField() {
         try {
             Field f = Scheduler.class.getDeclaredField("queue");
@@ -1077,8 +1059,8 @@ public final class SlashBladeIaijutsuBridge {
         AttackManager.playPiercingSoundAction(wearer);
     }
 
-    static void applyClientComboMotion(Entity entity, String comboId, float saSpeedBonus) {
-        if (!(entity instanceof LivingEntity living)) {
+    public static void applyClientComboMotion(Entity entity, String comboId, float saSpeedBonus) {
+        if (!(entity instanceof LivingEntity living) || comboId == null || comboId.isEmpty()) {
             return;
         }
         ResourceLocation loc = ResourceLocation.tryParse(comboId);
@@ -1109,8 +1091,8 @@ public final class SlashBladeIaijutsuBridge {
         }
     }
 
-    static void tickClientCounterSaSpeeds(Level level) {
-        if (CLIENT_SA_SPEEDS.isEmpty()) {
+    public static void tickClientCounterSaSpeeds(@Nullable Level level) {
+        if (level == null || CLIENT_SA_SPEEDS.isEmpty()) {
             return;
         }
         Iterator<Map.Entry<Integer, ClientSaSpeedTracker>> it = CLIENT_SA_SPEEDS.entrySet().iterator();
@@ -1151,13 +1133,13 @@ public final class SlashBladeIaijutsuBridge {
         }
     }
 
-    static void removeClientSaSpeed(int entityId) {
+    public static void removeClientSaSpeed(int entityId) {
         if (!CLIENT_SA_SPEEDS.isEmpty()) {
             CLIENT_SA_SPEEDS.remove(entityId);
         }
     }
 
-    static void clearClientSaSpeeds() {
+    public static void clearClientSaSpeeds() {
         CLIENT_SA_SPEEDS.clear();
     }
 
@@ -1195,7 +1177,7 @@ public final class SlashBladeIaijutsuBridge {
      * 客户端右键架刀即时打断 SA / 收刀动作：
      * 同步清空客户端连段状态、提速步进跟踪器、{@code UserPoseOverrider} 机身旋转标签与 PlayerAnimator 优先级 0 的拔刀动作层。
      */
-    static void interruptClientComboForGuard(Entity entity) {
+    public static void interruptClientComboForGuard(Entity entity) {
         if (!(entity instanceof LivingEntity living)) {
             return;
         }

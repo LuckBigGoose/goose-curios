@@ -7,7 +7,6 @@ import mods.flammpfeil.slashblade.util.AttackManager;
 import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.entity.Entity;
 import org.spongepowered.asm.mixin.Mixin;
-import org.spongepowered.asm.mixin.Pseudo;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
@@ -16,7 +15,6 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
  * 拦截拔刀剑实体系 SA（幻影剑、剑气 Drive、次元斩、子斩击及调用 {@link AttackManager#doAttackWith} 的附属 SA）伤害派发，
  * 在目标子类 {@code hurt()} 之前压入见切反击 SA 穿透上下文。
  */
-@Pseudo
 @Mixin(value = AttackManager.class, remap = false)
 public abstract class SlashBladeAttackManagerMixin {
 

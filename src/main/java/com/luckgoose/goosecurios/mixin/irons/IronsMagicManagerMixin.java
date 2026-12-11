@@ -8,7 +8,6 @@ import io.redspace.ironsspellbooks.capabilities.magic.MagicManager;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.player.Player;
 import org.spongepowered.asm.mixin.Mixin;
-import org.spongepowered.asm.mixin.Pseudo;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.Redirect;
@@ -21,7 +20,6 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
  *   <li>强行施放冷却中的法术时，将本次赊法前的剩余冷却叠加到新触发的冷却上。</li>
  * </ul>
  */
-@Pseudo
 @Mixin(value = MagicManager.class, remap = false)
 public abstract class IronsMagicManagerMixin {
 

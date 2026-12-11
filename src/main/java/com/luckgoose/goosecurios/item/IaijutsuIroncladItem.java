@@ -1,7 +1,6 @@
 package com.luckgoose.goosecurios.item;
 
 import com.luckgoose.goosecurios.compat.slashblade.IaijutsuIroncladState;
-import com.luckgoose.goosecurios.compat.slashblade.SlashBladeCompat;
 import com.luckgoose.goosecurios.util.ComponentUtils;
 import net.minecraft.ChatFormatting;
 import net.minecraft.network.chat.Component;
@@ -39,7 +38,7 @@ public class IaijutsuIroncladItem extends BaseGooseCurioItem {
 
     private static void requestRefresh(SlotContext context) {
         LivingEntity entity = context.entity();
-        if (entity != null && !entity.level().isClientSide() && SlashBladeCompat.isLoaded()) {
+        if (entity != null && !entity.level().isClientSide()) {
             IaijutsuIroncladState.requestEquipmentRefresh(entity.getUUID());
         }
     }

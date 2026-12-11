@@ -714,7 +714,7 @@ class IaijutsuIroncladTest {
         rank.setLastUpdte(simTime[0]);
         long prePrecise = SlashBladeIaijutsuBridge.readEffectiveConcentrationPoint(rank, simTime[0], true);
         rank.addRankPoint(dummyPlayer, -rank.getUnitCapacity()); // 模拟原版 RankPointHandler -300 -> 1100
-        SlashBladeIaijutsuBridge.restoreAndElevateConcentration(rank, dummyPlayer, simTime[0], prePrecise, SlashBladeCompat.RankTarget.SS);
+        SlashBladeIaijutsuBridge.restoreAndElevateConcentration(rank, dummyPlayer, simTime[0], prePrecise, SlashBladeIaijutsuBridge.RankTarget.SS);
         assertEquals(ssTarget, rank.getRawRankPoint());
         assertEquals(IConcentrationRank.ConcentrationRanks.SS, rank.getRank(simTime[0]));
         assertEquals(simTime[0], rank.getLastRankRise());
@@ -738,16 +738,16 @@ class IaijutsuIroncladTest {
         assertEquals(IConcentrationRank.ConcentrationRanks.S, rank.getRank(simTime[0]));
 
         // 4. 完美格挡直达 SSS(1799)，且已有 SSS 时再触发精准格挡绝不向下覆盖为 SS；未破防普通格挡保分
-        SlashBladeIaijutsuBridge.restoreAndElevateConcentration(rank, dummyPlayer, simTime[0], sCeiling, SlashBladeCompat.RankTarget.SSS);
+        SlashBladeIaijutsuBridge.restoreAndElevateConcentration(rank, dummyPlayer, simTime[0], sCeiling, SlashBladeIaijutsuBridge.RankTarget.SSS);
         assertEquals(sssTarget, rank.getRawRankPoint());
         assertEquals(IConcentrationRank.ConcentrationRanks.SSS, rank.getRank(simTime[0]));
 
-        SlashBladeIaijutsuBridge.restoreAndElevateConcentration(rank, dummyPlayer, simTime[0], sssTarget, SlashBladeCompat.RankTarget.SS);
+        SlashBladeIaijutsuBridge.restoreAndElevateConcentration(rank, dummyPlayer, simTime[0], sssTarget, SlashBladeIaijutsuBridge.RankTarget.SS);
         assertEquals(sssTarget, rank.getRawRankPoint(), "Precise guard must never downgrade existing SSS to SS");
 
         long preNormal = SlashBladeIaijutsuBridge.readEffectiveConcentrationPoint(rank, simTime[0], true);
         rank.addRankPoint(dummyPlayer, -rank.getUnitCapacity()); // 模拟普通格挡吃残伤 -300
-        SlashBladeIaijutsuBridge.restoreAndElevateConcentration(rank, dummyPlayer, simTime[0], preNormal, SlashBladeCompat.RankTarget.PRESERVE);
+        SlashBladeIaijutsuBridge.restoreAndElevateConcentration(rank, dummyPlayer, simTime[0], preNormal, SlashBladeIaijutsuBridge.RankTarget.PRESERVE);
         assertEquals(sssTarget, rank.getRawRankPoint(), "Non-breaking normal guard must preserve rank");
 
         // 保鲜期结束后 SSS 自然衰减至 S(1574) 且心跳保持同步不提前隐藏
@@ -960,11 +960,10 @@ class IaijutsuIroncladTest {
         assertFalse(timerQueue.getEventsIds().contains("chargeSuperSA"));
         assertTrue(timerQueue.getEventsIds().contains("keepMe"));
 
-        // 4. 客户端只读判断绝不调用会修改状态的 resolvCurrentComboState
+        // 4. 客户端只读判断直接读取 getComboSeq，绝不调用会修改状态的 resolvCurrentComboState
         ISlashBladeState bladeState = Mockito.mock(ISlashBladeState.class);
         LivingEntity entity = Mockito.mock(LivingEntity.class);
         ResourceLocation standbyId = new ResourceLocation("slashblade", "standby");
-        Mockito.when(bladeState.peekCurrentComboStateTicks(entity)).thenReturn(java.util.Map.entry(0, standbyId));
         Mockito.when(bladeState.getComboSeq()).thenReturn(standbyId);
         assertEquals(standbyId, SlashBladeIaijutsuBridge.resolveComboId(bladeState, entity, true));
         Mockito.verify(bladeState, Mockito.never()).resolvCurrentComboState(Mockito.any());

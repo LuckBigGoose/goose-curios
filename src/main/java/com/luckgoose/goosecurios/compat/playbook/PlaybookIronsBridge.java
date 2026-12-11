@@ -1,6 +1,6 @@
 package com.luckgoose.goosecurios.compat.playbook;
 
-import com.luckgoose.goosecurios.compat.irons.IronsCompat;
+import com.luckgoose.goosecurios.compat.irons.IronsBookburnerBridge;
 import io.redspace.ironsspellbooks.api.magic.MagicData;
 import io.redspace.ironsspellbooks.api.registry.AttributeRegistry;
 import io.redspace.ironsspellbooks.damage.SpellDamageSource;
@@ -58,7 +58,7 @@ final class PlaybookIronsBridge {
             if (maxMana > 0.0D) {
                 float delta = (float) Math.min(Math.max(0.0D, maxMana - magicData.getMana()), maxMana * manaRestoreRatio);
                 if (delta > 0.0F) {
-                    IronsCompat.restoreManaSafely(player, delta);
+                    IronsBookburnerBridge.restoreMana(player, delta);
                 }
             }
         } catch (Throwable ignored) {

@@ -76,7 +76,7 @@ public class ClientForgeEvents {
             BondWillCloakRenderState.removeEntity(entityId);
             IaijutsuPoseController.removeEntity(entityId);
             IaijutsuParryEchoRenderer.removeEntity(entityId);
-            com.luckgoose.goosecurios.compat.slashblade.SlashBladeCompat.removeClientSaSpeed(entityId);
+            com.luckgoose.goosecurios.compat.slashblade.SlashBladeIaijutsuBridge.removeClientSaSpeed(entityId);
             if (event.getEntity() instanceof net.minecraft.world.entity.player.Player leftPlayer) {
                 PlaybookMaskTransformClient.removePlayer(leftPlayer.getUUID());
                 NineCalamitiesFloatingWandRenderer.removePlayer(leftPlayer.getUUID());
@@ -234,6 +234,8 @@ public class ClientForgeEvents {
         net.minecraft.world.entity.LivingEntity viewer = event.getEntity() != null
                 ? event.getEntity()
                 : Minecraft.getInstance().player;
-        com.luckgoose.goosecurios.compat.irons.IronsCompat.appendBookburnerSpellTooltip(event, viewer);
+        if (com.luckgoose.goosecurios.compat.irons.BookburnerState.isClientLocalEquipped()) {
+            com.luckgoose.goosecurios.compat.irons.IronsBookburnerTooltipHelper.onItemTooltip(event, viewer);
+        }
     }
 }

@@ -74,12 +74,6 @@ public final class NineCalamitiesVolleyManager {
     private static final double BLOCK_RAYCAST_RANGE = 24.0D;
     private static final int CHARGING_USE_DURATION_TICKS = 72000;
 
-    /** Goety 版本兼容句柄（2.5.36.1 无 WandUtil.getStats 与 ISpell.spellCooldown(LivingEntity)，高版本具备）。 */
-    @Nullable
-    private static final MethodHandle WAND_UTIL_GET_STATS_HANDLE = findWandUtilGetStatsHandle();
-    @Nullable
-    private static final MethodHandle SPELL_COOLDOWN_ENTITY_HANDLE = findSpellCooldownEntityHandle();
-
     /**
      * Goety-Revelation / RevelationFix 兼容句柄（{@code GoetyClassNodeProcessor} 在 {@code Phase.BEFORE} 将
      * {@code ISpell.SpellResult} 改写为 {@code EventUtil.redirectSpellResult}，并注入 {@code LivingEntityEC} 禁魔状态）。
@@ -1905,52 +1899,11 @@ public final class NineCalamitiesVolleyManager {
     }
 
     static SpellStat resolveSpellStats(LivingEntity caster, ISpell spell) {
-        if (WAND_UTIL_GET_STATS_HANDLE != null && caster != null && spell != null) {
-            try {
-                SpellStat stat = (SpellStat) WAND_UTIL_GET_STATS_HANDLE.invokeExact(caster, spell);
-                if (stat != null) {
-                    return stat;
-                }
-            } catch (Throwable ignored) {
-            }
-        }
         return spell.defaultStats();
     }
 
     static int resolveSpellCooldown(LivingEntity caster, ISpell spell) {
-        if (SPELL_COOLDOWN_ENTITY_HANDLE != null && caster != null && spell != null) {
-            try {
-                return (int) SPELL_COOLDOWN_ENTITY_HANDLE.invokeExact(spell, caster);
-            } catch (Throwable ignored) {
-            }
-        }
         return spell.spellCooldown();
-    }
-
-    @Nullable
-    private static MethodHandle findWandUtilGetStatsHandle() {
-        try {
-            return MethodHandles.publicLookup().findStatic(
-                    WandUtil.class,
-                    "getStats",
-                    MethodType.methodType(SpellStat.class, LivingEntity.class, ISpell.class)
-            );
-        } catch (Throwable ignored) {
-            return null;
-        }
-    }
-
-    @Nullable
-    private static MethodHandle findSpellCooldownEntityHandle() {
-        try {
-            return MethodHandles.publicLookup().findVirtual(
-                    ISpell.class,
-                    "spellCooldown",
-                    MethodType.methodType(int.class, LivingEntity.class)
-            );
-        } catch (Throwable ignored) {
-            return null;
-        }
     }
 
     @Nullable

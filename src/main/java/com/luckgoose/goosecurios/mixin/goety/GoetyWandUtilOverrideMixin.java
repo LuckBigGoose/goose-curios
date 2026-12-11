@@ -6,7 +6,6 @@ import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.item.ItemStack;
 import org.spongepowered.asm.mixin.Mixin;
-import org.spongepowered.asm.mixin.Pseudo;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
@@ -16,7 +15,6 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
  * 在悬浮副魔杖执行 {@code SpellResult} 期间，使 {@link WandUtil#findWand(LivingEntity)} 返回当前副魔杖，
  * 从而让 {@code WandUtil.findFocus / enchantedFocus / getLevels} 精准读取副魔杖自身的聚晶与附魔，无需篡改玩家手槽。
  */
-@Pseudo
 @Mixin(WandUtil.class)
 public abstract class GoetyWandUtilOverrideMixin {
 

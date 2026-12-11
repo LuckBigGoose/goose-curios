@@ -2,11 +2,11 @@ package com.luckgoose.goosecurios;
 
 import com.luckgoose.goosecurios.advancement.GooseAdvancements;
 import com.luckgoose.goosecurios.compat.irons.BookburnerEventHandler;
-import com.luckgoose.goosecurios.compat.irons.IronsCompat;
+import com.luckgoose.goosecurios.compat.irons.IronsBookburnerBridge;
 import com.luckgoose.goosecurios.compat.playbook.PlaybookEventHandler;
 import com.luckgoose.goosecurios.compat.playbook.PlaybookStyleResolver;
 import com.luckgoose.goosecurios.compat.slashblade.IaijutsuEventHandler;
-import com.luckgoose.goosecurios.compat.slashblade.SlashBladeCompat;
+import com.luckgoose.goosecurios.compat.slashblade.SlashBladeIaijutsuBridge;
 import com.luckgoose.goosecurios.compat.tacz.BondWillTaczEvents;
 import com.luckgoose.goosecurios.compat.tacz.CyberPsychosisTaczEvents;
 import com.luckgoose.goosecurios.config.BondWillConfig;
@@ -105,14 +105,10 @@ public class GooseCuriosMod {
         MinecraftForge.EVENT_BUS.register(new CyberPsychosisTaczEvents());
         MinecraftForge.EVENT_BUS.register(new BondWillTaczEvents());
         MinecraftForge.EVENT_BUS.register(new LovinsWrathEventHandler());
-        if (SlashBladeCompat.isLoaded()) {
-            MinecraftForge.EVENT_BUS.register(new IaijutsuEventHandler());
-            SlashBladeCompat.registerIfLoaded();
-        }
-        if (IronsCompat.isLoaded()) {
-            MinecraftForge.EVENT_BUS.register(new BookburnerEventHandler());
-            IronsCompat.registerIfLoaded();
-        }
+        MinecraftForge.EVENT_BUS.register(new IaijutsuEventHandler());
+        SlashBladeIaijutsuBridge.registerEvents();
+        MinecraftForge.EVENT_BUS.register(new BookburnerEventHandler());
+        IronsBookburnerBridge.registerEvents();
         // 葬仪师的提灯与枪巫的机匣暂未完成，功能代码保持停用（仅保留物品注册、创造标签页展示与饰品佩戴）
         MinecraftForge.EVENT_BUS.register(new PlaybookEventHandler());
         PlaybookStyleResolver.registerModBridges();
@@ -135,7 +131,7 @@ public class GooseCuriosMod {
                 || spec == NineCalamitiesConfig.SPEC
                 || spec == BondWillConfig.SPEC
                 || spec == CyberPsychosisConfig.SPEC);
-        boolean syncBookburner = (spec == BookburnerConfig.SPEC) && IronsCompat.isLoaded();
+        boolean syncBookburner = (spec == BookburnerConfig.SPEC);
         if (!syncCurioParams && !syncBookburner) {
             return;
         }

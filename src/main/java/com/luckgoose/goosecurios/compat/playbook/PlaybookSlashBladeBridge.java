@@ -84,7 +84,7 @@ final class PlaybookSlashBladeBridge {
     private static boolean isSlashBladeAddonNamespace(String ns) {
         return ns.startsWith("slashblade")
                 || "rough_blade".equals(ns)
-                || "legendary_slash".equals(ns)
+                || "ak".equals(ns)
                 || "prinegorerouse".equals(ns)
                 || "cialloblade".equals(ns)
                 || "shizuku".equals(ns)

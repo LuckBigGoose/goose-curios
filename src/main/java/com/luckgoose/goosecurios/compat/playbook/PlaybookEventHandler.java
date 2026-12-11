@@ -2,7 +2,6 @@ package com.luckgoose.goosecurios.compat.playbook;
 
 import com.luckgoose.goosecurios.advancement.GooseAdvancements;
 import com.luckgoose.goosecurios.combat.CombatStyle;
-import com.luckgoose.goosecurios.combat.CombatStyleAvailability;
 import com.luckgoose.goosecurios.init.ModItems;
 import com.luckgoose.goosecurios.network.CurioConfigSyncPacket;
 import com.luckgoose.goosecurios.network.ModNetwork;
@@ -998,7 +997,7 @@ public class PlaybookEventHandler {
     }
 
     private static PlaybookState.Params currentParams() {
-        return PlaybookState.Params.fromConfig(CombatStyleAvailability.activeCount());
+        return PlaybookState.Params.fromConfig();
     }
 
     private static void syncToClient(ServerPlayer player,

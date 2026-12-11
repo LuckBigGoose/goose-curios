@@ -12,7 +12,7 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 /**
- * 拔刀剑软依赖客户端姿态 Mixin（仅在安装 slashblade 时由 GooseCuriosMixinPlugin 启用）：
+ * 拔刀剑客户端姿态 Mixin：
  * 捕获 LayerMainBlade 当前渲染实体与胸腔空间矩阵，同时覆盖第一人称 BladeFirstPersonRender 与第三人称刀模。
  */
 @Mixin(value = LayerMainBlade.class, remap = false)

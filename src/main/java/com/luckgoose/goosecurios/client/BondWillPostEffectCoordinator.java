@@ -9,17 +9,11 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.PostChain;
 import net.minecraft.client.renderer.PostPass;
 import net.minecraft.resources.ResourceLocation;
-import net.minecraftforge.fml.ModList;
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL30;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.lang.invoke.MethodHandle;
-import java.lang.invoke.MethodHandles;
-import java.lang.invoke.MethodType;
-import java.lang.reflect.Field;
-import java.lang.reflect.Method;
 import java.util.EnumMap;
 import java.util.EnumSet;
 import java.util.List;
@@ -67,109 +61,12 @@ public final class BondWillPostEffectCoordinator {
     /** 当前由本协调器挂载到 GameRenderer 上的缓存链；若被外部关闭/替换则视为失效。 */
     private static PostChain attachedChain;
 
-    // Iris / OptiFine API 句柄缓存：避免逐帧 ModList 查询与反射装箱，且实时读取开关状态不引入切换延迟窗口
-    private static byte externalModPresence = -1; // -1=unknown, 0=none, 1=iris/oculus, 2=optifine
-    private static boolean irisReflectionResolved;
-    private static boolean optiFineReflectionResolved;
-    private static MethodHandle irisIsShaderPackInUseHandle;
-    private static MethodHandle optiFineShaderPackLoadedGetter;
-
     private BondWillPostEffectCoordinator() {
     }
 
-    /**
-     * 检测外部第三方光影管线是否处于启用状态（兼容 Oculus/Iris 与 Forge 1.20.1 OptiFine TransformationService）。
-     * 若安装了光影模组但玩家未启用光影包，则仍允许正常渲染顿帧与冲击后处理。
-     */
+    /** 检测 Oculus 光影包是否处于启用状态；未启用光影包时仍允许正常渲染顿帧与冲击后处理。 */
     public static boolean isExternalShaderModLoaded() {
-        byte presence = externalModPresence;
-        if (presence == 0) {
-            return false;
-        }
-        if (presence < 0) {
-            ModList modList = ModList.get();
-            if (modList != null && (modList.isLoaded("oculus") || modList.isLoaded("iris"))) {
-                presence = 1;
-            } else if ((modList != null && modList.isLoaded("optifine")) || isOptiFinePresent()) {
-                presence = 2;
-            } else {
-                presence = 0;
-            }
-            externalModPresence = presence;
-            if (presence == 0) {
-                return false;
-            }
-        }
-        return probeExternalShaderActive(presence);
-    }
-
-    private static boolean probeExternalShaderActive(byte presence) {
-        if (presence == 1) {
-            try {
-                if (!irisReflectionResolved) {
-                    irisReflectionResolved = true;
-                    String[] apiCandidates = {
-                            "net.coderbot.iris.api.v0.IrisApi",
-                            "net.irisshaders.iris.api.v0.IrisApi"
-                    };
-                    MethodHandles.Lookup lookup = MethodHandles.publicLookup();
-                    for (String apiName : apiCandidates) {
-                        try {
-                            Class<?> apiCls = Class.forName(apiName,
-                                    false, BondWillPostEffectCoordinator.class.getClassLoader());
-                            Object apiInstance = apiCls.getMethod("getInstance").invoke(null);
-                            Method m = apiCls.getMethod("isShaderPackInUse");
-                            irisIsShaderPackInUseHandle = lookup.unreflect(m)
-                                    .bindTo(apiInstance)
-                                    .asType(MethodType.methodType(boolean.class));
-                            break;
-                        } catch (Throwable ignored) {
-                        }
-                    }
-                }
-                if (irisIsShaderPackInUseHandle == null) {
-                    return true;
-                }
-                return (boolean) irisIsShaderPackInUseHandle.invokeExact();
-            } catch (Throwable ignored) {
-                return true;
-            }
-        }
-        if (presence == 2) {
-            try {
-                if (!optiFineReflectionResolved) {
-                    optiFineReflectionResolved = true;
-                    Class<?> shadersCls = Class.forName("net.optifine.shaders.Shaders",
-                            false, BondWillPostEffectCoordinator.class.getClassLoader());
-                    Field f = shadersCls.getField("shaderPackLoaded");
-                    optiFineShaderPackLoadedGetter = MethodHandles.publicLookup().unreflectGetter(f)
-                            .asType(MethodType.methodType(boolean.class));
-                }
-                if (optiFineShaderPackLoadedGetter == null) {
-                    return true;
-                }
-                return (boolean) optiFineShaderPackLoadedGetter.invokeExact();
-            } catch (Throwable ignored) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private static boolean isOptiFinePresent() {
-        if (!optiFineReflectionResolved) {
-            optiFineReflectionResolved = true;
-            try {
-                Class<?> shadersCls = Class.forName("net.optifine.shaders.Shaders",
-                        false, BondWillPostEffectCoordinator.class.getClassLoader());
-                Field f = shadersCls.getField("shaderPackLoaded");
-                optiFineShaderPackLoadedGetter = MethodHandles.publicLookup().unreflectGetter(f)
-                        .asType(MethodType.methodType(boolean.class));
-            } catch (Throwable ignored) {
-                optiFineShaderPackLoadedGetter = null;
-            }
-        }
-        return optiFineShaderPackLoadedGetter != null;
+        return PlaybookOculusCompat.isShaderPackActive();
     }
 
     public static void request(Minecraft minecraft, Effect effect) {

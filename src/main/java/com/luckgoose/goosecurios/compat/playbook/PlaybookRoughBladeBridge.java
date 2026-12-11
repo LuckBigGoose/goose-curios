@@ -28,7 +28,7 @@ import java.util.List;
 import java.util.function.Supplier;
 
 /**
- * RoughBlade（兼容 {@code rough_blade} 与 {@code legendary_slash} 两个包名/版本）软桥接类：
+ * 无锋道（{@code rough_blade}）桥接类：
  * 提供剑意恢复/快照，以及寸鞘·明镜见切完美反击 SA 的 SA 2.0 增幅态（{@code boost2/boost3}、震荡波、
  * 技能提示与 {@code OnCharge2} 事件，不触发 4 tick 延迟二次重放）。
  */
@@ -42,10 +42,9 @@ public final class PlaybookRoughBladeBridge {
     public static final float SA_20_SHOCKWAVE_RADIUS = 3.0F;
 
     private static final double FALLBACK_MAX_POWER = 200.0D;
-    private static final String[][] CANDIDATE_BINDINGS = {
-            {"net.exmo.rough_blade", "net.exmo.rough_blade.network.LSVARB", "net.exmo.rough_blade.init.RBAttribute"},
-            {"net.exmo.legendary_slash", "net.exmo.legendary_slash.network.LSVARB", "net.exmo.legendary_slash.init.LSAttribute"}
-    };
+    private static final String BASE_PKG = "net.exmo.rough_blade";
+    private static final String VARB_CLASS = BASE_PKG + ".network.LSVARB";
+    private static final String ATTR_CLASS = BASE_PKG + ".init.RBAttribute";
 
     private static volatile boolean initialized;
     private static volatile boolean available;
@@ -75,13 +74,7 @@ public final class PlaybookRoughBladeBridge {
                 return;
             }
             try {
-                for (String[] binding : CANDIDATE_BINDINGS) {
-                    if (tryBind(binding[0], binding[1], binding[2])) {
-                        available = true;
-                        return;
-                    }
-                }
-                available = false;
+                available = tryBind(BASE_PKG, VARB_CLASS, ATTR_CLASS);
             } finally {
                 initialized = true;
             }
@@ -166,9 +159,7 @@ public final class PlaybookRoughBladeBridge {
         }
     }
 
-    /**
-     * 当前运行环境是否已加载无锋道（{@code rough_blade} / {@code legendary_slash}）。
-     */
+    /** 当前运行环境是否已加载无锋道（{@code rough_blade}）。 */
     public static boolean isAvailable() {
         ensureInit();
         return available;

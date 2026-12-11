@@ -16,7 +16,7 @@ import com.Polarice3.Goety.common.events.spell.CastMagicEvent;
 import com.Polarice3.Goety.common.events.spell.CastingMagicEvent;
 import com.Polarice3.Goety.utils.NoKnockBackDamageSource;
 import com.luckgoose.goosecurios.advancement.GooseAdvancements;
-import com.luckgoose.goosecurios.compat.irons.IronsCompat;
+import com.luckgoose.goosecurios.compat.irons.IronsBookburnerBridge;
 import com.luckgoose.goosecurios.config.NineCalamitiesConfig;
 import com.luckgoose.goosecurios.init.ModItems;
 import com.luckgoose.goosecurios.mixin.LivingEntityAccessor;
@@ -843,28 +843,7 @@ public class NineCalamitiesEventHandler {
      * @return 是否为 Irons Spells 的伤害
      */
     private static boolean isIronsSpellsDamage(DamageSource source) {
-        if (IronsCompat.isLoaded()) {
-            return IronsCompat.isIronsSpellDamage(source);
-        }
-        // 未加载 Iron's Spells 时走纯注册表回退（供无 Iron's Spells 测试或自定义伤害类型兼容）
-        ResourceLocation damageTypeLocation = source.typeHolder() == null ? null
-                : source.typeHolder().unwrapKey()
-                .map(key -> key.location())
-                .orElse(null);
-
-        if (damageTypeLocation != null && "irons_spellbooks".equals(damageTypeLocation.getNamespace())) {
-            return true;
-        }
-
-        Entity directEntity = source.getDirectEntity();
-        if (directEntity != null) {
-            ResourceLocation entityType = BuiltInRegistries.ENTITY_TYPE.getKey(directEntity.getType());
-            if (entityType != null && "irons_spellbooks".equals(entityType.getNamespace())) {
-                return true;
-            }
-        }
-
-        return false;
+        return IronsBookburnerBridge.isIronsSpellDamage(source);
     }
 
     /**

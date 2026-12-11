@@ -5,7 +5,7 @@ import com.luckgoose.goosecurios.compat.slashblade.IaijutsuIroncladState;
 import com.luckgoose.goosecurios.compat.slashblade.IaijutsuIroncladState.GuardGrade;
 import com.luckgoose.goosecurios.compat.slashblade.IaijutsuIroncladState.Phase;
 import com.luckgoose.goosecurios.compat.slashblade.IaijutsuSettings;
-import com.luckgoose.goosecurios.compat.slashblade.SlashBladeCompat;
+import com.luckgoose.goosecurios.compat.slashblade.SlashBladeIaijutsuBridge;
 import com.luckgoose.goosecurios.config.GooseClientConfig;
 import com.luckgoose.goosecurios.network.IaijutsuGuardInputPacket;
 import com.luckgoose.goosecurios.network.IaijutsuSyncPacket;
@@ -145,7 +145,7 @@ public final class IaijutsuClientDisplay {
         return equipped
                 && mc.player != null
                 && mc.player.isAlive()
-                && SlashBladeCompat.isSlashBlade(mc.player.getMainHandItem());
+                && SlashBladeIaijutsuBridge.isSlashBlade(mc.player.getMainHandItem());
     }
 
     public static boolean onClientStartAttack() {
@@ -154,7 +154,7 @@ public final class IaijutsuClientDisplay {
             return false;
         }
         ItemStack mainHand = mc.player.getMainHandItem();
-        if (!SlashBladeCompat.isSlashBlade(mainHand)) {
+        if (!SlashBladeIaijutsuBridge.isSlashBlade(mainHand)) {
             return false;
         }
 
@@ -191,12 +191,12 @@ public final class IaijutsuClientDisplay {
         if (!equipped || mc.player == null || event.getEntity() != mc.player) {
             return;
         }
-        if (event.getHand() == InteractionHand.MAIN_HAND && SlashBladeCompat.isSlashBlade(event.getItemStack())) {
+        if (event.getHand() == InteractionHand.MAIN_HAND && SlashBladeIaijutsuBridge.isSlashBlade(event.getItemStack())) {
             event.setCancellationResult(InteractionResult.CONSUME);
             event.setCanceled(true);
             return;
         }
-        if (event.getHand() == InteractionHand.OFF_HAND && SlashBladeCompat.isSlashBlade(mc.player.getMainHandItem())) {
+        if (event.getHand() == InteractionHand.OFF_HAND && SlashBladeIaijutsuBridge.isSlashBlade(mc.player.getMainHandItem())) {
             event.setCancellationResult(InteractionResult.CONSUME);
             event.setCanceled(true);
         }
@@ -206,7 +206,7 @@ public final class IaijutsuClientDisplay {
         Minecraft mc = Minecraft.getInstance();
         if (equipped && mc.player != null && event.getEntity() == mc.player
                 && !mc.player.isShiftKeyDown()
-                && SlashBladeCompat.isSlashBlade(mc.player.getMainHandItem())) {
+                && SlashBladeIaijutsuBridge.isSlashBlade(mc.player.getMainHandItem())) {
             event.setCancellationResult(InteractionResult.CONSUME);
             event.setCanceled(true);
         }
@@ -216,8 +216,8 @@ public final class IaijutsuClientDisplay {
         Minecraft mc = Minecraft.getInstance();
         if (equipped && mc.player != null && event.getEntity() == mc.player
                 && !mc.player.isShiftKeyDown()
-                && !SlashBladeCompat.isBladeStandEntity(event.getTarget())
-                && SlashBladeCompat.isSlashBlade(mc.player.getMainHandItem())) {
+                && !SlashBladeIaijutsuBridge.isBladeStandEntity(event.getTarget())
+                && SlashBladeIaijutsuBridge.isSlashBlade(mc.player.getMainHandItem())) {
             event.setCancellationResult(InteractionResult.CONSUME);
             event.setCanceled(true);
         }
@@ -542,11 +542,11 @@ public final class IaijutsuClientDisplay {
         }
 
         ItemStack mainHandItem = player.getMainHandItem();
-        boolean nowHoldingBlade = SlashBladeCompat.isSlashBlade(mainHandItem);
+        boolean nowHoldingBlade = SlashBladeIaijutsuBridge.isSlashBlade(mainHandItem);
         holdingBlade = nowHoldingBlade;
         // 纳刀静候期间按服务端同步速率平滑推进本地剑势条（严格钳位于下一整数层之下，留待服务端跨层同步包触发准确弹跳动效）
         if (equipped && nowHoldingBlade && effectivePhase() == Phase.IDLE && guardCooldownTicks <= 0
-                && SlashBladeCompat.isBladeSheathed(player, mainHandItem)) {
+                && SlashBladeIaijutsuBridge.isBladeCurrentlySheathed(player, mainHandItem)) {
             IaijutsuIroncladState.Params clientParams = IaijutsuIroncladState.getClientParams();
             int autoCap = Math.min(maxStacks, clientParams.effectiveAutoPressureCap());
             float gain = (float) (Math.max(0.0D, clientParams.pressurePerSecond()) / 20.0D);
@@ -562,7 +562,7 @@ public final class IaijutsuClientDisplay {
         boolean currentlyGuarding = predictedGuarding || serverPhase == Phase.GUARDING;
         boolean currentlyHoldingStance = currentlyGuarding || holdingCounterGuard;
         boolean aimingBladeStand = mc.hitResult instanceof EntityHitResult entityHit
-                && SlashBladeCompat.isBladeStandEntity(entityHit.getEntity());
+                && SlashBladeIaijutsuBridge.isBladeStandEntity(entityHit.getEntity());
         boolean useDown = canHoldBlade && mc.options.keyUse.isDown() && (currentlyHoldingStance || !aimingBladeStand);
         int currentGuardElapsed = effectiveGuardElapsed();
 
@@ -590,7 +590,7 @@ public final class IaijutsuClientDisplay {
             normalBlockHits = 0;
             guardCooldownTicks = guardCooldownMaxTicks;
             // 右键架刀立即打断正在进行的 SA 动作或收刀后摇，确保无后摇锁死、零延迟举刀
-            SlashBladeCompat.interruptClientComboForGuard(player);
+            SlashBladeIaijutsuBridge.interruptClientComboForGuard(player);
             // 架刀起手弹性弹入 + 完美窗口苍蓝闪边
             hudScale = 0.88F;
             hudScaleVel = 3.2F;
@@ -676,9 +676,9 @@ public final class IaijutsuClientDisplay {
         if (!shouldFreezeRank) {
             rankHoldTicksRemaining = 0;
         }
-        clientRankFrozen = SlashBladeCompat.tickClientConcentrationFreeze(
+        clientRankFrozen = SlashBladeIaijutsuBridge.tickClientConcentrationFreeze(
                 player, shouldFreezeRank, clientRankFrozen, rankHoldTicksRemaining > 0);
-        SlashBladeCompat.tickClientCounterSaSpeeds(mc.level);
+        SlashBladeIaijutsuBridge.tickClientCounterSaSpeeds(mc.level);
     }
 
     static int resolveConfiguredRankHoldTicks(boolean perfect) {

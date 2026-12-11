@@ -1,6 +1,6 @@
 package com.luckgoose.goosecurios.client;
 
-import com.luckgoose.goosecurios.compat.slashblade.SlashBladeCompat;
+import com.luckgoose.goosecurios.compat.slashblade.SlashBladeIaijutsuBridge;
 import com.luckgoose.goosecurios.config.GooseClientConfig;
 import com.luckgoose.goosecurios.init.ModSounds;
 import com.luckgoose.goosecurios.network.IaijutsuFxPacket;
@@ -46,7 +46,7 @@ public final class IaijutsuVfxRenderer {
         IaijutsuHitlagManager.clear();
         IaijutsuCameraMotion.reset();
         IaijutsuPoseController.clear();
-        SlashBladeCompat.clearClientSaSpeeds();
+        SlashBladeIaijutsuBridge.clearClientSaSpeeds();
     }
 
     public static void acceptFx(IaijutsuFxPacket packet) {
@@ -62,7 +62,7 @@ public final class IaijutsuVfxRenderer {
             if (enteringGuard) {
                 Entity actor = mc.level.getEntity(packet.actorEntityId());
                 if (actor != null) {
-                    SlashBladeCompat.interruptClientComboForGuard(actor);
+                    SlashBladeIaijutsuBridge.interruptClientComboForGuard(actor);
                 }
             }
             IaijutsuPoseController.setEntityGuarding(packet.actorEntityId(), enteringGuard);
@@ -193,7 +193,7 @@ public final class IaijutsuVfxRenderer {
         if (!packet.comboId().isEmpty()) {
             Entity actor = mc.level.getEntity(packet.actorEntityId());
             if (actor != null) {
-                SlashBladeCompat.applyClientComboMotion(actor, packet.comboId(), packet.impactPower());
+                SlashBladeIaijutsuBridge.applyClientComboMotion(actor, packet.comboId(), packet.impactPower());
             }
         }
     }

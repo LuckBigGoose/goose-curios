@@ -17,7 +17,6 @@ import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
 import org.spongepowered.asm.mixin.Mixin;
-import org.spongepowered.asm.mixin.Pseudo;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
@@ -33,7 +32,6 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
  *   <li>在 {@code castSpell} 入口兜底校验生命值，并在调用 {@code onCast} 前拦截超距目标/区域锁定类法术及维护调用栈作用域。</li>
  * </ul>
  */
-@Pseudo
 @Mixin(value = AbstractSpell.class, remap = false)
 public abstract class IronsAbstractSpellMixin {
 

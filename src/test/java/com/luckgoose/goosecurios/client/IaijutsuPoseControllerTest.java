@@ -167,7 +167,6 @@ class IaijutsuPoseControllerTest {
             assertNotNull(in, "goose_curios.mixins.json must exist on test classpath");
             String json = new String(in.readAllBytes(), StandardCharsets.UTF_8);
             assertTrue(json.contains("\"slashblade.LayerMainBladeGuardMixin\""));
-            assertTrue(json.contains("\"slashblade.LayerSlashBladeGuardMixin\""));
             assertTrue(json.contains("\"slashblade.BladeRenderStateGuardMixin\""));
             assertTrue(json.contains("\"belatedgift.BelatedGiftBladeRenderMixin\""));
         }

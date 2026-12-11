@@ -14,22 +14,14 @@ import net.minecraft.world.entity.TraceableEntity;
 import net.minecraft.world.entity.projectile.AbstractArrow;
 import net.minecraft.world.entity.projectile.Projectile;
 import net.minecraft.world.item.ItemStack;
-import net.minecraftforge.fml.ModList;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.Optional;
 
 /**
- * 千面戏谱全模组伤害归类器与防逃课一票否决过滤门（严格通过 ModList 软桥接可选模组）。
+ * 千面戏谱全模组伤害归类器与防逃课一票否决过滤门（Yuusha 3 专属：Goety / Iron's / TACZ / SlashBlade / Malum / RoughBlade 均已必装）。
  */
 public final class PlaybookStyleResolver {
-
-    private static final boolean GOETY_LOADED = isModLoaded("goety");
-    private static final boolean IRONS_LOADED = isModLoaded("irons_spellbooks");
-    private static final boolean TACZ_LOADED = isModLoaded("tacz");
-    private static final boolean SLASHBLADE_LOADED = isModLoaded("slashblade");
-    private static final boolean MALUM_LOADED = isModLoaded("malum");
-    private static final boolean ROUGH_BLADE_LOADED = isModLoaded("rough_blade") || isModLoaded("legendary_slash");
 
     public enum Kind {
         /** 彻底排除（自身反噬、召唤兽/女仆、荆棘、本模组其他饰品的链式派生、持续毒火 DoT） */
@@ -62,24 +54,15 @@ public final class PlaybookStyleResolver {
     }
 
     public static void registerModBridges() {
-        if (GOETY_LOADED) {
-            try {
-                PlaybookGoetyBridge.registerEvents();
-            } catch (LinkageError | RuntimeException ignored) {
-            }
-        }
+        PlaybookGoetyBridge.registerEvents();
     }
 
     public static void clearPlayerModState(java.util.UUID playerUuid) {
-        if (GOETY_LOADED) {
-            PlaybookGoetyBridge.clearPlayer(playerUuid);
-        }
+        PlaybookGoetyBridge.clearPlayer(playerUuid);
     }
 
     public static void clearAllModState() {
-        if (GOETY_LOADED) {
-            PlaybookGoetyBridge.clearAll();
-        }
+        PlaybookGoetyBridge.clearAll();
     }
 
     @Nullable
@@ -94,11 +77,9 @@ public final class PlaybookStyleResolver {
         if (direct instanceof ServerPlayer player) {
             return player;
         }
-        if (GOETY_LOADED) {
-            ServerPlayer goetyPlayer = PlaybookGoetyBridge.resolveAttackingPlayer(source);
-            if (goetyPlayer != null) {
-                return goetyPlayer;
-            }
+        ServerPlayer goetyPlayer = PlaybookGoetyBridge.resolveAttackingPlayer(source);
+        if (goetyPlayer != null) {
+            return goetyPlayer;
         }
         if (direct instanceof Projectile projectile
                 && projectile.getOwner() instanceof ServerPlayer player) {
@@ -112,36 +93,27 @@ public final class PlaybookStyleResolver {
     }
 
     public static void restoreIronsFinaleMana(ServerPlayer player, double manaRatio) {
-        if (IRONS_LOADED) {
-            PlaybookIronsBridge.restoreMana(player, manaRatio);
-        }
+        PlaybookIronsBridge.restoreMana(player, manaRatio);
     }
 
     public static void restoreGoetySouls(ServerPlayer player, int amount) {
-        if (GOETY_LOADED) {
-            PlaybookGoetyBridge.restoreSoulEnergy(player, amount);
-        }
+        PlaybookGoetyBridge.restoreSoulEnergy(player, amount);
     }
 
     public static void restoreRoughBladeIntent(ServerPlayer player, double maxRatio) {
-        if (ROUGH_BLADE_LOADED) {
-            PlaybookRoughBladeBridge.restoreSwordIntent(player, maxRatio);
-        }
+        PlaybookRoughBladeBridge.restoreSwordIntent(player, maxRatio);
     }
 
     public static boolean isSlashBladeItem(@Nullable ItemStack stack) {
-        return SLASHBLADE_LOADED && stack != null && !stack.isEmpty()
-                && PlaybookSlashBladeBridge.isSlashBladeItem(stack);
+        return stack != null && !stack.isEmpty() && PlaybookSlashBladeBridge.isSlashBladeItem(stack);
     }
 
     public static boolean isTaczGunItem(@Nullable ItemStack stack) {
-        return TACZ_LOADED && stack != null && !stack.isEmpty()
-                && PlaybookTaczBridge.isTaczGunItem(stack);
+        return stack != null && !stack.isEmpty() && PlaybookTaczBridge.isTaczGunItem(stack);
     }
 
     public static boolean isGoetyWandItem(@Nullable ItemStack stack) {
-        return GOETY_LOADED && stack != null && !stack.isEmpty()
-                && PlaybookGoetyBridge.isGoetyWandItem(stack);
+        return stack != null && !stack.isEmpty() && PlaybookGoetyBridge.isGoetyWandItem(stack);
     }
 
     public static Classification classify(ServerPlayer player,
@@ -163,10 +135,10 @@ public final class PlaybookStyleResolver {
         if (direct instanceof LivingEntity && direct != player) {
             return Classification.EXCLUDED;
         }
-        if (GOETY_LOADED && PlaybookGoetyBridge.isSummonOrOwnedDamage(source)) {
+        if (PlaybookGoetyBridge.isSummonOrOwnedDamage(source)) {
             return Classification.EXCLUDED;
         }
-        if (IRONS_LOADED && PlaybookIronsBridge.isIronsSummon(source)) {
+        if (PlaybookIronsBridge.isIronsSummon(source)) {
             return Classification.EXCLUDED;
         }
 
@@ -185,12 +157,12 @@ public final class PlaybookStyleResolver {
         }
 
         // 1. 火器（TACZ）
-        if (TACZ_LOADED && PlaybookTaczBridge.isTaczDamage(source, damageNs, directEntityNs)) {
+        if (PlaybookTaczBridge.isTaczDamage(source, damageNs, directEntityNs)) {
             return Classification.active(CombatStyle.TACZ);
         }
 
         // 2. 铁咒（铁之咒语及附属）
-        if (IRONS_LOADED && PlaybookIronsBridge.isIronsSpellDamage(source, damageNs)) {
+        if (PlaybookIronsBridge.isIronsSpellDamage(source, damageNs)) {
             return Classification.active(CombatStyle.IRONS_SPELLS);
         }
 
@@ -200,15 +172,14 @@ public final class PlaybookStyleResolver {
         }
 
         // 4. 居合（拔刀剑及其全部附属斩击与幻影剑）
-        if (SLASHBLADE_LOADED
-                && PlaybookSlashBladeBridge.isSlashBladeDamage(
-                        player, source, data, nowTick, target.getId(), consumeMeleeToken, damageNs, directEntityNs)) {
+        if (PlaybookSlashBladeBridge.isSlashBladeDamage(
+                player, source, data, nowTick, target.getId(), consumeMeleeToken, damageNs, directEntityNs)) {
             return Classification.active(CombatStyle.SLASHBLADE);
         }
 
         // 5. 远矢（弓、弩、三叉戟、灾变加特林/肩炮等非魔法物理投射物）与 6a. 灵灾飞镰（Malum 回旋镰投射物归类白刃）
         if (direct instanceof Projectile) {
-            if (MALUM_LOADED && MalumScytheHelper.isScytheProjectile(direct)) {
+            if (MalumScytheHelper.isScytheProjectile(direct)) {
                 return Classification.active(CombatStyle.VANILLA_MELEE);
             }
             if (direct instanceof AbstractArrow arrow) {
@@ -225,7 +196,7 @@ public final class PlaybookStyleResolver {
         //     因此必须同时允许 direct == null 时的灵灾镰刀伤害源进入白刃判定。
         if (direct == player
                 || (direct == null && (source.is(DamageTypes.PLAYER_ATTACK) || isMalumScytheDamage(damageKey)))) {
-            if (SLASHBLADE_LOADED && PlaybookSlashBladeBridge.isHoldingSlashBlade(player)) {
+            if (PlaybookSlashBladeBridge.isHoldingSlashBlade(player)) {
                 // 断刀状态或未持有效攻击凭据的被动追伤不计入有效居合剧目
                 return Classification.PASSIVE;
             }
@@ -278,7 +249,7 @@ public final class PlaybookStyleResolver {
     private static boolean isOccultSpellDamage(ServerPlayer player, DamageSource source, long nowTick,
                                                @Nullable ResourceLocation damageKey,
                                                @Nullable String directEntityNs) {
-        if (GOETY_LOADED && PlaybookGoetyBridge.isGoetySpellDamage(player, source, nowTick, damageKey, directEntityNs)) {
+        if (PlaybookGoetyBridge.isGoetySpellDamage(player, source, nowTick, damageKey, directEntityNs)) {
             return true;
         }
         if (directEntityNs != null && isExtraOccultNamespace(directEntityNs)) {
@@ -295,10 +266,5 @@ public final class PlaybookStyleResolver {
         static boolean isScytheProjectile(Entity entity) {
             return entity instanceof com.sammy.malum.common.entity.scythe.AbstractScytheProjectileEntity;
         }
-    }
-
-    private static boolean isModLoaded(String modId) {
-        ModList list = ModList.get();
-        return list != null && list.isLoaded(modId);
     }
 }

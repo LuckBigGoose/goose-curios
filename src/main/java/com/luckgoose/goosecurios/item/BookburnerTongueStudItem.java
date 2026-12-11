@@ -1,7 +1,6 @@
 package com.luckgoose.goosecurios.item;
 
 import com.luckgoose.goosecurios.compat.irons.BookburnerState;
-import com.luckgoose.goosecurios.compat.irons.IronsCompat;
 import com.luckgoose.goosecurios.util.ComponentUtils;
 import net.minecraft.ChatFormatting;
 import net.minecraft.network.chat.Component;
@@ -32,7 +31,7 @@ public class BookburnerTongueStudItem extends BaseGooseCurioItem {
     }
 
     private static void requestRefresh(SlotContext context) {
-        if (context.entity() instanceof ServerPlayer player && IronsCompat.isLoaded()) {
+        if (context.entity() instanceof ServerPlayer player) {
             BookburnerState.requestEquipmentRefresh(player.getUUID());
         }
     }

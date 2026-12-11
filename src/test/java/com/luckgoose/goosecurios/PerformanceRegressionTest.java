@@ -17,7 +17,7 @@ import com.luckgoose.goosecurios.compat.playbook.PlaybookStyleResolver;
 import com.luckgoose.goosecurios.compat.playbook.PlaybookState;
 import com.luckgoose.goosecurios.compat.slashblade.IaijutsuIroncladState;
 import com.luckgoose.goosecurios.compat.slashblade.IaijutsuPenetrationHandler;
-import com.luckgoose.goosecurios.compat.slashblade.SlashBladeCompat;
+import com.luckgoose.goosecurios.compat.slashblade.SlashBladeIaijutsuBridge;
 import com.luckgoose.goosecurios.compat.tacz.BondWillState;
 import com.luckgoose.goosecurios.compat.tacz.CyberPsychosisState;
 import com.luckgoose.goosecurios.compat.tacz.bondwill.BondWillSettings;
@@ -135,7 +135,7 @@ class PerformanceRegressionTest {
         BondWillState.clearAll();
         CyberPsychosisState.clearAll();
         IaijutsuIroncladState.clearAll();
-        SlashBladeCompat.clearAll();
+        SlashBladeIaijutsuBridge.clearAll();
         IaijutsuPoseController.clear();
         IaijutsuCameraMotion.reset();
         PlaybookMaskTransformClient.clear();

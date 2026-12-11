@@ -9,7 +9,6 @@ import io.redspace.ironsspellbooks.util.TooltipsUtils;
 import net.minecraft.network.chat.MutableComponent;
 import net.minecraft.world.entity.LivingEntity;
 import org.spongepowered.asm.mixin.Mixin;
-import org.spongepowered.asm.mixin.Pseudo;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Redirect;
 
@@ -20,7 +19,6 @@ import org.spongepowered.asm.mixin.injection.Redirect;
  * 仅使用不绑定外层方法参数列表的 {@code @Redirect}，避免在不同版本 Iron's Spells（3.1.x / 3.4.x / 3.15+）
  * 变更 {@code formatActiveSpellTooltip} / {@code formatScrollTooltip} 签名时触发 {@code InvalidInjectionException}。
  */
-@Pseudo
 @Mixin(value = TooltipsUtils.class, remap = false)
 public abstract class IronsTooltipsUtilsMixin {
 

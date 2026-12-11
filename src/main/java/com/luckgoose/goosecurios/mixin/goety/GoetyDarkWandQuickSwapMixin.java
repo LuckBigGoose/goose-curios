@@ -23,7 +23,6 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.context.UseOnContext;
 import net.minecraft.world.level.Level;
 import org.spongepowered.asm.mixin.Mixin;
-import org.spongepowered.asm.mixin.Pseudo;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.Redirect;
@@ -37,7 +36,6 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
  *   <li>【九魔·九厄 · 浮杖共释】主手施法时合并计算本次最高吟唱时间（含主手），吟唱/引导与完成时同步驱动快捷栏唯一悬浮副魔杖一同释放。</li>
  * </ol>
  */
-@Pseudo
 @Mixin(DarkWand.class)
 public abstract class GoetyDarkWandQuickSwapMixin {
 

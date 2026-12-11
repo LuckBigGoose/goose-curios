@@ -2,7 +2,7 @@ package com.luckgoose.goosecurios.event;
 
 import com.luckgoose.goosecurios.advancement.GooseAdvancements;
 import com.luckgoose.goosecurios.command.LovinsWrathCommands;
-import com.luckgoose.goosecurios.compat.irons.IronsCompat;
+import com.luckgoose.goosecurios.compat.irons.IronsBookburnerBridge;
 import com.luckgoose.goosecurios.config.LovinsWrathConfig;
 import com.luckgoose.goosecurios.data.LovinsWrathProgressSync;
 import com.luckgoose.goosecurios.data.LovinsWrathSavedData;
@@ -62,7 +62,6 @@ import java.util.UUID;
  * <p>负责饰品互斥、护甲禁止、武器白名单、反伤和击杀成长。
  */
 public class LovinsWrathEventHandler {
-    private static final String IRONS_SPELLBOOKS_NAMESPACE = "irons_spellbooks";
     private static final String DAMAGE_LOCK_MESSAGE_COOLDOWN = "goose_curios.lovins_wrath.damage_lock_cooldown";
     private static final long DAMAGE_LOCK_MESSAGE_COOLDOWN_TICKS = 20L * 3L;
     private static final int DAMAGE_LOCK_MESSAGE_DURATION_TICKS = 30;
@@ -480,24 +479,7 @@ public class LovinsWrathEventHandler {
     }
 
     private static boolean isIronsSpellsDamage(DamageSource source) {
-        if (IronsCompat.isLoaded()) {
-            return IronsCompat.isIronsSpellDamage(source);
-        }
-        ResourceLocation damageTypeLocation = source.typeHolder() == null ? null
-                : source.typeHolder().unwrapKey()
-                .map(key -> key.location())
-                .orElse(null);
-        if (damageTypeLocation != null && IRONS_SPELLBOOKS_NAMESPACE.equals(damageTypeLocation.getNamespace())) {
-            return true;
-        }
-
-        Entity directEntity = source.getDirectEntity();
-        if (directEntity == null) {
-            return false;
-        }
-
-        ResourceLocation entityType = BuiltInRegistries.ENTITY_TYPE.getKey(directEntity.getType());
-        return entityType != null && IRONS_SPELLBOOKS_NAMESPACE.equals(entityType.getNamespace());
+        return IronsBookburnerBridge.isIronsSpellDamage(source);
     }
 
     private static void reflectDamage(Player attacker, float amount) {

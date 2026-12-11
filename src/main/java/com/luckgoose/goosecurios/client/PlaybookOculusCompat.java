@@ -10,17 +10,12 @@ import java.lang.invoke.MethodType;
 import java.lang.reflect.Method;
 
 /**
- * Oculus / Iris 光影运行态探测助手（供千面戏谱残影与水平切片撕裂特效做光影管线隔离）。
- *
- * <p>严格区分真正的光影模组（Oculus / Iris）与纯渲染优化模组（Embeddium / Rubidium），
- * 并以静态 {@link MethodHandle} 直接查询光影启用态，避免仅装 Embeddium 时误触发 FBO 深度拷回与高频反射。
+ * Oculus 光影运行态探测助手（Yuusha 3 专用：仅对接 {@code oculus-1.8.0} 的 {@code net.irisshaders.iris.api.v0.IrisApi}）。
  */
 @OnlyIn(Dist.CLIENT)
 public final class PlaybookOculusCompat {
 
-    /** 仅当真正安装了 Oculus / Iris 光影模组时为 true。 */
     public static final boolean OCULUS_LOADED;
-    /** 兼容旧调用点：等同于 {@link #OCULUS_LOADED}（纯 Embeddium/Rubidium 不再误判为 Oculus 光影管线）。 */
     public static final boolean LOADED;
 
     private static final MethodHandle MH_SHADER_PACK_IN_USE;
@@ -28,29 +23,19 @@ public final class PlaybookOculusCompat {
 
     static {
         ModList list = ModList.get();
-        boolean oculus = list != null && (list.isLoaded("oculus") || list.isLoaded("iris"));
+        boolean oculus = list != null && list.isLoaded("oculus");
         MethodHandle inUse = null;
         MethodHandle shadow = null;
         if (oculus) {
-            MethodHandles.Lookup lookup = MethodHandles.publicLookup();
-            String[] candidates = {
-                    "net.coderbot.iris.api.v0.IrisApi",
-                    "net.irisshaders.iris.api.v0.IrisApi"
-            };
-            for (String clsName : candidates) {
-                try {
-                    Class<?> cls = Class.forName(clsName);
-                    Object api = cls.getMethod("getInstance").invoke(null);
-                    Method mInUse = cls.getMethod("isShaderPackInUse");
-                    inUse = lookup.unreflect(mInUse).bindTo(api).asType(MethodType.methodType(boolean.class));
-                    try {
-                        Method mShadow = cls.getMethod("isRenderingShadowPass");
-                        shadow = lookup.unreflect(mShadow).bindTo(api).asType(MethodType.methodType(boolean.class));
-                    } catch (NoSuchMethodException ignored) {
-                    }
-                    break;
-                } catch (Throwable ignored) {
-                }
+            try {
+                MethodHandles.Lookup lookup = MethodHandles.publicLookup();
+                Class<?> cls = Class.forName("net.irisshaders.iris.api.v0.IrisApi");
+                Object api = cls.getMethod("getInstance").invoke(null);
+                Method mInUse = cls.getMethod("isShaderPackInUse");
+                inUse = lookup.unreflect(mInUse).bindTo(api).asType(MethodType.methodType(boolean.class));
+                Method mShadow = cls.getMethod("isRenderingShadowPass");
+                shadow = lookup.unreflect(mShadow).bindTo(api).asType(MethodType.methodType(boolean.class));
+            } catch (Throwable ignored) {
             }
         }
         OCULUS_LOADED = oculus;

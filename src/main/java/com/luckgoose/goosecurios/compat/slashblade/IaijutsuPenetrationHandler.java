@@ -346,7 +346,7 @@ public final class IaijutsuPenetrationHandler {
             return true;
         }
         boolean hasExecuting = IaijutsuIroncladState.hasAnyActiveExecutingSa();
-        boolean hasEntities = SlashBladeCompat.hasActiveCounterSaEntities();
+        boolean hasEntities = SlashBladeIaijutsuBridge.hasActiveCounterSaEntities();
         if (!hasExecuting && !hasEntities) {
             return testPolicyOverride != null && source != null && EntityPersistentDataPeek.peek(source.getDirectEntity()) != null;
         }
@@ -426,10 +426,6 @@ public final class IaijutsuPenetrationHandler {
             return compiled.matches(typeId);
         }
         return IaijutsuIroncladConfig.matchesEntityRule(typeId, policy.preserveResistanceEntities());
-    }
-
-    private static boolean isBackendActive() {
-        return testGradeResolver != null || SlashBladeCompat.isLoaded();
     }
 
     public static void onTotemCheckHead() {
@@ -544,7 +540,7 @@ public final class IaijutsuPenetrationHandler {
             GuardGrade g = override.apply(source);
             return g != null ? g : GuardGrade.NONE;
         }
-        return SlashBladeCompat.resolveCounterSaGrade(source);
+        return SlashBladeIaijutsuBridge.resolveCounterSaGrade(source);
     }
 
     @Nullable
@@ -704,7 +700,7 @@ public final class IaijutsuPenetrationHandler {
 
     /** 合并 Mixin 入口的阶位解析与策略判定，避免 AttackManager 路径重复调用 resolveGrade()。 */
     public static GuardGrade resolveActiveCounterGrade(@Nullable Entity target, @Nullable DamageSource source) {
-        if (!isBackendActive() || !canPossiblyBeCounterSource(source) || target == null || source == null
+        if (!canPossiblyBeCounterSource(source) || target == null || source == null
                 || target.level() == null || target.level().isClientSide()) {
             return GuardGrade.NONE;
         }
@@ -748,7 +744,7 @@ public final class IaijutsuPenetrationHandler {
      * </ol>
      */
     public static boolean dispatchHurt(Entity rawTarget, DamageSource source, float rawAmount) {
-        if (!isBackendActive() || !canPossiblyBeCounterSource(source) || rawTarget == null || source == null
+        if (!canPossiblyBeCounterSource(source) || rawTarget == null || source == null
                 || rawTarget.level() == null || rawTarget.level().isClientSide()) {
             return rawTarget != null && rawTarget.hurt(source, rawAmount);
         }
@@ -973,7 +969,7 @@ public final class IaijutsuPenetrationHandler {
     // ==================== LivingEntity.hurt / actuallyHurt 生命周期钩子 ====================
 
     public static void onLivingHurtHead(LivingEntity target, DamageSource source, float amount) {
-        if (!canPossiblyBeCounterSource(source) || !isBackendActive() || target == null || source == null
+        if (!canPossiblyBeCounterSource(source) || target == null || source == null
                 || target.level().isClientSide()
                 || !target.isAlive() || source.getEntity() == target
                 || resolveAttackerEntity(source) == target || !Float.isFinite(amount) || amount <= 0.0F) {
@@ -1097,7 +1093,7 @@ public final class IaijutsuPenetrationHandler {
         if (target == null || target.level() == null || target.level().isClientSide()) {
             return;
         }
-        if (!isBackendActive() || source == null) {
+        if (source == null) {
             pushNoOpMagicSwapIfNested(target);
             return;
         }
@@ -1304,7 +1300,7 @@ public final class IaijutsuPenetrationHandler {
      * 绝不注入 {@link DamageTypeTags#BYPASSES_RESISTANCE} 或 {@link DamageTypeTags#BYPASSES_EFFECTS}，以免绕过常驻星灵之力与星裂！
      */
     public static boolean shouldInjectDamageTag(DamageSource source, @Nullable TagKey<DamageType> tag) {
-        if (activeHurtFrames == 0 || !isOwnerThread() || !isBackendActive() || source == null || tag == null) {
+        if (activeHurtFrames == 0 || !isOwnerThread() || source == null || tag == null) {
             return false;
         }
         if (activeTotemChecks > 0 || ACTIVE_FRAMES.isEmpty()) {
@@ -1411,7 +1407,7 @@ public final class IaijutsuPenetrationHandler {
                 || player.level() == null || player.level().isClientSide()) {
             return;
         }
-        if (!isBackendActive() || rawTarget == null || !rawTarget.isAttackable()) {
+        if (rawTarget == null || !rawTarget.isAttackable()) {
             pushNoOpPlayerAttackIfNested(serverPlayer, rawTarget);
             return;
         }
@@ -1432,8 +1428,8 @@ public final class IaijutsuPenetrationHandler {
             return;
         }
         boolean saAuth = data.isExecutingSaAuthorized();
-        if (!SlashBladeCompat.isAuthorizedCounterAttack(serverPlayer, saAuth)
-                && (wearer == serverPlayer || !SlashBladeCompat.isAuthorizedCounterAttack(wearer, saAuth))) {
+        if (!SlashBladeIaijutsuBridge.isAuthorizedCounterAttack(serverPlayer, saAuth)
+                && (wearer == serverPlayer || !SlashBladeIaijutsuBridge.isAuthorizedCounterAttack(wearer, saAuth))) {
             pushNoOpPlayerAttackIfNested(serverPlayer, rawTarget);
             return;
         }
@@ -1594,7 +1590,7 @@ public final class IaijutsuPenetrationHandler {
     // ==================== Goety 使徒（Apostle）moddedInvul 协调 ====================
 
     public static boolean shouldBypassGoetyApostleInvul(LivingEntity apostle, DamageSource source) {
-        if (!canPossiblyBeCounterSource(source) || !isBackendActive() || apostle == null || source == null
+        if (!canPossiblyBeCounterSource(source) || apostle == null || source == null
                 || (apostle.level() != null && apostle.level().isClientSide())) {
             return false;
         }
@@ -1701,7 +1697,7 @@ public final class IaijutsuPenetrationHandler {
     private static boolean evaluateTieredFlag(@Nullable DamageSource source,
                                               boolean requireFullTier,
                                               java.util.function.Predicate<PenetrationPolicy> featureCheck) {
-        if (!canPossiblyBeCounterSource(source) || !isBackendActive() || source == null) {
+        if (!canPossiblyBeCounterSource(source) || source == null) {
             return false;
         }
         HurtFrame frame = findMatchingFrameBySource(source);

@@ -1,6 +1,5 @@
 package com.luckgoose.goosecurios.network;
 
-import com.luckgoose.goosecurios.combat.CombatStyleAvailability;
 import com.luckgoose.goosecurios.compat.playbook.PlaybookState;
 import com.luckgoose.goosecurios.compat.slashblade.IaijutsuIroncladState;
 import com.luckgoose.goosecurios.config.BondWillConfig;
@@ -39,7 +38,7 @@ public record CurioConfigSyncPacket(
     public static CurioConfigSyncPacket fromServerConfig() {
         return new CurioConfigSyncPacket(
                 IaijutsuIroncladState.Params.fromConfig(),
-                PlaybookState.Params.fromConfig(CombatStyleAvailability.activeCount()),
+                PlaybookState.Params.fromConfig(),
                 NineCalamitiesConfig.Params.fromConfig(),
                 BondWillConfig.Params.fromConfig(),
                 CyberPsychosisConfig.Params.fromConfig()

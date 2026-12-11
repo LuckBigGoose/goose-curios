@@ -1,6 +1,6 @@
 package com.luckgoose.goosecurios.client;
 
-import com.luckgoose.goosecurios.compat.slashblade.SlashBladeCompat;
+import com.luckgoose.goosecurios.compat.slashblade.SlashBladeIaijutsuBridge;
 import com.mojang.blaze3d.vertex.PoseStack;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.model.HumanoidModel;
@@ -491,7 +491,7 @@ public final class IaijutsuPoseController {
             return false;
         }
         ItemStack mainHand = entity.getMainHandItem();
-        if (!SlashBladeCompat.isSlashBlade(mainHand) || !SlashBladeCompat.isBladeSheathed(entity, mainHand)) {
+        if (!SlashBladeIaijutsuBridge.isSlashBlade(mainHand) || !SlashBladeIaijutsuBridge.isBladeCurrentlySheathed(entity, mainHand)) {
             return false;
         }
         PoseSample sample = samplePose(entity.getId(), tracker, System.currentTimeMillis());
@@ -510,7 +510,7 @@ public final class IaijutsuPoseController {
             return;
         }
         ItemStack mainHand = entity.getMainHandItem();
-        if (!SlashBladeCompat.isSlashBlade(mainHand) || !SlashBladeCompat.isBladeSheathed(entity, mainHand)) {
+        if (!SlashBladeIaijutsuBridge.isSlashBlade(mainHand) || !SlashBladeIaijutsuBridge.isBladeCurrentlySheathed(entity, mainHand)) {
             return;
         }
         PoseSample sample = samplePose(entity.getId(), tracker, System.currentTimeMillis());
@@ -681,7 +681,7 @@ public final class IaijutsuPoseController {
             return false;
         }
         // 一旦进入 SA 等真实拔刀动作（comboSeq != NONE / STANDBY），立即 100% 交还拔刀剑原生 MMD 骨骼动画
-        if (!SlashBladeCompat.isBladeSheathed(entity, stack)) {
+        if (!SlashBladeIaijutsuBridge.isBladeCurrentlySheathed(entity, stack)) {
             return false;
         }
         PoseSample sample = samplePose(entity.getId(), tracker, nowMs);

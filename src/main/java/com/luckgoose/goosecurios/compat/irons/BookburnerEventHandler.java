@@ -93,13 +93,13 @@ public class BookburnerEventHandler {
     public void onPlayerLogout(PlayerEvent.PlayerLoggedOutEvent event) {
         UUID uuid = event.getEntity().getUUID();
         BookburnerState.clearPlayer(uuid);
-        IronsCompat.clearPlayerState(uuid);
+        IronsBookburnerBridge.clearPlayerState(uuid);
     }
 
     @SubscribeEvent
     public void onServerStopped(ServerStoppedEvent event) {
         BookburnerState.clearAll();
-        IronsCompat.clearAllRuntimeState();
+        IronsBookburnerBridge.clearAllRuntimeState();
         POINT_BLANK_MARKS.clear();
         serverTickPruneCounter = 0;
     }

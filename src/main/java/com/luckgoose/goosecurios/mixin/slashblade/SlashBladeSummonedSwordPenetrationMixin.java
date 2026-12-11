@@ -5,7 +5,6 @@ import mods.flammpfeil.slashblade.entity.EntityAbstractSummonedSword;
 import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.entity.Entity;
 import org.spongepowered.asm.mixin.Mixin;
-import org.spongepowered.asm.mixin.Pseudo;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.ModifyArg;
 import org.spongepowered.asm.mixin.injection.Redirect;
@@ -19,7 +18,6 @@ import org.spongepowered.asm.mixin.injection.Redirect;
  *       避免负伤害或 {@code Mth.ceil(this.getDamage())} 整型溢出导致 {@code Bound must be positive} 崩服。</li>
  * </ul>
  */
-@Pseudo
 @Mixin(EntityAbstractSummonedSword.class)
 public abstract class SlashBladeSummonedSwordPenetrationMixin {
 

@@ -51,12 +51,11 @@ class LovinsWrathDamageAndMessageTest {
         DamageSource normalSource = mock(DamageSource.class);
         try (var config = mockStatic(LovinsWrathConfig.class);
              var rules = mockStatic(LovinsWrathRules.class);
-             var irons = mockStatic(com.luckgoose.goosecurios.compat.irons.IronsCompat.class)) {
+             var irons = mockStatic(com.luckgoose.goosecurios.compat.irons.IronsBookburnerBridge.class)) {
             rules.when(() -> LovinsWrathRules.isAllowedWeapon(allowed)).thenReturn(true);
             rules.when(() -> LovinsWrathRules.isAllowedWeapon(disallowed)).thenReturn(false);
-            irons.when(com.luckgoose.goosecurios.compat.irons.IronsCompat::isLoaded).thenReturn(true);
-            irons.when(() -> com.luckgoose.goosecurios.compat.irons.IronsCompat.isIronsSpellDamage(spellSource)).thenReturn(true);
-            irons.when(() -> com.luckgoose.goosecurios.compat.irons.IronsCompat.isIronsSpellDamage(normalSource)).thenReturn(false);
+            irons.when(() -> com.luckgoose.goosecurios.compat.irons.IronsBookburnerBridge.isIronsSpellDamage(spellSource)).thenReturn(true);
+            irons.when(() -> com.luckgoose.goosecurios.compat.irons.IronsBookburnerBridge.isIronsSpellDamage(normalSource)).thenReturn(false);
 
             config.when(LovinsWrathConfig::blockIronsSpellsDamage).thenReturn(false);
             when(attacker.getMainHandItem()).thenReturn(allowed);

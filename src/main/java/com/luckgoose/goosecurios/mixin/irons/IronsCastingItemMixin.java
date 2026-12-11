@@ -10,14 +10,12 @@ import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.level.Level;
 import org.spongepowered.asm.mixin.Mixin;
-import org.spongepowered.asm.mixin.Pseudo;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Redirect;
 
 /**
  * 客户端法杖/施法物品冷却放行：允许佩戴焚书者的舌钉时右键直接使用仍在冷却中的法术。
  */
-@Pseudo
 @Mixin(CastingItem.class)
 public abstract class IronsCastingItemMixin {
 

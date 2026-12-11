@@ -1,7 +1,6 @@
 {
   "required": false,
   "package": "com.luckgoose.goosecurios.mixin",
-  "plugin": "com.luckgoose.goosecurios.mixin.GooseCuriosMixinPlugin",
   "compatibilityLevel": "JAVA_17",
   "refmap": "goose_curios.refmap.json",
   "mixins": [
@@ -30,7 +29,6 @@
     "irons.IronsAbstractSpellMixin",
     "irons.IronsMagicDataMixin",
     "irons.IronsMagicManagerMixin",
-    "malum.MalumIronsSpellsCompatMixin",
     "goety.GoetyAbstractBeamSecondaryMixin",
     "goety.GoetyApostlePenetrationMixin",
     "goety.GoetyDarkWandQuickSwapMixin",
@@ -48,7 +46,6 @@
     "irons.IronsTooltipsUtilsMixin",
     "irons.IronsCastingItemMixin",
     "slashblade.LayerMainBladeGuardMixin",
-    "slashblade.LayerSlashBladeGuardMixin",
     "slashblade.BladeRenderStateGuardMixin",
     "belatedgift.BelatedGiftBladeRenderMixin",
     "client.IaijutsuClientInputMixin",

@@ -10,7 +10,6 @@ import com.luckgoose.goosecurios.client.CrosshairHudLayout;
 import com.luckgoose.goosecurios.client.PlaybookMaskModels;
 import com.luckgoose.goosecurios.client.PlaybookMaskTransformClient;
 import com.luckgoose.goosecurios.combat.CombatStyle;
-import com.luckgoose.goosecurios.combat.CombatStyleAvailability;
 import com.luckgoose.goosecurios.compat.playbook.PlaybookState.Params;
 import com.luckgoose.goosecurios.compat.playbook.PlaybookState.PlayerData;
 import com.luckgoose.goosecurios.compat.playbook.PlaybookState.Tier;
@@ -249,10 +248,6 @@ class ThousandMasksPlaybookTest {
         assertTrue(data.consumeValidMeleeSwing(101L, 99)); // Works even if primary target dodged and cleave hit #99
         assertFalse(data.consumeValidMeleeSwing(101L, 5)); // Single-use token blocks passive Moonstone procs
 
-        // Available style fallback clamp
-        assertEquals(2, CombatStyleAvailability.resolveEffectiveFinaleTarget(4, 2));
-        assertEquals(4, CombatStyleAvailability.resolveEffectiveFinaleTarget(4, 6));
-
         // Idle decay steps down after 160 ticks every 40 ticks
         PlaybookState.onActiveHit(data, CombatStyle.TACZ, 100.0F, 1000.0F, 1, 200L, params);
         PlaybookState.onActiveHit(data, CombatStyle.SLASHBLADE, 100.0F, 1000.0F, 1, 210L, params);
@@ -414,7 +409,7 @@ class ThousandMasksPlaybookTest {
 
         // Issue 11: Playbook config cache invalidation works cleanly when unloaded
         PlaybookState.invalidateConfigCache();
-        assertEquals(Params.defaults(), Params.fromConfig(4));
+        assertEquals(Params.defaults(), Params.fromConfig());
     }
 
     @Test
