@@ -257,6 +257,14 @@ class Yuusha3AuditFixesTest {
         JsonObject en = GsonHelper.parse(Files.readString(langDir.resolve("en_us.json")));
         assertEquals(zh.keySet(), en.keySet(), "zh_cn and en_us must contain identical keys");
 
+        for (String key : zh.keySet()) {
+            String zhVal = zh.get(key).getAsString();
+            String enVal = en.get(key).getAsString();
+            assertFalse(zhVal.isBlank(), "Blank zh_cn key: " + key);
+            assertFalse(enVal.isBlank(), "Blank en_us key: " + key);
+            assertEquals(zhVal.split("%s", -1).length, enVal.split("%s", -1).length,
+                    "Placeholder count mismatch for " + key);
+        }
         String[] keys = {
                 "tooltip.goose_curios.wip",
                 "tooltip.goose_curios.cyber_psychosis.effect.4",
@@ -267,9 +275,6 @@ class Yuusha3AuditFixesTest {
         for (String key : keys) {
             assertTrue(zh.has(key), "Missing zh_cn key: " + key);
             assertTrue(en.has(key), "Missing en_us key: " + key);
-            assertEquals(zh.get(key).getAsString().split("%s", -1).length,
-                    en.get(key).getAsString().split("%s", -1).length,
-                    "Placeholder count mismatch for " + key);
         }
     }
 

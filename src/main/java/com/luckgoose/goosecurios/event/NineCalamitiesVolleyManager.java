@@ -93,12 +93,6 @@ public final class NineCalamitiesVolleyManager {
     @Nullable
     private static final MethodHandle REVELATIONFIX_BAN_SPELLING_GETTER = findRevelationFixBanSpellingGetter();
 
-    /** 记录是否已有精准的 {@code SpellResult / EventUtil.redirectSpellResult} {@code @Redirect} 接管过主手施法。 */
-    private static volatile boolean mainSpellResultRedirectObserved;
-
-    /** 兜底防线：当其他未知字节码处理器改写 {@code ISpell.SpellResult} 时，在 {@code MagicResults} 头/尾安全补标主手已释放。 */
-    private static final ThreadLocal<Boolean> MAGIC_RESULTS_FALLBACK_ELIGIBLE = new ThreadLocal<>();
-
     /** 缓存每个法术类是否重写了 {@code useSpell}，避免 95% 普通法术在吟唱期产生额外开销。 */
     private static final ClassValue<Boolean> OVERRIDES_USE_SPELL = new ClassValue<>() {
         @Override
@@ -587,56 +581,6 @@ public final class NineCalamitiesVolleyManager {
         Player player = entity instanceof Player p ? p : null;
         if (session != null && session.matchesMainWand(player, stack)) {
             session.mainSpellFired = true;
-        }
-    }
-
-    /** 标记已观察到精准的 {@code @Redirect} 接管主手 {@code SpellResult}，关闭兜底路径以免重复开销。 */
-    public static void markMainSpellResultRedirectObserved() {
-        if (!mainSpellResultRedirectObserved) {
-            mainSpellResultRedirectObserved = true;
-            MAGIC_RESULTS_FALLBACK_ELIGIBLE.remove();
-        }
-    }
-
-    /**
-     * 兜底入口（仅在尚未观察到任何 {@code SpellResult @Redirect} 生效且存在活跃联合会话时执行）：
-     * 在 {@code DarkWand.MagicResults} 扣除灵魂前检查主手是否具备释放条件，供 {@link #onMagicResultsReturn} 补标。
-     */
-    public static void onMagicResultsHead(IWand wand, ItemStack stack, Level level,
-                                          LivingEntity entity, @Nullable ISpell spell) {
-        if (mainSpellResultRedirectObserved || level == null || level.isClientSide()
-                || isSecondaryCasting() || ACTIVE_SESSIONS.isEmpty()) {
-            return;
-        }
-        if (!(entity instanceof ServerPlayer sp) || spell == null || stack == null || stack.getTag() == null) {
-            MAGIC_RESULTS_FALLBACK_ELIGIBLE.remove();
-            return;
-        }
-        CastSession session = ACTIVE_SESSIONS.get(sp.getUUID());
-        if (session == null || session.mainSpellFired || !session.matchesMainWand(sp, stack)) {
-            MAGIC_RESULTS_FALLBACK_ELIGIBLE.remove();
-            return;
-        }
-        boolean canFire = !isSilencedByRevelationFix(sp)
-                && (sp.isCreative() || SEHelper.getSoulsAmount(sp, wand.SoulUse(sp, stack)));
-        if (canFire) {
-            MAGIC_RESULTS_FALLBACK_ELIGIBLE.set(Boolean.TRUE);
-        } else {
-            MAGIC_RESULTS_FALLBACK_ELIGIBLE.remove();
-        }
-    }
-
-    /** 兜底出口：若未知字节码处理器改写了 {@code ISpell.SpellResult} 导致 {@code @Redirect} 未命中，则在正常返回时补标主手已施法。 */
-    public static void onMagicResultsReturn(ItemStack stack, Level level, LivingEntity entity) {
-        if (mainSpellResultRedirectObserved || isSecondaryCasting()) {
-            return;
-        }
-        Boolean eligible = MAGIC_RESULTS_FALLBACK_ELIGIBLE.get();
-        if (eligible != null) {
-            MAGIC_RESULTS_FALLBACK_ELIGIBLE.remove();
-            if (eligible && level != null && !level.isClientSide()) {
-                markMainSpellFired(entity, stack);
-            }
         }
     }
 
@@ -2078,12 +2022,6 @@ public final class NineCalamitiesVolleyManager {
         } catch (Throwable ignored) {
             return null;
         }
-    }
-
-    /** 仅测试用：重置主手 {@code SpellResult} 重定向观察标志与兜底线程态。 */
-    static void resetMainSpellRedirectObservationForTest() {
-        mainSpellResultRedirectObserved = false;
-        MAGIC_RESULTS_FALLBACK_ELIGIBLE.remove();
     }
 
     private static boolean isClientDist() {

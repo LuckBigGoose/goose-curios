@@ -16,18 +16,19 @@ import mods.flammpfeil.slashblade.entity.EntitySlashEffect;
 import mods.flammpfeil.slashblade.entity.IShootable;
 import mods.flammpfeil.slashblade.event.BladeMotionEvent;
 import mods.flammpfeil.slashblade.event.Scheduler;
+import mods.flammpfeil.slashblade.event.SlashBladeEvent;
+import mods.flammpfeil.slashblade.event.handler.InputCommandEvent;
 import mods.flammpfeil.slashblade.item.ItemSlashBlade;
 import mods.flammpfeil.slashblade.item.SwordType;
 import mods.flammpfeil.slashblade.registry.ComboStateRegistry;
 import mods.flammpfeil.slashblade.registry.SlashArtsRegistry;
 import mods.flammpfeil.slashblade.registry.combo.ComboState;
 import mods.flammpfeil.slashblade.slasharts.SlashArts;
+import mods.flammpfeil.slashblade.util.AttackManager;
 import mods.flammpfeil.slashblade.util.InputCommand;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
-import net.minecraft.sounds.SoundEvents;
-import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.damagesource.DamageTypes;
@@ -46,9 +47,9 @@ import net.minecraft.world.phys.Vec3;
 import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.event.TickEvent;
 import net.minecraftforge.event.entity.EntityJoinLevelEvent;
-import net.minecraftforge.eventbus.api.Event;
 import net.minecraftforge.eventbus.api.EventPriority;
 import net.minecraftforge.eventbus.api.IEventBus;
+import net.minecraftforge.eventbus.api.SubscribeEvent;
 import org.jetbrains.annotations.Nullable;
 import org.slf4j.Logger;
 
@@ -57,20 +58,17 @@ import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
-import java.util.Comparator;
+import java.util.ArrayDeque;
 import java.util.EnumSet;
+import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Queue;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ConcurrentLinkedQueue;
-import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiFunction;
-import java.util.function.Consumer;
 
 /**
  * 拔刀剑：重锋（SlashBlade: Resharped）跨版本隔离桥接类。
@@ -91,7 +89,6 @@ public final class SlashBladeIaijutsuBridge {
     private static final double PERFECT_ENTITY_CRIT_FALLBACK_MULT = 1.5D;
     /** 幻影剑/剑气及其附属子类开启原生 {@code setIsCritical(true)} 的安全基础伤害上限，避免 {@code Mth.ceil + nextInt} 整型溢出。 */
     static final double MAX_SAFE_NATIVE_CRIT_DAMAGE = 1.0E9D;
-    private static final int DEFAULT_PROUD_SOUL_COST = 20;
     private static final long SA_20_DELAYED_DRIVE_ALLOW_TICKS = 80L;
 
     private record HomingContext(int targetEntityId, long expireGameTime) {
@@ -116,13 +113,13 @@ public final class SlashBladeIaijutsuBridge {
 
     private static final ThreadLocal<Boolean> AUTHORIZED_COUNTER_CAST = ThreadLocal.withInitial(() -> false);
     private static final ThreadLocal<UUID> AUTHORIZED_COUNTER_CAST_PLAYER = new ThreadLocal<>();
-    private static final Map<UUID, HomingContext> PARRY_HOMING_TARGETS = new ConcurrentHashMap<>();
-    private static final Map<UUID, Long> SA_20_DELAYED_DRIVE_ALLOW_UNTIL = new ConcurrentHashMap<>();
-    private static final ConcurrentLinkedQueue<TrackedProjectile> TRACKED_PROJECTILES = new ConcurrentLinkedQueue<>();
+    private static final Map<UUID, HomingContext> PARRY_HOMING_TARGETS = new HashMap<>();
+    private static final Map<UUID, Long> SA_20_DELAYED_DRIVE_ALLOW_UNTIL = new HashMap<>();
+    private static final Queue<TrackedProjectile> TRACKED_PROJECTILES = new ArrayDeque<>();
     /** 仅无 Mixin 单测回退；实机反击 SA 实体元数据直接附着于 GooseEntityExt 侵入式字段（O(1) 零装箱）。 */
-    private static final Map<Integer, CounterSaEntityMeta> COUNTER_SA_ENTITIES = new ConcurrentHashMap<>();
-    private static final AtomicInteger ACTIVE_COUNTER_SA_COUNT = new AtomicInteger();
-    private static final AtomicInteger ACTIVE_COUNTER_JUDGEMENT_CUT_COUNT = new AtomicInteger();
+    private static final Map<Integer, CounterSaEntityMeta> COUNTER_SA_ENTITIES = new HashMap<>();
+    private static volatile int activeCounterSaCount;
+    private static volatile int activeCounterJudgementCutCount;
     private static volatile int counterSaGeneration = 1;
     private static final ClassValue<Boolean> HAS_CUSTOM_DO_ARTS_OVERRIDE = new ClassValue<>() {
         @Override
@@ -135,8 +132,13 @@ public final class SlashBladeIaijutsuBridge {
             }
         }
     };
-    private static final Map<Integer, ClientSaSpeedTracker> CLIENT_SA_SPEEDS = new ConcurrentHashMap<>();
-    private static final Map<Class<?>, Boolean> COMBAT_ENTITY_CLASS_CACHE = new ConcurrentHashMap<>();
+    private static final Map<Integer, ClientSaSpeedTracker> CLIENT_SA_SPEEDS = new HashMap<>();
+    private static final ClassValue<Boolean> COMBAT_ENTITY_CLASS_CACHE = new ClassValue<>() {
+        @Override
+        protected Boolean computeValue(Class<?> type) {
+            return computeIsSlashBladeCombatEntity(type);
+        }
+    };
     private static volatile boolean playerAnimLookedUp;
     @Nullable
     private static MethodHandle playerAnimGetLayerMh;
@@ -148,10 +150,7 @@ public final class SlashBladeIaijutsuBridge {
     private static MethodHandle playerAnimRemoveLayerMh;
     @Nullable
     private static Class<?> abstractClientPlayerCls;
-    @Nullable
-    private static final MethodHandle PLAY_PIERCING_SOUND_MH = resolvePlayPiercingSound();
-    @Nullable
-    private static final MethodHandle GET_PROUD_SOUL_COST_MH = resolveGetProudSoulCost();
+    /** 必须保留反射：Yuusha 3 的 SlashBladeResharped 1.9.65 无 {@code peekCurrentComboStateTicks}（1.9.67 新增）。 */
     @Nullable
     private static final MethodHandle PEEK_CURRENT_COMBO_STATE_TICKS_MH = resolvePeekCurrentComboStateTicks();
     @Nullable
@@ -165,26 +164,89 @@ public final class SlashBladeIaijutsuBridge {
     }
 
     static void registerEvents(IEventBus eventBus) {
-        registerUpdateListener(eventBus);
-        registerChargeAndSlashArtListeners(eventBus);
-        registerDoSlashListener(eventBus);
-        registerInputCommandListeners(eventBus);
         eventBus.register(new SlashBladeForgeAsmListener());
     }
 
-    /** ASM 生成 Forge 原生事件监听器，替代 3 个 Lambda 监听消除 EventBus.doCastFilter 强转。 */
+    /** ASM 生成 Forge 原生事件监听器（要求 SlashBlade Resharped >= 1.9.65），彻底消除动态反射与 Lambda 桥接。 */
     public static final class SlashBladeForgeAsmListener {
-        @net.minecraftforge.eventbus.api.SubscribeEvent(priority = EventPriority.HIGH)
+        @SubscribeEvent(priority = EventPriority.NORMAL)
+        public void handleUpdate(SlashBladeEvent.UpdateEvent event) {
+            onSlashBladeUpdate(event);
+        }
+
+        @SubscribeEvent(priority = EventPriority.HIGHEST)
+        public void handleChargeAction(SlashBladeEvent.ChargeActionEvent event) {
+            if (IaijutsuIroncladState.hasAnyEquipped()
+                    && isActiveLockoutTarget(event.getEntityLiving())
+                    && !AUTHORIZED_COUNTER_CAST.get()
+                    && event.isCancelable()) {
+                event.setCanceled(true);
+            }
+        }
+
+        @SubscribeEvent(priority = EventPriority.HIGHEST)
+        public void handlePerformSlashArt(SlashBladeEvent.PerformSlashArtEvent event) {
+            if (!IaijutsuIroncladState.hasAnyEquipped()
+                    || !isActiveLockoutTarget(event.getEntityLiving())
+                    || AUTHORIZED_COUNTER_CAST.get()) {
+                return;
+            }
+            event.setComboState(ComboStateRegistry.NONE.getId());
+            if (event.isCancelable()) {
+                event.setCanceled(true);
+            }
+        }
+
+        @SubscribeEvent(priority = EventPriority.HIGHEST)
+        public void handleDoSlash(SlashBladeEvent.DoSlashEvent event) {
+            onDoSlash(event);
+        }
+
+        @SubscribeEvent(priority = EventPriority.HIGHEST)
+        public void handleInputCommandPre(InputCommandEvent event) {
+            if (!IaijutsuIroncladState.hasAnyEquipped()) {
+                return;
+            }
+            ServerPlayer player = event.getEntity();
+            if (!isActiveLockoutTarget(player)) {
+                return;
+            }
+            EnumSet<InputCommand> current = event.getCurrent();
+            if (current != null) {
+                current.remove(InputCommand.L_CLICK);
+                current.remove(InputCommand.L_DOWN);
+                current.remove(InputCommand.R_CLICK);
+                current.remove(InputCommand.R_DOWN);
+                current.remove(InputCommand.M_DOWN);
+            }
+        }
+
+        @SubscribeEvent(priority = EventPriority.LOWEST)
+        public void handleInputCommandPost(InputCommandEvent event) {
+            if (!IaijutsuIroncladState.hasAnyEquipped()) {
+                return;
+            }
+            ServerPlayer player = event.getEntity();
+            if (!isActiveLockoutTarget(player)) {
+                return;
+            }
+            IInputState state = event.getState();
+            if (state != null) {
+                cancelSuperSaTimers(state.getScheduler());
+            }
+        }
+
+        @SubscribeEvent(priority = EventPriority.HIGH)
         public void handleEntityJoinLevel(EntityJoinLevelEvent event) {
             onEntityJoinLevel(event);
         }
 
-        @net.minecraftforge.eventbus.api.SubscribeEvent(priority = EventPriority.LOWEST, receiveCanceled = true)
+        @SubscribeEvent(priority = EventPriority.LOWEST, receiveCanceled = true)
         public void handleEntityJoinCanceled(EntityJoinLevelEvent event) {
             onEntityJoinCanceled(event);
         }
 
-        @net.minecraftforge.eventbus.api.SubscribeEvent(priority = EventPriority.NORMAL)
+        @SubscribeEvent(priority = EventPriority.NORMAL)
         public void handleServerTick(TickEvent.ServerTickEvent event) {
             onServerTick(event);
         }
@@ -318,7 +380,7 @@ public final class SlashBladeIaijutsuBridge {
     }
 
     static boolean hasActiveCounterSaEntities() {
-        return ACTIVE_COUNTER_SA_COUNT.get() > 0 || !COUNTER_SA_ENTITIES.isEmpty();
+        return activeCounterSaCount > 0 || !COUNTER_SA_ENTITIES.isEmpty();
     }
 
     private static void putTrackedCounterEntity(Entity entity, CounterSaEntityMeta meta) {
@@ -327,14 +389,14 @@ public final class SlashBladeIaijutsuBridge {
             boolean prevValid = prev != null && prev.generation() == counterSaGeneration;
             ext.goose_curios$setCounterSaMeta(meta);
             if (!prevValid) {
-                ACTIVE_COUNTER_SA_COUNT.incrementAndGet();
+                activeCounterSaCount++;
             }
             boolean wasJc = prevValid && prev.judgementCut();
             boolean isJc = meta.judgementCut();
             if (!wasJc && isJc) {
-                ACTIVE_COUNTER_JUDGEMENT_CUT_COUNT.incrementAndGet();
+                activeCounterJudgementCutCount++;
             } else if (wasJc && !isJc) {
-                ACTIVE_COUNTER_JUDGEMENT_CUT_COUNT.updateAndGet(v -> Math.max(0, v - 1));
+                activeCounterJudgementCutCount = Math.max(0, activeCounterJudgementCutCount - 1);
             }
             return;
         }
@@ -342,9 +404,9 @@ public final class SlashBladeIaijutsuBridge {
         boolean wasJc = prev != null && prev.judgementCut();
         boolean isJc = meta.judgementCut();
         if (!wasJc && isJc) {
-            ACTIVE_COUNTER_JUDGEMENT_CUT_COUNT.incrementAndGet();
+            activeCounterJudgementCutCount++;
         } else if (wasJc && !isJc) {
-            ACTIVE_COUNTER_JUDGEMENT_CUT_COUNT.updateAndGet(v -> Math.max(0, v - 1));
+            activeCounterJudgementCutCount = Math.max(0, activeCounterJudgementCutCount - 1);
         }
     }
 
@@ -357,9 +419,9 @@ public final class SlashBladeIaijutsuBridge {
             if (removed != null) {
                 ext.goose_curios$setCounterSaMeta(null);
                 if (removed.generation() == counterSaGeneration) {
-                    ACTIVE_COUNTER_SA_COUNT.updateAndGet(v -> Math.max(0, v - 1));
+                    activeCounterSaCount = Math.max(0, activeCounterSaCount - 1);
                     if (removed.judgementCut()) {
-                        ACTIVE_COUNTER_JUDGEMENT_CUT_COUNT.updateAndGet(v -> Math.max(0, v - 1));
+                        activeCounterJudgementCutCount = Math.max(0, activeCounterJudgementCutCount - 1);
                     }
                 }
             }
@@ -377,7 +439,7 @@ public final class SlashBladeIaijutsuBridge {
         }
         CounterSaEntityMeta removed = COUNTER_SA_ENTITIES.remove(entityId);
         if (removed != null && removed.judgementCut()) {
-            ACTIVE_COUNTER_JUDGEMENT_CUT_COUNT.updateAndGet(v -> Math.max(0, v - 1));
+            activeCounterJudgementCutCount = Math.max(0, activeCounterJudgementCutCount - 1);
         }
     }
 
@@ -510,8 +572,8 @@ public final class SlashBladeIaijutsuBridge {
         SA_20_DELAYED_DRIVE_ALLOW_UNTIL.clear();
         TRACKED_PROJECTILES.clear();
         COUNTER_SA_ENTITIES.clear();
-        ACTIVE_COUNTER_SA_COUNT.set(0);
-        ACTIVE_COUNTER_JUDGEMENT_CUT_COUNT.set(0);
+        activeCounterSaCount = 0;
+        activeCounterJudgementCutCount = 0;
         counterSaGeneration++;
     }
 
@@ -922,13 +984,7 @@ public final class SlashBladeIaijutsuBridge {
     }
 
     private static void consumeNormalSaCost(LivingEntity wearer, ItemStack stack, ISlashBladeState state, SlashArts arts) {
-        int soulCost = DEFAULT_PROUD_SOUL_COST;
-        if (GET_PROUD_SOUL_COST_MH != null) {
-            try {
-                soulCost = Math.max(0, (int) GET_PROUD_SOUL_COST_MH.invokeExact(arts));
-            } catch (Throwable ignored) {
-            }
-        }
+        int soulCost = Math.max(0, arts.getProudSoulCost());
         int currentSoul = state.getProudSoulCount();
         if (soulCost > 0 && currentSoul >= soulCost) {
             state.setProudSoulCount(currentSoul - soulCost);
@@ -981,16 +1037,6 @@ public final class SlashBladeIaijutsuBridge {
     }
 
     @Nullable
-    private static MethodHandle resolveGetProudSoulCost() {
-        try {
-            return MethodHandles.publicLookup().findVirtual(
-                    SlashArts.class, "getProudSoulCost", MethodType.methodType(int.class));
-        } catch (Throwable ignored) {
-            return null;
-        }
-    }
-
-    @Nullable
     private static MethodHandle resolvePeekCurrentComboStateTicks() {
         try {
             return MethodHandles.publicLookup().findVirtual(
@@ -1005,24 +1051,12 @@ public final class SlashBladeIaijutsuBridge {
     @Nullable
     private static Field resolveSchedulerQueueField() {
         try {
-            Class<?> cls = Scheduler.class;
-            try {
-                Field f = cls.getDeclaredField("queue");
-                if (TimerQueue.class.isAssignableFrom(f.getType())) {
-                    f.setAccessible(true);
-                    return f;
-                }
-            } catch (NoSuchFieldException ignored) {
-            }
-            for (Field f : cls.getDeclaredFields()) {
-                if (TimerQueue.class.isAssignableFrom(f.getType())) {
-                    f.setAccessible(true);
-                    return f;
-                }
-            }
+            Field f = Scheduler.class.getDeclaredField("queue");
+            f.setAccessible(true);
+            return f;
         } catch (Throwable ignored) {
+            return null;
         }
-        return null;
     }
 
     static void cancelSuperSaTimers(@Nullable Scheduler scheduler) {
@@ -1030,8 +1064,7 @@ public final class SlashBladeIaijutsuBridge {
             return;
         }
         try {
-            Object raw = SCHEDULER_QUEUE_FIELD.get(scheduler);
-            if (raw instanceof TimerQueue<?> queue) {
+            if (SCHEDULER_QUEUE_FIELD.get(scheduler) instanceof TimerQueue<?> queue) {
                 queue.remove("sendPartical");
                 queue.remove("chargeSuperSA");
             }
@@ -1040,28 +1073,8 @@ public final class SlashBladeIaijutsuBridge {
         }
     }
 
-    @Nullable
-    private static MethodHandle resolvePlayPiercingSound() {
-        try {
-            Class<?> cls = Class.forName("mods.flammpfeil.slashblade.util.AttackManager",
-                    false, SlashBladeIaijutsuBridge.class.getClassLoader());
-            return MethodHandles.publicLookup().findStatic(
-                    cls, "playPiercingSoundAction", MethodType.methodType(void.class, LivingEntity.class));
-        } catch (Throwable ignored) {
-            return null;
-        }
-    }
-
     static void playPiercingSound(LivingEntity wearer) {
-        if (PLAY_PIERCING_SOUND_MH != null) {
-            try {
-                PLAY_PIERCING_SOUND_MH.invokeExact(wearer);
-                return;
-            } catch (Throwable ignored) {
-            }
-        }
-        wearer.level().playSound(null, wearer.getX(), wearer.getY(), wearer.getZ(),
-                SoundEvents.PLAYER_ATTACK_CRIT, SoundSource.PLAYERS, 0.9F, 1.35F);
+        AttackManager.playPiercingSoundAction(wearer);
     }
 
     static void applyClientComboMotion(Entity entity, String comboId, float saSpeedBonus) {
@@ -1282,265 +1295,53 @@ public final class SlashBladeIaijutsuBridge {
                 && isSlashBlade(user.getMainHandItem());
     }
 
-    @SuppressWarnings("unchecked")
-    @Nullable
-    static Class<? extends Event> findOptionalEventClass(String className) {
-        try {
-            Class<?> cls = Class.forName(className, false, SlashBladeIaijutsuBridge.class.getClassLoader());
-            if (Event.class.isAssignableFrom(cls)) {
-                return (Class<? extends Event>) cls;
-            }
-        } catch (Throwable ignored) {
-        }
-        return null;
-    }
-
-    @SuppressWarnings({"unchecked", "rawtypes"})
-    private static <T extends Event> void addDynamicEventListener(
-            IEventBus eventBus, Class<T> eventClass, EventPriority priority, Consumer<Event> consumer) {
-        // 直接传递单层 Consumer，消除多余的 consumer::accept 双层嵌套 Lambda 跳转
-        eventBus.addListener(priority, false, eventClass, (Consumer) consumer);
-    }
-
-    @Nullable
-    private static MethodHandle findZeroArgGetter(Class<?> owner, String... candidateNames) {
-        MethodHandles.Lookup lookup = MethodHandles.publicLookup();
-        for (String name : candidateNames) {
-            try {
-                Method method = owner.getMethod(name);
-                return lookup.unreflect(method);
-            } catch (Throwable ignored) {
-            }
-        }
-        return null;
-    }
-
-    @Nullable
-    private static MethodHandle findSingleArgMethod(Class<?> owner, String name, Class<?> paramType) {
-        try {
-            Method method = owner.getMethod(name, paramType);
-            return MethodHandles.publicLookup().unreflect(method);
-        } catch (Throwable ignored) {
-            return null;
-        }
-    }
-
-    @Nullable
-    private static MethodHandle safeAsType(@Nullable MethodHandle raw, MethodType targetType) {
-        if (raw == null) {
-            return null;
-        }
-        try {
-            return raw.asType(targetType);
-        } catch (Throwable t) {
-            LOGGER.debug("Failed adapting SlashBlade MethodHandle to {}", targetType, t);
-            return null;
-        }
-    }
-
-    private static void registerUpdateListener(IEventBus eventBus) {
-        Class<? extends Event> updateCls = findOptionalEventClass(
-                "mods.flammpfeil.slashblade.event.SlashBladeEvent$UpdateEvent");
-        if (updateCls == null) {
+    private static void onSlashBladeUpdate(SlashBladeEvent.UpdateEvent event) {
+        if (!IaijutsuIroncladState.hasAnyEquipped() || !event.isSelected()) {
             return;
         }
-        MethodHandle isSelectedMh = safeAsType(
-                findZeroArgGetter(updateCls, "isSelected"),
-                MethodType.methodType(boolean.class, Event.class));
-        MethodHandle getEntityMh = safeAsType(
-                findZeroArgGetter(updateCls, "getEntity", "getEntityLiving"),
-                MethodType.methodType(Object.class, Event.class));
-        if (isSelectedMh == null || getEntityMh == null) {
+        if (!(event.getEntity() instanceof LivingEntity wearer) || wearer.level().isClientSide()) {
             return;
         }
-        addDynamicEventListener(eventBus, updateCls, EventPriority.NORMAL, event -> {
-            if (!IaijutsuIroncladState.hasAnyEquipped()) {
-                return;
+        if (!IaijutsuIroncladState.isEquipped(wearer.getUUID())) {
+            return;
+        }
+        IaijutsuIroncladState.PlayerData data = IaijutsuIroncladState.getIfPresent(wearer.getUUID());
+        // 仅在服务端已处于冻结态且允许锁定（S 阶及以内或 3 秒 SS/SSS 保鲜期内）时顺延 lastUpdate
+        if (data != null && data.isRankFrozen() && data.phase() != IaijutsuIroncladState.Phase.VULNERABLE) {
+            IConcentrationRank rank = wearer.getCapability(CapabilityConcentrationRank.RANK_POINT).orElse(null);
+            if (rank != null && (data.rankHoldTicksRemaining() > 0 || rank.getRawRankPoint() <= sCeilingPoints(rank))) {
+                rank.setLastUpdte(wearer.level().getGameTime());
             }
-            try {
-                if (!(getEntityMh.invokeExact(event) instanceof LivingEntity wearer) || wearer.level().isClientSide()) {
-                    return;
-                }
-                if (!IaijutsuIroncladState.isEquipped(wearer.getUUID())) {
-                    return;
-                }
-                if (!(boolean) isSelectedMh.invokeExact(event)) {
-                    return;
-                }
-                IaijutsuIroncladState.PlayerData data = IaijutsuIroncladState.getIfPresent(wearer.getUUID());
-                // 仅在服务端已处于冻结态且允许锁定（S 阶及以内或 3 秒 SS/SSS 保鲜期内）时顺延 lastUpdate
-                if (data != null && data.isRankFrozen() && data.phase() != IaijutsuIroncladState.Phase.VULNERABLE) {
-                    IConcentrationRank rank = wearer.getCapability(CapabilityConcentrationRank.RANK_POINT).orElse(null);
-                    if (rank != null && (data.rankHoldTicksRemaining() > 0 || rank.getRawRankPoint() <= sCeilingPoints(rank))) {
-                        rank.setLastUpdte(wearer.level().getGameTime());
-                    }
-                }
-            } catch (Throwable t) {
-                LOGGER.debug("Failed handling SlashBlade UpdateEvent", t);
-            }
-        });
-    }
-
-    private static void registerChargeAndSlashArtListeners(IEventBus eventBus) {
-        String[] candidates = {
-                "mods.flammpfeil.slashblade.event.SlashBladeEvent$ChargeActionEvent",
-                "mods.flammpfeil.slashblade.event.SlashBladeEvent$PerformSlashArtEvent",
-                "mods.flammpfeil.slashblade.event.SlashBladeEvent$SlashArtsEvent",
-                "mods.flammpfeil.slashblade.event.PerformSlashArtEvent"
-        };
-        for (String className : candidates) {
-            Class<? extends Event> eventCls = findOptionalEventClass(className);
-            if (eventCls == null) {
-                continue;
-            }
-            MethodHandle getEntityMh = safeAsType(
-                    findZeroArgGetter(eventCls, "getEntityLiving", "getUser", "getEntity"),
-                    MethodType.methodType(Object.class, Event.class));
-            if (getEntityMh == null) {
-                continue;
-            }
-            MethodHandle setComboStateMh = safeAsType(
-                    findSingleArgMethod(eventCls, "setComboState", ResourceLocation.class),
-                    MethodType.methodType(void.class, Event.class, ResourceLocation.class));
-            addDynamicEventListener(eventBus, eventCls, EventPriority.HIGHEST, event -> {
-                if (!IaijutsuIroncladState.hasAnyEquipped()) {
-                    return;
-                }
-                try {
-                    if (!(getEntityMh.invokeExact(event) instanceof LivingEntity living)) {
-                        return;
-                    }
-                    if (!isActiveLockoutTarget(living) || AUTHORIZED_COUNTER_CAST.get()) {
-                        return;
-                    }
-                    if (setComboStateMh != null) {
-                        setComboStateMh.invokeExact(event, ComboStateRegistry.NONE.getId());
-                    }
-                    if (event.isCancelable()) {
-                        event.setCanceled(true);
-                    }
-                } catch (Throwable t) {
-                    LOGGER.debug("Failed handling SlashBlade charge/slash-art event {}", className, t);
-                }
-            });
         }
     }
 
-    private static void registerDoSlashListener(IEventBus eventBus) {
-        Class<? extends Event> doSlashCls = findOptionalEventClass(
-                "mods.flammpfeil.slashblade.event.SlashBladeEvent$DoSlashEvent");
-        if (doSlashCls == null) {
+    private static void onDoSlash(SlashBladeEvent.DoSlashEvent event) {
+        if (!IaijutsuIroncladState.hasAnyEquipped()) {
             return;
         }
-        MethodHandle getUserMh = safeAsType(
-                findZeroArgGetter(doSlashCls, "getUser", "getEntityLiving", "getEntity"),
-                MethodType.methodType(Object.class, Event.class));
-        if (getUserMh == null) {
+        LivingEntity rawUser = event.getUser();
+        if (rawUser == null || rawUser.level().isClientSide()) {
             return;
         }
-        MethodHandle setCriticalMh = safeAsType(
-                findSingleArgMethod(doSlashCls, "setCritical", boolean.class),
-                MethodType.methodType(void.class, Event.class, boolean.class));
-        addDynamicEventListener(eventBus, doSlashCls, EventPriority.HIGHEST, event -> {
-            if (!IaijutsuIroncladState.hasAnyEquipped()) {
-                return;
-            }
-            try {
-                if (!(getUserMh.invokeExact(event) instanceof LivingEntity rawUser) || rawUser.level().isClientSide()) {
-                    return;
-                }
-                LivingEntity wearer = IaijutsuEventHandler.resolveCanonicalWearer(rawUser);
-                if (wearer == null || !IaijutsuIroncladState.isEquipped(wearer.getUUID())
-                        || !isSlashBlade(wearer.getMainHandItem())) {
-                    return;
-                }
-                IaijutsuIroncladState.PlayerData data = IaijutsuIroncladState.getOrCreate(wearer.getUUID());
-                if (!data.isExecutingSaAuthorized() && !AUTHORIZED_COUNTER_CAST.get()) {
-                    if (event.isCancelable()) {
-                        event.setCanceled(true);
-                    }
-                    return;
-                }
-                if (setCriticalMh != null && data.executingSaGrade() == IaijutsuIroncladState.GuardGrade.PERFECT_GUARD) {
-                    setCriticalMh.invokeExact(event, true);
-                }
-            } catch (Throwable t) {
-                LOGGER.debug("Failed handling SlashBlade DoSlashEvent", t);
-            }
-        });
-    }
-
-    @SuppressWarnings("unchecked")
-    private static void registerInputCommandListeners(IEventBus eventBus) {
-        Class<? extends Event> inputCls = findOptionalEventClass(
-                "mods.flammpfeil.slashblade.event.handler.InputCommandEvent");
-        if (inputCls == null) {
-            inputCls = findOptionalEventClass("mods.flammpfeil.slashblade.event.InputCommandEvent");
-        }
-        if (inputCls == null) {
+        LivingEntity wearer = IaijutsuEventHandler.resolveCanonicalWearer(rawUser);
+        if (wearer == null || !IaijutsuIroncladState.isEquipped(wearer.getUUID())
+                || !isSlashBlade(wearer.getMainHandItem())) {
             return;
         }
-        MethodHandle getEntityMh = safeAsType(
-                findZeroArgGetter(inputCls, "getEntity"),
-                MethodType.methodType(Object.class, Event.class));
-        MethodHandle getCurrentMh = safeAsType(
-                findZeroArgGetter(inputCls, "getCurrent"),
-                MethodType.methodType(Object.class, Event.class));
-        if (getEntityMh == null || getCurrentMh == null) {
+        IaijutsuIroncladState.PlayerData data = IaijutsuIroncladState.getOrCreate(wearer.getUUID());
+        if (!data.isExecutingSaAuthorized() && !AUTHORIZED_COUNTER_CAST.get()) {
+            if (event.isCancelable()) {
+                event.setCanceled(true);
+            }
             return;
         }
-        MethodHandle getStateMh = safeAsType(
-                findZeroArgGetter(inputCls, "getState"),
-                MethodType.methodType(Object.class, Event.class));
-
-        addDynamicEventListener(eventBus, inputCls, EventPriority.HIGHEST, event -> {
-            if (!IaijutsuIroncladState.hasAnyEquipped()) {
-                return;
-            }
-            try {
-                if (!(getEntityMh.invokeExact(event) instanceof ServerPlayer player) || !isActiveLockoutTarget(player)) {
-                    return;
-                }
-                Object rawCurrent = getCurrentMh.invokeExact(event);
-                if (rawCurrent instanceof EnumSet<?> rawSet) {
-                    @SuppressWarnings("unchecked")
-                    EnumSet<InputCommand> current = (EnumSet<InputCommand>) rawSet;
-                    current.remove(InputCommand.L_CLICK);
-                    current.remove(InputCommand.L_DOWN);
-                    current.remove(InputCommand.R_CLICK);
-                    current.remove(InputCommand.R_DOWN);
-                    current.remove(InputCommand.M_DOWN);
-                }
-            } catch (Throwable t) {
-                LOGGER.debug("Failed handling SlashBlade InputCommandEvent (pre)", t);
-            }
-        });
-
-        if (getStateMh != null) {
-            addDynamicEventListener(eventBus, inputCls, EventPriority.LOWEST, event -> {
-                if (!IaijutsuIroncladState.hasAnyEquipped()) {
-                    return;
-                }
-                try {
-                    if (!(getEntityMh.invokeExact(event) instanceof ServerPlayer player) || !isActiveLockoutTarget(player)) {
-                        return;
-                    }
-                    if (getStateMh.invokeExact(event) instanceof IInputState state) {
-                        cancelSuperSaTimers(state.getScheduler());
-                    }
-                } catch (Throwable t) {
-                    LOGGER.debug("Failed handling SlashBlade InputCommandEvent (post)", t);
-                }
-            });
+        if (data.executingSaGrade() == IaijutsuIroncladState.GuardGrade.PERFECT_GUARD) {
+            event.setCritical(true);
         }
     }
 
     static boolean isSlashBladeCombatEntity(Entity entity) {
-        if (entity == null) {
-            return false;
-        }
-        return COMBAT_ENTITY_CLASS_CACHE.computeIfAbsent(
-                entity.getClass(), SlashBladeIaijutsuBridge::computeIsSlashBladeCombatEntity);
+        return entity != null && COMBAT_ENTITY_CLASS_CACHE.get(entity.getClass());
     }
 
     private static boolean computeIsSlashBladeCombatEntity(Class<?> cls) {
@@ -1584,7 +1385,7 @@ public final class SlashBladeIaijutsuBridge {
     }
 
     private static boolean tryInheritFromParentJudgementCut(ServerLevel level, EntitySlashEffect slashEffect, LivingEntity owner) {
-        if (ACTIVE_COUNTER_JUDGEMENT_CUT_COUNT.get() <= 0) {
+        if (activeCounterJudgementCutCount <= 0) {
             return false;
         }
         AABB probe = slashEffect.getBoundingBox().inflate(0.35D);
@@ -1632,7 +1433,7 @@ public final class SlashBladeIaijutsuBridge {
             return;
         }
         if (!IaijutsuIroncladState.hasAnyEquipped()
-                && ACTIVE_COUNTER_JUDGEMENT_CUT_COUNT.get() <= 0
+                && activeCounterJudgementCutCount <= 0
                 && !AUTHORIZED_COUNTER_CAST.get()) {
             return;
         }
@@ -1656,7 +1457,7 @@ public final class SlashBladeIaijutsuBridge {
         }
 
         // 次元斩在后续 tick（1~3t）自行派生的暴击子斩击：优先继承母体次元斩的快照倍率与暴击标记，即使增伤窗口已过或佩戴者切槽不断链
-        if (ACTIVE_COUNTER_JUDGEMENT_CUT_COUNT.get() > 0
+        if (activeCounterJudgementCutCount > 0
                 && entity instanceof EntitySlashEffect slashEffect
                 && tryInheritFromParentJudgementCut(level, slashEffect, owner)) {
             return;

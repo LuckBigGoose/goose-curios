@@ -829,32 +829,36 @@ class IaijutsuIroncladTest {
     }
 
     @Test
-    void slashBladeBridgeLoadsAndRegistersCleanlyWhenPerformSlashArtOrEventsAreMissing() throws Exception {
+    void slashBladeBridgeRegistersTypedAsmEventsWithoutHardReferencing1967PeekMethod() throws Exception {
         byte[] bridgeBytes = readClassBytes("com.luckgoose.goosecurios.compat.slashblade.SlashBladeIaijutsuBridge");
         String rawPoolText = new String(bridgeBytes, StandardCharsets.ISO_8859_1);
-        assertFalse(rawPoolText.contains("Lmods/flammpfeil/slashblade/event/SlashBladeEvent$PerformSlashArtEvent;"));
-        assertFalse(rawPoolText.contains("Lmods/flammpfeil/slashblade/event/SlashBladeEvent$ChargeActionEvent;"));
-        assertFalse(rawPoolText.contains("Lmods/flammpfeil/slashblade/event/handler/InputCommandEvent;"));
+        // Yuusha 3 uses SlashBladeResharped 1.9.65 which lacks peekCurrentComboStateTicks (added in 1.9.67):
+        // resolvePeekCurrentComboStateTicks must stay MethodHandle-based so no invokeinterface ref enters bytecode.
+        assertFalse(rawPoolText.contains("(Lnet/minecraft/world/entity/LivingEntity;)Ljava/util/Map$Entry;"),
+                "SlashBladeIaijutsuBridge must not hard-link ISlashBladeState.peekCurrentComboStateTicks");
 
-        List<String> pre1963Registered = verifyBridgeUnderBlockedClasses(Set.of(
-                "mods.flammpfeil.slashblade.event.SlashBladeEvent$PerformSlashArtEvent"
-        ));
-        assertTrue(pre1963Registered.contains("mods.flammpfeil.slashblade.event.SlashBladeEvent$ChargeActionEvent"));
-        assertTrue(pre1963Registered.contains("mods.flammpfeil.slashblade.event.SlashBladeEvent$DoSlashEvent"));
-        assertTrue(pre1963Registered.contains("mods.flammpfeil.slashblade.event.handler.InputCommandEvent"));
-        assertFalse(pre1963Registered.contains("mods.flammpfeil.slashblade.event.SlashBladeEvent$PerformSlashArtEvent"));
+        List<String> registered = new ArrayList<>();
+        IEventBus mockBus = Mockito.mock(IEventBus.class);
+        Mockito.doAnswer(inv -> {
+            Object target = inv.getArgument(0);
+            Class<?> cls = target instanceof Class<?> c ? c : target.getClass();
+            for (Method m : cls.getDeclaredMethods()) {
+                if (m.isAnnotationPresent(net.minecraftforge.eventbus.api.SubscribeEvent.class)
+                        && m.getParameterCount() == 1) {
+                    registered.add(m.getParameterTypes()[0].getName());
+                }
+            }
+            return null;
+        }).when(mockBus).register(Mockito.any());
 
-        List<String> minimalRegistered = verifyBridgeUnderBlockedClasses(Set.of(
-                "mods.flammpfeil.slashblade.event.SlashBladeEvent$PerformSlashArtEvent",
-                "mods.flammpfeil.slashblade.event.SlashBladeEvent$ChargeActionEvent",
-                "mods.flammpfeil.slashblade.event.SlashBladeEvent$UpdateEvent",
-                "mods.flammpfeil.slashblade.event.SlashBladeEvent$DoSlashEvent",
-                "mods.flammpfeil.slashblade.event.handler.InputCommandEvent",
-                "mods.flammpfeil.slashblade.event.InputCommandEvent",
-                "mods.flammpfeil.slashblade.util.AttackManager"
-        ));
-        assertTrue(minimalRegistered.contains("net.minecraftforge.event.entity.EntityJoinLevelEvent"));
-        assertTrue(minimalRegistered.contains("net.minecraftforge.event.TickEvent$ServerTickEvent"));
+        SlashBladeIaijutsuBridge.registerEvents(mockBus);
+        assertTrue(registered.contains("mods.flammpfeil.slashblade.event.SlashBladeEvent$UpdateEvent"));
+        assertTrue(registered.contains("mods.flammpfeil.slashblade.event.SlashBladeEvent$ChargeActionEvent"));
+        assertTrue(registered.contains("mods.flammpfeil.slashblade.event.SlashBladeEvent$PerformSlashArtEvent"));
+        assertTrue(registered.contains("mods.flammpfeil.slashblade.event.SlashBladeEvent$DoSlashEvent"));
+        assertTrue(registered.contains("mods.flammpfeil.slashblade.event.handler.InputCommandEvent"));
+        assertTrue(registered.contains("net.minecraftforge.event.entity.EntityJoinLevelEvent"));
+        assertTrue(registered.contains("net.minecraftforge.event.TickEvent$ServerTickEvent"));
     }
 
     @Test
@@ -964,66 +968,6 @@ class IaijutsuIroncladTest {
         Mockito.when(bladeState.getComboSeq()).thenReturn(standbyId);
         assertEquals(standbyId, SlashBladeIaijutsuBridge.resolveComboId(bladeState, entity, true));
         Mockito.verify(bladeState, Mockito.never()).resolvCurrentComboState(Mockito.any());
-    }
-
-    @SuppressWarnings("unchecked")
-    private static List<String> verifyBridgeUnderBlockedClasses(Set<String> blockedClassNames) throws Exception {
-        ClassLoader parent = IaijutsuIroncladTest.class.getClassLoader();
-        ClassLoader isolatedLoader = new ClassLoader(parent) {
-            @Override
-            protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
-                if (blockedClassNames.contains(name)) {
-                    throw new ClassNotFoundException("Simulated missing SlashBlade class: " + name);
-                }
-                if (name.startsWith("com.luckgoose.goosecurios.compat.slashblade.SlashBladeIaijutsuBridge")) {
-                    Class<?> loaded = findLoadedClass(name);
-                    if (loaded == null) {
-                        byte[] bytes;
-                        try {
-                            bytes = readClassBytes(name);
-                        } catch (IOException e) {
-                            throw new ClassNotFoundException(name, e);
-                        }
-                        loaded = defineClass(name, bytes, 0, bytes.length);
-                    }
-                    if (resolve) {
-                        resolveClass(loaded);
-                    }
-                    return loaded;
-                }
-                return super.loadClass(name, resolve);
-            }
-        };
-
-        Class<?> bridgeCls = Class.forName(
-                "com.luckgoose.goosecurios.compat.slashblade.SlashBladeIaijutsuBridge", true, isolatedLoader);
-        assertTrue(bridgeCls.getDeclaredMethods().length > 0);
-        assertTrue(bridgeCls.getDeclaredFields().length > 0);
-
-        List<String> registeredEventTypes = new ArrayList<>();
-        IEventBus mockBus = Mockito.mock(IEventBus.class);
-        Mockito.doAnswer(inv -> {
-            Class<?> evtClass = inv.getArgument(2);
-            registeredEventTypes.add(evtClass.getName());
-            return null;
-        }).when(mockBus).addListener(
-                Mockito.any(EventPriority.class), Mockito.anyBoolean(), Mockito.any(Class.class), Mockito.any(Consumer.class));
-        Mockito.doAnswer(inv -> {
-            Object target = inv.getArgument(0);
-            Class<?> cls = target instanceof Class<?> c ? c : target.getClass();
-            for (Method m : cls.getDeclaredMethods()) {
-                if (m.isAnnotationPresent(net.minecraftforge.eventbus.api.SubscribeEvent.class)
-                        && m.getParameterCount() == 1) {
-                    registeredEventTypes.add(m.getParameterTypes()[0].getName());
-                }
-            }
-            return null;
-        }).when(mockBus).register(Mockito.any());
-
-        Method registerEvents = bridgeCls.getDeclaredMethod("registerEvents", IEventBus.class);
-        registerEvents.setAccessible(true);
-        assertDoesNotThrow(() -> registerEvents.invoke(null, mockBus));
-        return registeredEventTypes;
     }
 
     private static byte[] readClassBytes(String binaryName) throws IOException {

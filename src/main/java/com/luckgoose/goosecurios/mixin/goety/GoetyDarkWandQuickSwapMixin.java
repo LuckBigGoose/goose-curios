@@ -145,17 +145,6 @@ public abstract class GoetyDarkWandQuickSwapMixin {
         }
     }
 
-    @Inject(
-            method = "MagicResults(Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/level/Level;Lnet/minecraft/world/entity/LivingEntity;Lcom/Polarice3/Goety/api/magic/ISpell;)V",
-            at = @At("HEAD"),
-            remap = false,
-            require = 0
-    )
-    private void goose_curios$onMagicResultsHead(ItemStack stack, Level level, LivingEntity entity,
-                                                 ISpell spell, CallbackInfo ci) {
-        NineCalamitiesVolleyManager.onMagicResultsHead((DarkWand) (Object) this, stack, level, entity, spell);
-    }
-
     @Redirect(
             method = "MagicResults(Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/level/Level;Lnet/minecraft/world/entity/LivingEntity;Lcom/Polarice3/Goety/api/magic/ISpell;)V",
             at = @At(
@@ -169,7 +158,6 @@ public abstract class GoetyDarkWandQuickSwapMixin {
     private void goose_curios$wrapMainHandSpellResult(ISpell targetSpell, ServerLevel serverLevel,
                                                       LivingEntity caster, ItemStack wandStack, SpellStat stat,
                                                       ItemStack stack, Level level, LivingEntity entity, ISpell spell) {
-        NineCalamitiesVolleyManager.markMainSpellResultRedirectObserved();
         NineCalamitiesVolleyManager.markMainSpellFired(entity, stack);
         boolean entered = PlaybookGoetyBridge.enterActiveSpellScope(caster, targetSpell);
         try {
@@ -201,7 +189,6 @@ public abstract class GoetyDarkWandQuickSwapMixin {
             ISpell targetSpell, ServerLevel serverLevel,
             LivingEntity caster, ItemStack wandStack, SpellStat stat,
             ItemStack stack, Level level, LivingEntity entity, ISpell spell) {
-        NineCalamitiesVolleyManager.markMainSpellResultRedirectObserved();
         boolean silenced = NineCalamitiesVolleyManager.isSilencedByRevelationFix(caster);
         if (!silenced) {
             NineCalamitiesVolleyManager.markMainSpellFired(entity, stack);
@@ -216,17 +203,6 @@ public abstract class GoetyDarkWandQuickSwapMixin {
                 PlaybookGoetyBridge.exitActiveSpellScope();
             }
         }
-    }
-
-    @Inject(
-            method = "MagicResults(Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/level/Level;Lnet/minecraft/world/entity/LivingEntity;Lcom/Polarice3/Goety/api/magic/ISpell;)V",
-            at = @At("RETURN"),
-            remap = false,
-            require = 0
-    )
-    private void goose_curios$onMagicResultsReturn(ItemStack stack, Level level, LivingEntity entity,
-                                                   ISpell spell, CallbackInfo ci) {
-        NineCalamitiesVolleyManager.onMagicResultsReturn(stack, level, entity);
     }
 
     @Inject(method = "finishUsingItem", at = @At("TAIL"), require = 0)

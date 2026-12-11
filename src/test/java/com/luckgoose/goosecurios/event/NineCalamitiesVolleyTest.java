@@ -774,7 +774,7 @@ class NineCalamitiesVolleyTest {
     }
 
     @Test
-    void goetyDarkWandMixinDeclaresVanillaRevelationFixAndFallbackMagicResultsHooks() throws Exception {
+    void goetyDarkWandMixinDeclaresVanillaAndRevelationFixMagicResultsHooks() throws Exception {
         Class<?> mixinClass = com.luckgoose.goosecurios.mixin.goety.GoetyDarkWandQuickSwapMixin.class;
         String magicResultsDesc = "MagicResults(Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/level/Level;Lnet/minecraft/world/entity/LivingEntity;Lcom/Polarice3/Goety/api/magic/ISpell;)V";
         String vanillaTarget = "Lcom/Polarice3/Goety/api/magic/ISpell;SpellResult(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/entity/LivingEntity;Lnet/minecraft/world/item/ItemStack;Lcom/Polarice3/Goety/common/magic/SpellStat;)V";
@@ -801,34 +801,11 @@ class NineCalamitiesVolleyTest {
         assertNotNull(rfRedirect);
         assertEquals(magicResultsDesc, rfRedirect.method()[0]);
         assertEquals(rfTarget, rfRedirect.at().target());
-
-        java.lang.reflect.Method headMethod = mixinClass.getDeclaredMethod(
-                "goose_curios$onMagicResultsHead",
-                ItemStack.class, Level.class, LivingEntity.class, ISpell.class,
-                org.spongepowered.asm.mixin.injection.callback.CallbackInfo.class
-        );
-        org.spongepowered.asm.mixin.injection.Inject headInject =
-                headMethod.getAnnotation(org.spongepowered.asm.mixin.injection.Inject.class);
-        assertNotNull(headInject);
-        assertEquals(magicResultsDesc, headInject.method()[0]);
-        assertEquals("HEAD", headInject.at()[0].value());
-
-        java.lang.reflect.Method retMethod = mixinClass.getDeclaredMethod(
-                "goose_curios$onMagicResultsReturn",
-                ItemStack.class, Level.class, LivingEntity.class, ISpell.class,
-                org.spongepowered.asm.mixin.injection.callback.CallbackInfo.class
-        );
-        org.spongepowered.asm.mixin.injection.Inject retInject =
-                retMethod.getAnnotation(org.spongepowered.asm.mixin.injection.Inject.class);
-        assertNotNull(retInject);
-        assertEquals(magicResultsDesc, retInject.method()[0]);
-        assertEquals("RETURN", retInject.at()[0].value());
     }
 
     @Test
-    void magicResultsFallbackFiresSecondariesOnlyWhenMainHandCanFireAndDisablesAfterRedirectObserved() {
+    void revelationFixSilenceBlocksSecondaryVolleyEvenWhenMainHandMarkedFired() {
         NineCalamitiesVolleyManager.clearAll();
-        NineCalamitiesVolleyManager.resetMainSpellRedirectObservationForTest();
         try {
             ServerPlayer player = mock(ServerPlayer.class);
             ServerLevel level = mock(ServerLevel.class);
@@ -901,8 +878,7 @@ class NineCalamitiesVolleyTest {
 
             try (var handlerStatic = mockStatic(NineCalamitiesEventHandler.class, CALLS_REAL_METHODS);
                  var volleyStatic = mockStatic(NineCalamitiesVolleyManager.class, CALLS_REAL_METHODS);
-                 var wandStatic = mockStatic(IWand.class);
-                 var seStatic = mockStatic(com.Polarice3.Goety.utils.SEHelper.class)) {
+                 var wandStatic = mockStatic(IWand.class)) {
                 handlerStatic.when(() -> NineCalamitiesEventHandler.hasNineCalamitiesRing(player)).thenReturn(true);
                 handlerStatic.when(() -> NineCalamitiesEventHandler.paramsFor(player)).thenReturn(NineCalamitiesConfig.Params.defaults());
                 volleyStatic.when(() -> NineCalamitiesVolleyManager.collectFloatingWands(eq(player), any()))
@@ -912,34 +888,20 @@ class NineCalamitiesVolleyTest {
                 wandStatic.when(() -> IWand.getFocus(secStack)).thenReturn(secFocus);
                 wandStatic.when(() -> IWand.getFocus(mainStack)).thenReturn(ItemStack.EMPTY);
 
-                // Case 1: 生存模式灵魂不足 -> 兜底逻辑绝不误标主手已施法，副魔杖不触发
-                seStatic.when(() -> com.Polarice3.Goety.utils.SEHelper.getSoulsAmount(player, 50)).thenReturn(false);
+                // 未标记主手施法 -> 不齐射副魔杖
                 assertTrue(NineCalamitiesVolleyManager.handleDarkWandUseIsNotInstant(
                         mainWand, mainSpell, player, mainStack, level, player, true));
-                NineCalamitiesVolleyManager.onMagicResultsHead(mainWand, mainStack, level, player, mainSpell);
-                NineCalamitiesVolleyManager.onMagicResultsReturn(mainStack, level, player);
                 NineCalamitiesVolleyManager.onServerFinishUsing(player, mainStack);
-                assertEquals(0, secResultCalls.get(), "Insufficient souls must not trigger secondary volley");
+                assertEquals(0, secResultCalls.get(), "Unfired main hand must not trigger secondary volley");
 
-                // Case 2: 灵魂充足且未知字节码改写导致 @Redirect 未命中 -> 兜底头/尾正常补标并齐射副魔杖
-                seStatic.when(() -> com.Polarice3.Goety.utils.SEHelper.getSoulsAmount(player, 50)).thenReturn(true);
+                // 正常由 @Redirect 标记主手已施法 -> 齐射副魔杖
                 assertTrue(NineCalamitiesVolleyManager.handleDarkWandUseIsNotInstant(
                         mainWand, mainSpell, player, mainStack, level, player, true));
-                NineCalamitiesVolleyManager.onMagicResultsHead(mainWand, mainStack, level, player, mainSpell);
-                NineCalamitiesVolleyManager.onMagicResultsReturn(mainStack, level, player);
+                NineCalamitiesVolleyManager.markMainSpellFired(player, mainStack);
                 NineCalamitiesVolleyManager.onServerFinishUsing(player, mainStack);
-                assertEquals(1, secResultCalls.get(), "Fallback head/return must trigger secondary volley when main hand succeeds");
+                assertEquals(1, secResultCalls.get(), "Marked main hand cast must fire secondary volley");
 
-                // Case 3: 一旦观测到精准 @Redirect（原版或 RevelationFix），兜底路径立即让位，不重复干预
-                NineCalamitiesVolleyManager.markMainSpellResultRedirectObserved();
-                assertTrue(NineCalamitiesVolleyManager.handleDarkWandUseIsNotInstant(
-                        mainWand, mainSpell, player, mainStack, level, player, true));
-                NineCalamitiesVolleyManager.onMagicResultsHead(mainWand, mainStack, level, player, mainSpell);
-                NineCalamitiesVolleyManager.onMagicResultsReturn(mainStack, level, player);
-                NineCalamitiesVolleyManager.onServerFinishUsing(player, mainStack);
-                assertEquals(1, secResultCalls.get(), "Fallback must stay inactive once precise redirect is observed");
-
-                // Case 4: 被 RevelationFix 禁魔时，即便主手打标也不会齐射副魔杖
+                // 被 RevelationFix 禁魔时，即便主手打标也不会齐射副魔杖
                 volleyStatic.when(() -> NineCalamitiesVolleyManager.isSilencedByRevelationFix(player)).thenReturn(true);
                 assertTrue(NineCalamitiesVolleyManager.handleDarkWandUseIsNotInstant(
                         mainWand, mainSpell, player, mainStack, level, player, true));
@@ -949,7 +911,6 @@ class NineCalamitiesVolleyTest {
             }
         } finally {
             NineCalamitiesVolleyManager.clearAll();
-            NineCalamitiesVolleyManager.resetMainSpellRedirectObservationForTest();
         }
     }
 }

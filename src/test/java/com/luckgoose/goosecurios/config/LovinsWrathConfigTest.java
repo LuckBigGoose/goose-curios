@@ -29,13 +29,13 @@ class LovinsWrathConfigTest {
     }
 
     @Test
-    void legacyEntriesBecomeOneTimeMilestones() {
+    void nonObjectEntriesAreSafelyIgnoredWithoutBreakingValidTargets() {
         var targets = LovinsWrathConfig.parseGrowthTargets(List.of(
                 JsonParser.parseString("\"minecraft:zombie\""),
-                JsonParser.parseString("\"minecraft:wither=25\"")));
-        assertEquals(1, targets.get(0).milestones().get(0).kills());
-        assertEquals(1, targets.get(0).milestones().get(0).wrath());
-        assertEquals(25, targets.get(1).milestones().get(0).wrath());
+                JsonParser.parseString("{\"id\":\"minecraft:wither\",\"kills\":1,\"wrath\":25}")));
+        assertEquals(1, targets.size());
+        assertEquals("minecraft:wither", targets.get(0).key());
+        assertEquals(25, targets.get(0).milestones().get(0).wrath());
     }
 
     @Test

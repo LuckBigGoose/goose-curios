@@ -45,7 +45,6 @@ public final class LovinsWrathConfig {
     private static final Gson COMPACT_GSON = new Gson();
     private static final String CONFIG_DIR = "goose/goose-curios";
     private static final String CONFIG_FILE = "lovins-wrath.json";
-    private static final int DEFAULT_TARGET_POINTS = 1;
 
     private static final String DEFAULT_JSON = """
             {
@@ -576,23 +575,10 @@ public final class LovinsWrathConfig {
         Map<String, GrowthTarget> targets = new LinkedHashMap<>();
         for (JsonElement entry : entries) {
             try {
-                String target;
-                int kills;
-                int wrath;
-                if (entry.isJsonPrimitive() && entry.getAsJsonPrimitive().isString()) {
-                    String[] legacy = entry.getAsString().split("=", -1);
-                    if (legacy.length > 2) {
-                        throw new IllegalArgumentException("Invalid legacy target");
-                    }
-                    target = legacy[0].trim();
-                    kills = 1;
-                    wrath = legacy.length == 2 ? Integer.parseInt(legacy[1].trim()) : DEFAULT_TARGET_POINTS;
-                } else {
-                    JsonObject object = entry.getAsJsonObject();
-                    target = object.get("id").getAsString().trim();
-                    kills = Integer.parseInt(object.get("kills").getAsString());
-                    wrath = Integer.parseInt(object.get("wrath").getAsString());
-                }
+                JsonObject object = entry.getAsJsonObject();
+                String target = object.get("id").getAsString().trim();
+                int kills = Integer.parseInt(object.get("kills").getAsString());
+                int wrath = Integer.parseInt(object.get("wrath").getAsString());
                 ResourceLocation id = parseId(target);
                 if (id == null) {
                     throw new IllegalArgumentException("Invalid entity ID");
