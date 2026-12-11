@@ -1,13 +1,18 @@
 package com.luckgoose.goosecurios.item;
 
+import com.luckgoose.goosecurios.config.LovinsWrathConfig;
 import com.luckgoose.goosecurios.event.LovinsWrathEventHandler;
+import com.luckgoose.goosecurios.util.CurioPresenceIndex;
 import com.luckgoose.goosecurios.util.LovinsWrathRules;
 import net.minecraft.SharedConstants;
 import net.minecraft.server.Bootstrap;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
 import net.minecraft.world.level.Level;
 import net.minecraftforge.common.util.LazyOptional;
+import net.minecraftforge.event.entity.player.PlayerEvent;
 import net.minecraftforge.eventbus.api.Event;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -15,7 +20,13 @@ import top.theillusivec4.curios.api.CuriosApi;
 import top.theillusivec4.curios.api.SlotContext;
 import top.theillusivec4.curios.api.event.CurioEquipEvent;
 import top.theillusivec4.curios.api.type.capability.ICurio;
+import top.theillusivec4.curios.api.type.capability.ICuriosItemHandler;
+import top.theillusivec4.curios.api.type.inventory.ICurioStacksHandler;
+import top.theillusivec4.curios.api.type.inventory.IDynamicStackHandler;
 import top.theillusivec4.curios.common.inventory.DynamicStackHandler;
+
+import java.util.Map;
+import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -55,7 +66,7 @@ class LovinsWrathSlotTest {
         var handler = new LovinsWrathEventHandler();
         try (var items = mockStatic(LovinsWrathItem.class); var rules = mockStatic(LovinsWrathRules.class)) {
             items.when(() -> LovinsWrathItem.isLovinsWrath(stack)).thenReturn(true);
-            rules.when(() -> LovinsWrathRules.hasLovinsWrath(wearer)).thenReturn(false);
+            rules.when(() -> LovinsWrathRules.hasOtherLovinsWrath(wearer, "custom_accessory", 2)).thenReturn(false);
             var first = new CurioEquipEvent(stack, context);
             handler.onCurioEquip(first);
             assertEquals(Event.Result.DEFAULT, first.getResult());
@@ -63,10 +74,80 @@ class LovinsWrathSlotTest {
             blockedElsewhere.setResult(Event.Result.DENY);
             handler.onCurioEquip(blockedElsewhere);
             assertEquals(Event.Result.DENY, blockedElsewhere.getResult());
-            rules.when(() -> LovinsWrathRules.hasLovinsWrath(wearer)).thenReturn(true);
+            rules.when(() -> LovinsWrathRules.hasOtherLovinsWrath(wearer, "custom_accessory", 2)).thenReturn(true);
             var duplicate = new CurioEquipEvent(stack, context);
             handler.onCurioEquip(duplicate);
             assertEquals(Event.Result.DENY, duplicate.getResult());
+        }
+    }
+
+    @Test
+    void keepInventoryDeathCloneDoesNotSelfDenyLovinsWrathAndStillBlocksSecondRing() {
+        UUID playerId = UUID.randomUUID();
+        ServerPlayer oldPlayer = mock(ServerPlayer.class);
+        ServerPlayer newPlayer = mock(ServerPlayer.class);
+        when(oldPlayer.getUUID()).thenReturn(playerId);
+        when(newPlayer.getUUID()).thenReturn(playerId);
+
+        ItemStack lovinStack = mock(ItemStack.class);
+        ItemStack forbiddenStack = new ItemStack(Items.GOLD_INGOT);
+        ItemStack emptyStack = ItemStack.EMPTY;
+
+        IDynamicStackHandler ringStacks = mock(IDynamicStackHandler.class);
+        when(ringStacks.getSlots()).thenReturn(2);
+        when(ringStacks.getStackInSlot(0)).thenReturn(emptyStack);
+        when(ringStacks.getStackInSlot(1)).thenReturn(emptyStack);
+
+        ICurioStacksHandler ringHandler = mock(ICurioStacksHandler.class);
+        when(ringHandler.getStacks()).thenReturn(ringStacks);
+
+        ICuriosItemHandler newCurios = mock(ICuriosItemHandler.class);
+        when(newCurios.getCurios()).thenReturn(Map.of("ring", ringHandler));
+
+        LovinsWrathEventHandler handler = new LovinsWrathEventHandler();
+        CurioPresenceIndex.Events presenceEvents = new CurioPresenceIndex.Events();
+        try (var api = mockStatic(CuriosApi.class);
+             var items = mockStatic(LovinsWrathItem.class);
+             var cfg = mockStatic(LovinsWrathConfig.class)) {
+            api.when(() -> CuriosApi.getCuriosInventory(newPlayer)).thenReturn(LazyOptional.of(() -> newCurios));
+            items.when(() -> LovinsWrathItem.isLovinsWrath(lovinStack)).thenReturn(true);
+            items.when(() -> LovinsWrathItem.isLovinsWrath(forbiddenStack)).thenReturn(false);
+            items.when(() -> LovinsWrathItem.isLovinsWrath(emptyStack)).thenReturn(false);
+            cfg.when(() -> LovinsWrathConfig.isAllowedCurio(forbiddenStack)).thenReturn(false);
+
+            // 模拟死亡前旧玩家在 CurioPresenceIndex 留有 BIT_LOVINS_WRATH 缓存
+            CurioPresenceIndex.setServerPlayerBit(playerId, CurioPresenceIndex.BIT_LOVINS_WRATH, true);
+            assertEquals(Boolean.TRUE, CurioPresenceIndex.getCachedServerPlayerBit(playerId, CurioPresenceIndex.BIT_LOVINS_WRATH));
+
+            // 1. PlayerEvent.Clone HIGHEST 阶段先清掉旧玩家 UUID 的残留缓存
+            presenceEvents.onPlayerClonePre(new PlayerEvent.Clone(newPlayer, oldPlayer, true));
+            assertNull(CurioPresenceIndex.getCachedServerPlayerBit(playerId, CurioPresenceIndex.BIT_LOVINS_WRATH));
+
+            // 2. 即使缓存尚未刷新（或极端情况下仍残留 TRUE），克隆期间 Curios 校验新玩家 ring#0 放入「罪业怒火」也绝不自拒
+            CurioPresenceIndex.setServerPlayerBit(playerId, CurioPresenceIndex.BIT_LOVINS_WRATH, true);
+            SlotContext ring0 = new SlotContext("ring", newPlayer, 0, false, true);
+            CurioEquipEvent cloneEquip = new CurioEquipEvent(lovinStack, ring0);
+            handler.onCurioEquip(cloneEquip);
+            assertEquals(Event.Result.DEFAULT, cloneEquip.getResult(),
+                    "Cloning Lovin's Wrath into new player's empty ring#0 must never self-deny");
+
+            // 3. 放入 ring#0 之后，原地复验 ring#0 仍允许，但尝试在 ring#1 佩戴第二枚「罪业怒火」或非白名单饰品必须拒绝
+            when(ringStacks.getStackInSlot(0)).thenReturn(lovinStack);
+            assertFalse(LovinsWrathRules.hasOtherLovinsWrath(newPlayer, "ring", 0));
+            assertTrue(LovinsWrathRules.hasOtherLovinsWrath(newPlayer, "ring", 1));
+
+            SlotContext ring1 = new SlotContext("ring", newPlayer, 1, false, true);
+            CurioEquipEvent duplicateEquip = new CurioEquipEvent(lovinStack, ring1);
+            handler.onCurioEquip(duplicateEquip);
+            assertEquals(Event.Result.DENY, duplicateEquip.getResult(),
+                    "Second Lovin's Wrath in another slot must still be denied");
+
+            CurioEquipEvent forbiddenEquip = new CurioEquipEvent(forbiddenStack, ring1);
+            handler.onCurioEquip(forbiddenEquip);
+            assertEquals(Event.Result.DENY, forbiddenEquip.getResult(),
+                    "Non-whitelisted curio in another slot must still be denied");
+        } finally {
+            CurioPresenceIndex.clearServer();
         }
     }
 

@@ -68,6 +68,158 @@ public final class IronsBookburnerTooltipHelper {
 
     private static final ThreadLocal<CastTimeContext> CONTEXT = ThreadLocal.withInitial(CastTimeContext::new);
 
+    /** 跨版本静态反射句柄缓存：启动/首次命中探测一次，彻底消除 60-240Hz Tooltip 渲染中的 Class.forName / getMethod / 异常控制流。 */
+    private static volatile boolean clientManagerProbed;
+    @Nullable
+    private static java.lang.invoke.MethodHandle mhGetSpellSelectionManager;
+
+    private static final class ManagerAccessors {
+        @Nullable final java.lang.invoke.MethodHandle getSelectedSpellData;
+        @Nullable final java.lang.invoke.MethodHandle getSelection;
+
+        ManagerAccessors(@Nullable java.lang.invoke.MethodHandle getSelectedSpellData,
+                         @Nullable java.lang.invoke.MethodHandle getSelection) {
+            this.getSelectedSpellData = getSelectedSpellData;
+            this.getSelection = getSelection;
+        }
+    }
+
+    private static final ClassValue<ManagerAccessors> MANAGER_ACCESSORS = new ClassValue<>() {
+        @Override
+        protected ManagerAccessors computeValue(Class<?> type) {
+            return new ManagerAccessors(
+                    findZeroArgObjectMethod(type, "getSelectedSpellData"),
+                    findZeroArgObjectMethod(type, "getSelection")
+            );
+        }
+    };
+
+    private static final class HolderAccessors {
+        @Nullable final java.lang.invoke.MethodHandle getSpell;
+        @Nullable final java.lang.invoke.MethodHandle getLevel;
+        @Nullable final java.lang.invoke.MethodHandle spellDataMethod;
+        @Nullable final java.lang.invoke.MethodHandle spellDataField;
+
+        HolderAccessors(@Nullable java.lang.invoke.MethodHandle getSpell,
+                        @Nullable java.lang.invoke.MethodHandle getLevel,
+                        @Nullable java.lang.invoke.MethodHandle spellDataMethod,
+                        @Nullable java.lang.invoke.MethodHandle spellDataField) {
+            this.getSpell = getSpell;
+            this.getLevel = getLevel;
+            this.spellDataMethod = spellDataMethod;
+            this.spellDataField = spellDataField;
+        }
+    }
+
+    private static final ClassValue<HolderAccessors> HOLDER_ACCESSORS = new ClassValue<>() {
+        @Override
+        protected HolderAccessors computeValue(Class<?> type) {
+            java.lang.invoke.MethodHandle getSpell = findZeroArgObjectMethod(type, "getSpell");
+            java.lang.invoke.MethodHandle getLevel = getSpell != null ? findZeroArgObjectMethod(type, "getLevel") : null;
+            java.lang.invoke.MethodHandle sdMethod = findZeroArgObjectMethod(type, "spellData");
+            java.lang.invoke.MethodHandle sdField = null;
+            if (sdMethod == null) {
+                try {
+                    Field f = type.getField("spellData");
+                    f.setAccessible(true);
+                    sdField = java.lang.invoke.MethodHandles.lookup().unreflectGetter(f)
+                            .asType(java.lang.invoke.MethodType.methodType(Object.class, Object.class));
+                } catch (Throwable ignored) {
+                }
+            }
+            return new HolderAccessors(getSpell, getLevel, sdMethod, sdField);
+        }
+    };
+
+    private static volatile boolean containerStaticProbed;
+    @Nullable
+    private static java.lang.invoke.MethodHandle mhContainerIsSpellContainer;
+    @Nullable
+    private static java.lang.invoke.MethodHandle mhContainerGet;
+
+    private static final class ContainerAccessors {
+        @Nullable final java.lang.invoke.MethodHandle isEmpty;
+        @Nullable final java.lang.invoke.MethodHandle getActiveSpells;
+        @Nullable final java.lang.invoke.MethodHandle getActiveSpellCount;
+        @Nullable final java.lang.invoke.MethodHandle getSpellAtIndex;
+
+        ContainerAccessors(@Nullable java.lang.invoke.MethodHandle isEmpty,
+                           @Nullable java.lang.invoke.MethodHandle getActiveSpells,
+                           @Nullable java.lang.invoke.MethodHandle getActiveSpellCount,
+                           @Nullable java.lang.invoke.MethodHandle getSpellAtIndex) {
+            this.isEmpty = isEmpty;
+            this.getActiveSpells = getActiveSpells;
+            this.getActiveSpellCount = getActiveSpellCount;
+            this.getSpellAtIndex = getSpellAtIndex;
+        }
+    }
+
+    private static final ClassValue<ContainerAccessors> CONTAINER_ACCESSORS = new ClassValue<>() {
+        @Override
+        protected ContainerAccessors computeValue(Class<?> type) {
+            java.lang.invoke.MethodHandle getAt = null;
+            try {
+                Method m = type.getMethod("getSpellAtIndex", int.class);
+                m.setAccessible(true);
+                getAt = java.lang.invoke.MethodHandles.lookup().unreflect(m)
+                        .asType(java.lang.invoke.MethodType.methodType(Object.class, Object.class, int.class));
+            } catch (Throwable ignored) {
+            }
+            return new ContainerAccessors(
+                    findZeroArgObjectMethod(type, "isEmpty"),
+                    findZeroArgObjectMethod(type, "getActiveSpells"),
+                    findZeroArgObjectMethod(type, "getActiveSpellCount"),
+                    getAt
+            );
+        }
+    };
+
+    @Nullable
+    private static java.lang.invoke.MethodHandle findZeroArgObjectMethod(Class<?> type, String name) {
+        try {
+            Method m = type.getMethod(name);
+            m.setAccessible(true);
+            return java.lang.invoke.MethodHandles.lookup().unreflect(m)
+                    .asType(java.lang.invoke.MethodType.methodType(Object.class, Object.class));
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    @Nullable
+    private static java.lang.invoke.MethodHandle getSpellSelectionManagerHandle() {
+        if (!clientManagerProbed) {
+            try {
+                Class<?> clientMagicData = Class.forName("io.redspace.ironsspellbooks.player.ClientMagicData");
+                Method m = clientMagicData.getMethod("getSpellSelectionManager");
+                mhGetSpellSelectionManager = java.lang.invoke.MethodHandles.publicLookup().unreflect(m)
+                        .asType(java.lang.invoke.MethodType.methodType(Object.class));
+            } catch (Throwable ignored) {
+                mhGetSpellSelectionManager = null;
+            }
+            clientManagerProbed = true;
+        }
+        return mhGetSpellSelectionManager;
+    }
+
+    private static void ensureContainerStaticHandles() {
+        if (containerStaticProbed) {
+            return;
+        }
+        try {
+            Method isC = ISpellContainer.class.getMethod("isSpellContainer", ItemStack.class);
+            mhContainerIsSpellContainer = java.lang.invoke.MethodHandles.publicLookup().unreflect(isC)
+                    .asType(java.lang.invoke.MethodType.methodType(Object.class, ItemStack.class));
+            Method getM = ISpellContainer.class.getMethod("get", ItemStack.class);
+            mhContainerGet = java.lang.invoke.MethodHandles.publicLookup().unreflect(getM)
+                    .asType(java.lang.invoke.MethodType.methodType(Object.class, ItemStack.class));
+        } catch (Throwable ignored) {
+            mhContainerIsSpellContainer = null;
+            mhContainerGet = null;
+        }
+        containerStaticProbed = true;
+    }
+
     private IronsBookburnerTooltipHelper() {
     }
 
@@ -166,30 +318,74 @@ public final class IronsBookburnerTooltipHelper {
         if (event == null || !BookburnerState.isClientLocalEquipped()) {
             return;
         }
-        List<Component> tooltip = event.getToolTip();
-        ItemStack stack = event.getItemStack();
-        if (tooltip == null || tooltip.isEmpty() || stack == null || stack.isEmpty()) {
-            return;
+        try {
+            List<Component> tooltip = event.getToolTip();
+            ItemStack stack = event.getItemStack();
+            if (tooltip == null || tooltip.isEmpty() || stack == null || stack.isEmpty()) {
+                return;
+            }
+            boolean isScroll = isScrollItemSafe(stack);
+            // 单遍无 varargs 扫描：同时定位已有打标、原版施法时间行与活跃法术插入点，非铁魔法物品零分配快速退出
+            int existingCastIdx = -1;
+            int activeInsertIdx = -1;
+            for (int i = 0, n = tooltip.size(); i < n; i++) {
+                int mask = classifyLineKeys(tooltip.get(i));
+                if ((mask & KEY_FLAG_BOOKBURNER) != 0) {
+                    return;
+                }
+                if (i >= 1) {
+                    if (existingCastIdx < 0 && (mask & KEY_FLAG_VANILLA_CAST) != 0) {
+                        existingCastIdx = i;
+                    }
+                    if (activeInsertIdx < 0 && (mask & KEY_FLAG_ACTIVE_SPELL) != 0) {
+                        activeInsertIdx = i;
+                    }
+                }
+            }
+            if (!isScroll && activeInsertIdx < 0 && existingCastIdx < 0) {
+                return;
+            }
+            LivingEntity viewer = event.getEntity() != null ? event.getEntity() : fallbackViewer;
+            ResolvedSpell resolved = resolveSpellAfterScan(stack, viewer, isScroll);
+            if (resolved == null) {
+                return;
+            }
+            applyTooltipFallbackScanned(tooltip, resolved.spell(), resolved.effectiveLevel(), viewer,
+                    resolved.isScroll(), BookburnerState.getClientParams(), existingCastIdx, activeInsertIdx);
+        } finally {
+            clearCastTimeContext();
         }
-        if (containsBookburnerTag(tooltip)) {
-            return;
-        }
-        LivingEntity viewer = event.getEntity() != null ? event.getEntity() : fallbackViewer;
-        ResolvedSpell resolved = resolveSpellSafe(stack, viewer, tooltip);
-        if (resolved == null) {
-            return;
-        }
-        applyTooltipFallback(tooltip, resolved.spell(), resolved.effectiveLevel(), viewer,
-                resolved.isScroll(), BookburnerState.getClientParams());
     }
 
     static boolean applyTooltipFallback(List<Component> tooltip, AbstractSpell spell, int spellLevel,
                                         @Nullable LivingEntity entity, boolean isScroll,
                                         @Nullable BookburnerState.Params params) {
-        if (tooltip == null || tooltip.isEmpty() || spell == null || containsBookburnerTag(tooltip)) {
+        if (tooltip == null || tooltip.isEmpty() || spell == null) {
             return false;
         }
-        int existingCastIdx = findVanillaCastTimeLineIndex(tooltip);
+        int existingCastIdx = -1;
+        int activeInsertIdx = -1;
+        for (int i = 0, n = tooltip.size(); i < n; i++) {
+            int mask = classifyLineKeys(tooltip.get(i));
+            if ((mask & KEY_FLAG_BOOKBURNER) != 0) {
+                return false;
+            }
+            if (i >= 1) {
+                if (existingCastIdx < 0 && (mask & KEY_FLAG_VANILLA_CAST) != 0) {
+                    existingCastIdx = i;
+                }
+                if (activeInsertIdx < 0 && (mask & KEY_FLAG_ACTIVE_SPELL) != 0) {
+                    activeInsertIdx = i;
+                }
+            }
+        }
+        return applyTooltipFallbackScanned(tooltip, spell, spellLevel, entity, isScroll, params, existingCastIdx, activeInsertIdx);
+    }
+
+    private static boolean applyTooltipFallbackScanned(List<Component> tooltip, AbstractSpell spell, int spellLevel,
+                                                       @Nullable LivingEntity entity, boolean isScroll,
+                                                       @Nullable BookburnerState.Params params,
+                                                       int existingCastIdx, int activeInsertIdx) {
         if (existingCastIdx >= 0) {
             Component existingLine = tooltip.get(existingCastIdx);
             String indent = extractLeadingSpaces(existingLine);
@@ -209,7 +405,7 @@ public final class IronsBookburnerTooltipHelper {
             return true;
         }
         if (spell.getCastType() == CastType.INSTANT) {
-            int insertIdx = isScroll ? findScrollInsertIndex(tooltip) : findActiveInsertIndex(tooltip);
+            int insertIdx = isScroll ? findScrollInsertIndex(tooltip, activeInsertIdx) : activeInsertIdx;
             if (insertIdx >= 0) {
                 String indent = isScroll ? " " : extractLeadingSpaces(tooltip.get(insertIdx)) + " ";
                 MutableComponent instantLine = Component.literal(indent)
@@ -222,12 +418,8 @@ public final class IronsBookburnerTooltipHelper {
     }
 
     @Nullable
-    private static ResolvedSpell resolveSpellSafe(ItemStack stack, @Nullable LivingEntity entity,
-                                                  List<Component> tooltip) {
-        boolean isScroll = isScrollItemSafe(stack);
-        if (!isScroll && findActiveInsertIndex(tooltip) < 0 && findVanillaCastTimeLineIndex(tooltip) < 0) {
-            return null;
-        }
+    private static ResolvedSpell resolveSpellAfterScan(ItemStack stack, @Nullable LivingEntity entity,
+                                                       boolean isScroll) {
         ResolvedSpell fromContainer = resolveFromSpellContainer(stack, entity, isScroll);
         if (fromContainer != null) {
             return fromContainer;
@@ -273,40 +465,41 @@ public final class IronsBookburnerTooltipHelper {
     @Nullable
     private static ResolvedSpell resolveFromSpellContainerReflective(ItemStack stack, @Nullable LivingEntity entity,
                                                                      boolean isScroll) {
+        ensureContainerStaticHandles();
+        if (mhContainerIsSpellContainer == null || mhContainerGet == null) {
+            return null;
+        }
         try {
-            Method isContainer = ISpellContainer.class.getMethod("isSpellContainer", ItemStack.class);
-            if (!Boolean.TRUE.equals(isContainer.invoke(null, stack))) {
+            if (!Boolean.TRUE.equals(mhContainerIsSpellContainer.invokeExact(stack))) {
                 return null;
             }
-            Method getMethod = ISpellContainer.class.getMethod("get", ItemStack.class);
-            Object container = getMethod.invoke(null, stack);
+            Object container = mhContainerGet.invokeExact(stack);
             if (container == null) {
                 return null;
             }
-            Method isEmpty = container.getClass().getMethod("isEmpty");
-            if (Boolean.TRUE.equals(isEmpty.invoke(container))) {
+            ContainerAccessors acc = CONTAINER_ACCESSORS.get(container.getClass());
+            if (acc.isEmpty != null && Boolean.TRUE.equals(acc.isEmpty.invokeExact(container))) {
                 return null;
             }
-            try {
-                Method activeMethod = container.getClass().getMethod("getActiveSpells");
-                Object activeObj = activeMethod.invoke(container);
+            if (acc.getActiveSpells != null) {
+                Object activeObj = acc.getActiveSpells.invokeExact(container);
                 if (activeObj instanceof List<?> list && !list.isEmpty()) {
                     if (!isScroll && list.size() != 1) {
                         return null;
                     }
                     return extractResolvedSpell(list.get(0), entity, isScroll);
                 }
-            } catch (NoSuchMethodException ignored) {
             }
-            if (!isScroll) {
-                Method countMethod = container.getClass().getMethod("getActiveSpellCount");
-                Object countObj = countMethod.invoke(container);
+            if (!isScroll && acc.getActiveSpellCount != null) {
+                Object countObj = acc.getActiveSpellCount.invokeExact(container);
                 if (!(countObj instanceof Integer count) || count != 1) {
                     return null;
                 }
             }
-            Method getAt = container.getClass().getMethod("getSpellAtIndex", int.class);
-            return extractResolvedSpell(getAt.invoke(container, 0), entity, isScroll);
+            if (acc.getSpellAtIndex != null) {
+                return extractResolvedSpell(acc.getSpellAtIndex.invokeExact(container, 0), entity, isScroll);
+            }
+            return null;
         } catch (Throwable ignored) {
             return null;
         }
@@ -314,24 +507,26 @@ public final class IronsBookburnerTooltipHelper {
 
     @Nullable
     private static ResolvedSpell resolveSelectedSpellFromManager(@Nullable LivingEntity entity) {
+        java.lang.invoke.MethodHandle getManager = getSpellSelectionManagerHandle();
+        if (getManager == null) {
+            return null;
+        }
         try {
-            Class<?> clientMagicData = Class.forName("io.redspace.ironsspellbooks.player.ClientMagicData");
-            Object manager = clientMagicData.getMethod("getSpellSelectionManager").invoke(null);
+            Object manager = getManager.invokeExact();
             if (manager == null) {
                 return null;
             }
-            try {
-                Object selected = manager.getClass().getMethod("getSelectedSpellData").invoke(manager);
+            ManagerAccessors acc = MANAGER_ACCESSORS.get(manager.getClass());
+            if (acc.getSelectedSpellData != null) {
+                Object selected = acc.getSelectedSpellData.invokeExact(manager);
                 ResolvedSpell resolved = extractResolvedSpell(selected, entity, false);
                 if (resolved != null) {
                     return resolved;
                 }
-            } catch (NoSuchMethodException ignored) {
             }
-            try {
-                Object selection = manager.getClass().getMethod("getSelection").invoke(manager);
+            if (acc.getSelection != null) {
+                Object selection = acc.getSelection.invokeExact(manager);
                 return extractResolvedSpell(selection, entity, false);
-            } catch (NoSuchMethodException ignored) {
             }
             return null;
         } catch (Throwable ignored) {
@@ -357,29 +552,35 @@ public final class IronsBookburnerTooltipHelper {
             }
         } catch (LinkageError | RuntimeException ignored) {
         }
-        try {
-            Object spellObj = holder.getClass().getMethod("getSpell").invoke(holder);
-            if (spellObj instanceof AbstractSpell spell) {
-                Object lvlObj = holder.getClass().getMethod("getLevel").invoke(holder);
-                int rawLvl = lvlObj instanceof Integer i ? i : 1;
-                return wrapResolvedSpell(spell, rawLvl, entity, isScroll);
+        HolderAccessors acc = HOLDER_ACCESSORS.get(holder.getClass());
+        if (acc.getSpell != null) {
+            try {
+                Object spellObj = acc.getSpell.invokeExact(holder);
+                if (spellObj instanceof AbstractSpell spell) {
+                    Object lvlObj = acc.getLevel != null ? acc.getLevel.invokeExact(holder) : null;
+                    int rawLvl = lvlObj instanceof Integer i ? i : 1;
+                    return wrapResolvedSpell(spell, rawLvl, entity, isScroll);
+                }
+            } catch (Throwable ignored) {
             }
-        } catch (Throwable ignored) {
         }
-        try {
-            Object nested = holder.getClass().getMethod("spellData").invoke(holder);
-            if (nested != null && nested != holder) {
-                return extractResolvedSpell(nested, entity, isScroll, depth + 1);
+        if (acc.spellDataMethod != null) {
+            try {
+                Object nested = acc.spellDataMethod.invokeExact(holder);
+                if (nested != null && nested != holder) {
+                    return extractResolvedSpell(nested, entity, isScroll, depth + 1);
+                }
+            } catch (Throwable ignored) {
             }
-        } catch (Throwable ignored) {
         }
-        try {
-            Field spellDataField = holder.getClass().getField("spellData");
-            Object nested = spellDataField.get(holder);
-            if (nested != null && nested != holder) {
-                return extractResolvedSpell(nested, entity, isScroll, depth + 1);
+        if (acc.spellDataField != null) {
+            try {
+                Object nested = acc.spellDataField.invokeExact(holder);
+                if (nested != null && nested != holder) {
+                    return extractResolvedSpell(nested, entity, isScroll, depth + 1);
+                }
+            } catch (Throwable ignored) {
             }
-        } catch (Throwable ignored) {
         }
         return null;
     }
@@ -455,51 +656,56 @@ public final class IronsBookburnerTooltipHelper {
         return String.format(Locale.ROOT, "%.1f%%", rounded1);
     }
 
-    private static boolean containsBookburnerTag(List<? extends Component> lines) {
-        for (Component line : lines) {
-            if (containsAnyTranslationKey(line, KEY_CHANTED_TAG, KEY_NON_CHANTED_TAG, KEY_NON_CHANTED_TAG_ZERO)) {
-                return true;
+    private static final int KEY_FLAG_BOOKBURNER = 1 << 0;
+    private static final int KEY_FLAG_VANILLA_CAST = 1 << 1;
+    private static final int KEY_FLAG_ACTIVE_SPELL = 1 << 2;
+    private static final int KEY_FLAG_SCROLL_HEADER = 1 << 3;
+
+    private static int classifyLineKeys(@Nullable Component component) {
+        if (component == null) {
+            return 0;
+        }
+        int mask = 0;
+        if (component.getContents() instanceof TranslatableContents translatable) {
+            String key = translatable.getKey();
+            if (KEY_CHANTED_TAG.equals(key)
+                    || KEY_NON_CHANTED_TAG.equals(key)
+                    || KEY_NON_CHANTED_TAG_ZERO.equals(key)) {
+                return KEY_FLAG_BOOKBURNER;
+            }
+            if (IRONS_CAST_LONG_KEY.equals(key)
+                    || IRONS_CAST_CONTINUOUS_KEY.equals(key)
+                    || IRONS_CAST_INSTANT_KEY.equals(key)) {
+                mask |= KEY_FLAG_VANILLA_CAST;
+            } else if (IRONS_MANA_COST_KEY.equals(key)
+                    || IRONS_MANA_COST_PER_SEC_KEY.equals(key)
+                    || IRONS_COOLDOWN_KEY.equals(key)) {
+                mask |= KEY_FLAG_ACTIVE_SPELL;
+            } else if (IRONS_SCROLL_TOOLTIP_KEY.equals(key)) {
+                mask |= KEY_FLAG_SCROLL_HEADER;
             }
         }
-        return false;
-    }
-
-    private static int findVanillaCastTimeLineIndex(List<? extends Component> lines) {
-        for (int i = 1; i < lines.size(); i++) {
-            if (containsAnyTranslationKey(lines.get(i),
-                    IRONS_CAST_LONG_KEY, IRONS_CAST_CONTINUOUS_KEY, IRONS_CAST_INSTANT_KEY)) {
-                return i;
+        List<Component> siblings = component.getSiblings();
+        for (int i = 0, n = siblings.size(); i < n; i++) {
+            int childMask = classifyLineKeys(siblings.get(i));
+            if ((childMask & KEY_FLAG_BOOKBURNER) != 0) {
+                return KEY_FLAG_BOOKBURNER;
             }
+            mask |= childMask;
         }
-        return -1;
+        return mask;
     }
 
-    private static int findScrollInsertIndex(List<Component> lines) {
-        for (int i = 1; i < lines.size(); i++) {
-            if (containsAnyTranslationKey(lines.get(i), IRONS_SCROLL_TOOLTIP_KEY)) {
+    private static int findScrollInsertIndex(List<Component> lines, int fallbackActiveIdx) {
+        for (int i = 1, n = lines.size(); i < n; i++) {
+            if ((classifyLineKeys(lines.get(i)) & KEY_FLAG_SCROLL_HEADER) != 0) {
                 if (i > 1 && isBlankLine(lines.get(i - 1))) {
                     return i - 1;
                 }
                 return i;
             }
         }
-        for (int i = 1; i < lines.size(); i++) {
-            if (containsAnyTranslationKey(lines.get(i),
-                    IRONS_MANA_COST_KEY, IRONS_MANA_COST_PER_SEC_KEY, IRONS_COOLDOWN_KEY)) {
-                return i;
-            }
-        }
-        return -1;
-    }
-
-    private static int findActiveInsertIndex(List<? extends Component> lines) {
-        for (int i = 1; i < lines.size(); i++) {
-            if (containsAnyTranslationKey(lines.get(i),
-                    IRONS_MANA_COST_KEY, IRONS_MANA_COST_PER_SEC_KEY, IRONS_COOLDOWN_KEY)) {
-                return i;
-            }
-        }
-        return -1;
+        return fallbackActiveIdx;
     }
 
     @Nullable
@@ -536,25 +742,5 @@ public final class IronsBookburnerTooltipHelper {
 
     private static boolean isBlankLine(Component component) {
         return component != null && component.getSiblings().isEmpty() && component.getString().isEmpty();
-    }
-
-    private static boolean containsAnyTranslationKey(Component component, String... keys) {
-        if (component == null) {
-            return false;
-        }
-        if (component.getContents() instanceof TranslatableContents translatable) {
-            String key = translatable.getKey();
-            for (String candidate : keys) {
-                if (candidate.equals(key)) {
-                    return true;
-                }
-            }
-        }
-        for (Component sibling : component.getSiblings()) {
-            if (containsAnyTranslationKey(sibling, keys)) {
-                return true;
-            }
-        }
-        return false;
     }
 }

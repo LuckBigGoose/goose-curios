@@ -82,8 +82,98 @@ public final class IaijutsuIroncladState {
             int counterSaBuffTicks,
             int staggerDurationTicks,
             double staggerExtraDamage,
-            double unguardedExtraDamage
+            double unguardedExtraDamage,
+            int autoPressureMaxStacks,
+            int naturalPreciseWindowStepStacks,
+            int naturalPreciseWindowBonusTicks,
+            int extraPerfectWindowStepStacks,
+            int extraPerfectWindowBonusTicks,
+            double unguardedPressureDamageReductionPerStack
     ) {
+        public Params(
+                double pressurePerSecond,
+                int guardPressureGain,
+                int maxPressureStacks,
+                double sheathedSpeedPerStack,
+                int rankPointsPerSecond,
+                int perfectGuardRankHoldTicks,
+                int preciseGuardRankHoldTicks,
+                double aggroRadius,
+                int aggroIntervalTicks,
+                double guardMoveSpeedMultiplier,
+                double guardFacingAngleDegrees,
+                int perfectWindowTicks,
+                int preciseWindowTicks,
+                int followUpSafetyTicks,
+                int emptyReleaseCooldownTicks,
+                int perfectParryStunTicks,
+                int preciseParryStunTicks,
+                int sameSourceParryMinIntervalTicks,
+                int continuousStreamSuppressTicks,
+                double preciseDamageReduction,
+                double normalDamageReduction,
+                int normalGuardMaxHits,
+                int counterLeftClickWindowTicks,
+                double perfectDamageBonusPerStack,
+                double preciseDamageBonusPerStack,
+                double perfectCounterSaSpeedBonus,
+                double preciseCounterSaSpeedBonus,
+                double chainDamageBonusPerSuccess,
+                int maxChainBonusCount,
+                int counterSaBuffTicks,
+                int staggerDurationTicks,
+                double staggerExtraDamage,
+                double unguardedExtraDamage
+        ) {
+            this(pressurePerSecond, guardPressureGain, maxPressureStacks, sheathedSpeedPerStack,
+                    rankPointsPerSecond, perfectGuardRankHoldTicks, preciseGuardRankHoldTicks,
+                    aggroRadius, aggroIntervalTicks, guardMoveSpeedMultiplier, guardFacingAngleDegrees,
+                    perfectWindowTicks, preciseWindowTicks, followUpSafetyTicks, emptyReleaseCooldownTicks,
+                    perfectParryStunTicks, preciseParryStunTicks, sameSourceParryMinIntervalTicks,
+                    continuousStreamSuppressTicks, preciseDamageReduction, normalDamageReduction,
+                    normalGuardMaxHits, counterLeftClickWindowTicks, perfectDamageBonusPerStack,
+                    preciseDamageBonusPerStack, perfectCounterSaSpeedBonus, preciseCounterSaSpeedBonus,
+                    chainDamageBonusPerSuccess, maxChainBonusCount, counterSaBuffTicks,
+                    staggerDurationTicks, staggerExtraDamage, unguardedExtraDamage,
+                    3, 1, 2, 1, 2, 0.10D);
+        }
+
+        public int effectiveAutoPressureCap() {
+            return Math.max(0, Math.min(maxPressureStacks, autoPressureMaxStacks));
+        }
+
+        public int effectiveExtraPressureCap() {
+            return Math.max(0, maxPressureStacks - effectiveAutoPressureCap());
+        }
+
+        /**
+         * 计算当前剑势层数下的实际【完美格挡】窗口时长（tick）：仅额外剑势（超出自然上限段）可延长完美窗。
+         */
+        public int computeEffectivePerfectWindowTicks(int currentStacks) {
+            int basePerfect = Math.max(1, perfectWindowTicks);
+            int clamped = Math.max(0, Math.min(maxPressureStacks, currentStacks));
+            int extraStacks = Math.max(0, clamped - effectiveAutoPressureCap());
+            int step = Math.max(1, extraPerfectWindowStepStacks);
+            int bonus = extraPerfectWindowBonusTicks > 0 ? (extraStacks / step) * extraPerfectWindowBonusTicks : 0;
+            return basePerfect + bonus;
+        }
+
+        /**
+         * 计算当前剑势层数下的实际【精准格挡】结束时间（tick）：自然剑势延长精准窗时长，额外剑势延长完美窗时精准窗整体顺延。
+         */
+        public int computeEffectivePreciseWindowTicks(int currentStacks) {
+            int basePerfect = Math.max(1, perfectWindowTicks);
+            int basePreciseEnd = Math.max(basePerfect + 1, preciseWindowTicks);
+            int basePreciseSpan = basePreciseEnd - basePerfect;
+
+            int clamped = Math.max(0, Math.min(maxPressureStacks, currentStacks));
+            int naturalStacks = Math.min(clamped, effectiveAutoPressureCap());
+            int step = Math.max(1, naturalPreciseWindowStepStacks);
+            int preciseBonus = naturalPreciseWindowBonusTicks > 0 ? (naturalStacks / step) * naturalPreciseWindowBonusTicks : 0;
+
+            return computeEffectivePerfectWindowTicks(clamped) + basePreciseSpan + preciseBonus;
+        }
+
         public static Params fromConfig() {
             Params cached = cachedServerParams;
             if (cached != null) {
@@ -125,7 +215,13 @@ public final class IaijutsuIroncladState {
                         IaijutsuIroncladConfig.COUNTER_SA_BUFF_TICKS.get(),
                         IaijutsuIroncladConfig.STAGGER_DURATION_TICKS.get(),
                         IaijutsuIroncladConfig.STAGGER_EXTRA_DAMAGE.get(),
-                        IaijutsuIroncladConfig.UNGUARDED_EXTRA_DAMAGE.get()
+                        IaijutsuIroncladConfig.UNGUARDED_EXTRA_DAMAGE.get(),
+                        IaijutsuIroncladConfig.AUTO_PRESSURE_MAX_STACKS.get(),
+                        IaijutsuIroncladConfig.NATURAL_PRECISE_WINDOW_STEP_STACKS.get(),
+                        IaijutsuIroncladConfig.NATURAL_PRECISE_WINDOW_BONUS_TICKS.get(),
+                        IaijutsuIroncladConfig.EXTRA_PERFECT_WINDOW_STEP_STACKS.get(),
+                        IaijutsuIroncladConfig.EXTRA_PERFECT_WINDOW_BONUS_TICKS.get(),
+                        IaijutsuIroncladConfig.UNGUARDED_PRESSURE_DAMAGE_REDUCTION_PER_STACK.get()
                 );
                 cachedServerParams = loaded;
                 return loaded;
@@ -136,13 +232,14 @@ public final class IaijutsuIroncladState {
 
         public static Params defaults() {
             return new Params(
-                    1.0D, 2, 10, 0.05D,
+                    1.0D, 1, 5, 0.0D,
                     150, 60, 60,
                     16.0D, 10,
-                    0.55D, 180.0D, 7, 12, 5, 10, 12, 6, 8, 20,
+                    0.55D, 180.0D, 6, 11, 5, 10, 12, 6, 8, 20,
                     0.80D, 0.60D, 2,
-                    60, 1.00D, 0.50D, 0.60D, 0.40D, 1.20D, 10, 50,
-                    40, 2.00D, 0.50D
+                    60, 2.00D, 1.00D, 0.60D, 0.40D, 1.50D, 10, 50,
+                    40, 2.00D, 0.50D,
+                    3, 1, 2, 1, 2, 0.10D
             );
         }
     }
@@ -158,8 +255,34 @@ public final class IaijutsuIroncladState {
             int chainBonusCount,
             double previewCounterMultiplier,
             double incomingDamageMultiplier,
-            boolean brokeIntoStagger
+            boolean brokeIntoStagger,
+            boolean holdAutoGuard,
+            int clearedPressureStacks
     ) {
+        public GuardOutcome(GuardGrade grade,
+                            boolean followUpAutoParry,
+                            int newlyGainedStacks,
+                            int rankHoldTicksGranted,
+                            int chainBonusCount,
+                            double previewCounterMultiplier,
+                            double incomingDamageMultiplier,
+                            boolean brokeIntoStagger) {
+            this(grade, followUpAutoParry, newlyGainedStacks, rankHoldTicksGranted,
+                    chainBonusCount, previewCounterMultiplier, incomingDamageMultiplier, brokeIntoStagger, false, 0);
+        }
+
+        public GuardOutcome(GuardGrade grade,
+                            boolean followUpAutoParry,
+                            int newlyGainedStacks,
+                            int rankHoldTicksGranted,
+                            int chainBonusCount,
+                            double previewCounterMultiplier,
+                            double incomingDamageMultiplier,
+                            boolean brokeIntoStagger,
+                            boolean holdAutoGuard) {
+            this(grade, followUpAutoParry, newlyGainedStacks, rankHoldTicksGranted,
+                    chainBonusCount, previewCounterMultiplier, incomingDamageMultiplier, brokeIntoStagger, holdAutoGuard, 0);
+        }
     }
 
     public record LeftClickCounterOutcome(
@@ -188,6 +311,7 @@ public final class IaijutsuIroncladState {
         int vulnerableTicksRemaining;
         int counterWindowTicksRemaining;
         int activeSaBuffTicksRemaining;
+        boolean countedInActiveExecutingSa;
         int followUpSafetyTicksRemaining;
         int guardCooldownTicks;
         int hurtSoundMuteTicks;
@@ -212,9 +336,10 @@ public final class IaijutsuIroncladState {
 
         float lastIframeDamage;
         long lastFollowUpFxTick = Long.MIN_VALUE;
-        String lastParrySourceKey = "";
+        @Nullable
+        Object lastParrySourceKey;
         long lastParrySuccessTick = Long.MIN_VALUE;
-        final Map<String, SourceHitHistory> sourceHitHistories = new HashMap<>();
+        final Map<Object, SourceHitHistory> sourceHitHistories = new HashMap<>();
 
         // 成就追踪：本次架刀是否由反击有效期内续防发起、当前连续续防成功次数（含首次）、无伤连续完美格挡次数
         boolean advChainFromCounterWindow;
@@ -236,6 +361,18 @@ public final class IaijutsuIroncladState {
         public int rankHoldTicksRemaining() { return rankHoldTicksRemaining; }
         public void setRankHoldTicksRemaining(int ticks) { this.rankHoldTicksRemaining = Math.max(0, ticks); }
         public boolean guardInputHeld() { return guardInputHeld; }
+        /** 完美/精准格挡后未松开右键，且反击有效期尚未结束时处于持续自动续挡状态。 */
+        public boolean isHoldAutoGuardActive() {
+            return phase == Phase.COUNTER_READY
+                    && guardInputHeld
+                    && counterWindowTicksRemaining > 0
+                    && (primedCounterGrade == GuardGrade.PERFECT_GUARD
+                    || primedCounterGrade == GuardGrade.PRECISE_GUARD);
+        }
+        /** 是否处于持刀架势（正常举刀架势 或 完美/精准后的按住右键持续续挡架势）。 */
+        public boolean isInGuardStance() {
+            return phase == Phase.GUARDING || isHoldAutoGuardActive();
+        }
         public boolean isRankFrozen() { return rankFrozen; }
         public void setRankFrozen(boolean rankFrozen) { this.rankFrozen = rankFrozen; }
         public long activeInputId() { return activeInputId; }
@@ -260,6 +397,14 @@ public final class IaijutsuIroncladState {
 
         public boolean shouldEmitFollowUpFx(long gameTime) {
             if (lastFollowUpFxTick != Long.MIN_VALUE && gameTime >= lastFollowUpFxTick && (gameTime - lastFollowUpFxTick) < 4L) {
+                return false;
+            }
+            lastFollowUpFxTick = gameTime;
+            return true;
+        }
+
+        public boolean shouldEmitHoldAutoFx(long gameTime) {
+            if (lastFollowUpFxTick != Long.MIN_VALUE && gameTime >= lastFollowUpFxTick && (gameTime - lastFollowUpFxTick) < 2L) {
                 return false;
             }
             lastFollowUpFxTick = gameTime;
@@ -335,7 +480,8 @@ public final class IaijutsuIroncladState {
             int counterWindowTicksRemaining,
             int activeChainBonusCount,
             int pendingChainBonusCount,
-            long activeInputId
+            long activeInputId,
+            boolean guardInputHeld
     ) {
     }
 
@@ -381,8 +527,37 @@ public final class IaijutsuIroncladState {
         return !EQUIPMENT_REFRESHES.isEmpty() && EQUIPMENT_REFRESHES.remove(uuid);
     }
 
+    private static final java.util.concurrent.atomic.AtomicInteger ACTIVE_EXECUTING_SA_COUNT =
+            new java.util.concurrent.atomic.AtomicInteger();
+
     public static boolean hasAnyEquipped() {
         return anyEquipped;
+    }
+
+    /** 服务端当前是否有至少一名佩戴者处于反击 SA 授权窗口（{@code activeSaBuffTicksRemaining > 0}）。 */
+    public static boolean hasAnyActiveExecutingSa() {
+        return ACTIVE_EXECUTING_SA_COUNT.get() > 0;
+    }
+
+    private static void setActiveSaBuffTicks(PlayerData data, int ticks) {
+        int clamped = Math.max(0, ticks);
+        data.activeSaBuffTicksRemaining = clamped;
+        if (clamped > 0) {
+            if (!data.countedInActiveExecutingSa) {
+                data.countedInActiveExecutingSa = true;
+                ACTIVE_EXECUTING_SA_COUNT.incrementAndGet();
+            }
+        } else if (data.countedInActiveExecutingSa) {
+            data.countedInActiveExecutingSa = false;
+            ACTIVE_EXECUTING_SA_COUNT.updateAndGet(v -> v > 0 ? v - 1 : 0);
+        }
+    }
+
+    private static void releaseActiveExecutingSaCount(@Nullable PlayerData data) {
+        if (data != null && data.countedInActiveExecutingSa) {
+            data.countedInActiveExecutingSa = false;
+            ACTIVE_EXECUTING_SA_COUNT.updateAndGet(v -> v > 0 ? v - 1 : 0);
+        }
     }
 
     public static boolean hasAnyStates() {
@@ -403,11 +578,11 @@ public final class IaijutsuIroncladState {
                 existing.rankFrozen = false;
                 existing.rankHoldTicksRemaining = 0;
                 existing.followUpSafetyTicksRemaining = 0;
-                existing.activeSaBuffTicksRemaining = 0;
+                setActiveSaBuffTicks(existing, 0);
                 clearPrimedCounterAndChain(existing);
                 clearExecutingSaModifiers(existing);
             } else {
-                STATES.remove(uuid);
+                releaseActiveExecutingSaCount(STATES.remove(uuid));
             }
         } else {
             EQUIPPED_COUNTS.put(uuid, count);
@@ -491,13 +666,14 @@ public final class IaijutsuIroncladState {
         EQUIPPED_COUNTS.remove(uuid);
         anyEquipped = !EQUIPPED_COUNTS.isEmpty();
         EQUIPMENT_REFRESHES.remove(uuid);
-        STATES.remove(uuid);
+        releaseActiveExecutingSaCount(STATES.remove(uuid));
         AUTO_GUARD_MODES.remove(uuid);
     }
 
     public static void clearAll() {
         EQUIPPED_COUNTS.clear();
         anyEquipped = false;
+        ACTIVE_EXECUTING_SA_COUNT.set(0);
         EQUIPMENT_REFRESHES.clear();
         STATES.clear();
         STAGGERED_TARGETS.clear();
@@ -575,7 +751,7 @@ public final class IaijutsuIroncladState {
 
     public static boolean isGuarding(UUID uuid) {
         PlayerData data = STATES.get(uuid);
-        return data != null && data.phase == Phase.GUARDING;
+        return data != null && data.isInGuardStance();
     }
 
     /**
@@ -608,6 +784,21 @@ public final class IaijutsuIroncladState {
         return params.preciseCounterSaSpeedBonus() > 1.0E-4D
                 ? "tooltip.goose_curios.iaijutsu_ironclad.ability.3.precise_sub_speed"
                 : "tooltip.goose_curios.iaijutsu_ironclad.ability.3.precise_sub";
+    }
+
+    /**
+     * 计算持刀未格挡或架刀遭背袭受击时的最终承伤倍率：
+     * {@code (1 + unguardedExtraDamage) * (1 - min(0.95, 清空剑势层数 * 每层减伤))}。
+     */
+    public static double computeUnguardedIncomingMultiplier(int clearedStacks, Params params) {
+        double baseMult = 1.0D + Math.max(0.0D, params.unguardedExtraDamage());
+        int clampedStacks = Math.max(0, Math.min(params.maxPressureStacks(), clearedStacks));
+        double perStackRed = Math.max(0.0D, params.unguardedPressureDamageReductionPerStack());
+        if (clampedStacks <= 0 || perStackRed <= 0.0D) {
+            return baseMult;
+        }
+        double reduction = Math.min(0.95D, clampedStacks * perStackRed);
+        return baseMult * (1.0D - reduction);
     }
 
     /**
@@ -690,7 +881,8 @@ public final class IaijutsuIroncladState {
                 data.counterWindowTicksRemaining,
                 data.activeChainBonusCount,
                 data.pendingChainBonusCount,
-                data.activeInputId
+                data.activeInputId,
+                data.guardInputHeld
         );
     }
 
@@ -718,9 +910,10 @@ public final class IaijutsuIroncladState {
 
         data.pressure = 0.0D;
         data.phase = Phase.IDLE;
+        data.guardInputHeld = false;
         clearPrimedCounterAndChain(data);
 
-        data.activeSaBuffTicksRemaining = Math.max(1, params.counterSaBuffTicks());
+        setActiveSaBuffTicks(data, Math.max(1, params.counterSaBuffTicks()));
         data.executingSaMaxTicksRemaining = Math.max(data.activeSaBuffTicksRemaining, MAX_EXECUTING_SA_COMBO_CAP_TICKS);
         data.executingSaGrade = grade;
         data.executingSaMultiplier = mult;
@@ -735,7 +928,7 @@ public final class IaijutsuIroncladState {
     }
 
     public static void rollbackTriggeredSa(PlayerData data, CounterSnapshot snapshot) {
-        data.activeSaBuffTicksRemaining = 0;
+        setActiveSaBuffTicks(data, 0);
         clearExecutingSaModifiers(data);
         if (snapshot != null) {
             data.phase = snapshot.phase();
@@ -744,6 +937,7 @@ public final class IaijutsuIroncladState {
             data.counterWindowTicksRemaining = snapshot.counterWindowTicksRemaining();
             data.activeChainBonusCount = snapshot.activeChainBonusCount();
             data.pendingChainBonusCount = snapshot.pendingChainBonusCount();
+            data.guardInputHeld = snapshot.guardInputHeld();
             // 保留已处理的最新 activeInputId（单调序列确认），避免后续 COUNTER_READY 自然过期同步被客户端误判为过期旧包
             data.activeInputId = Math.max(data.activeInputId, snapshot.activeInputId());
         }
@@ -759,13 +953,13 @@ public final class IaijutsuIroncladState {
         data.guardCooldownTicks = 0;
         data.hurtSoundMuteTicks = 0;
         data.rankHoldTicksRemaining = 0;
-        data.activeSaBuffTicksRemaining = 0;
+        setActiveSaBuffTicks(data, 0);
         data.pressure = 0.0D;
         data.rankPointRemainder = 0.0D;
         data.rankFrozen = false;
         data.lastIframeDamage = 0.0F;
         data.lastBlockedAttackerId = -1;
-        data.lastParrySourceKey = "";
+        data.lastParrySourceKey = null;
         data.lastParrySuccessTick = Long.MIN_VALUE;
         data.sourceHitHistories.clear();
         data.advPerfectNoDamageStreak = 0;
@@ -805,15 +999,18 @@ public final class IaijutsuIroncladState {
             if (data.executingSaMaxTicksRemaining > 0) {
                 data.executingSaMaxTicksRemaining--;
             }
-            data.activeSaBuffTicksRemaining--;
+            int nextSaTicks = data.activeSaBuffTicksRemaining - 1;
             // 若反击释放的 SA 连段动作仍在进行（例如高段数/附属模组长 SA），在安全上限内维持近战增伤授权，避免腰斩尾段
-            if (data.activeSaBuffTicksRemaining <= 1
+            if (nextSaTicks <= 1
                     && holdingBlade
                     && bladeInSaCombo
                     && data.executingSaMaxTicksRemaining > 0) {
-                data.activeSaBuffTicksRemaining = 2;
-            } else if (data.activeSaBuffTicksRemaining <= 0) {
-                clearExecutingSaModifiers(data);
+                setActiveSaBuffTicks(data, 2);
+            } else {
+                setActiveSaBuffTicks(data, nextSaTicks);
+                if (nextSaTicks <= 0) {
+                    clearExecutingSaModifiers(data);
+                }
             }
         }
 
@@ -827,7 +1024,7 @@ public final class IaijutsuIroncladState {
             data.pressure = 0.0D;
             data.rankPointRemainder = 0.0D;
             data.followUpSafetyTicksRemaining = 0;
-            data.activeSaBuffTicksRemaining = 0;
+            setActiveSaBuffTicks(data, 0);
             clearPrimedCounterAndChain(data);
             clearExecutingSaModifiers(data);
 
@@ -869,7 +1066,8 @@ public final class IaijutsuIroncladState {
                 return new TickOutcome(0, 0, extraSaSteps);
             }
             data.guardElapsedTicks++;
-            if (data.guardElapsedTicks == params.preciseWindowTicks()) {
+            int effectivePreciseWindow = params.computeEffectivePreciseWindowTicks(data.stacks(params.maxPressureStacks()));
+            if (data.guardElapsedTicks == effectivePreciseWindow) {
                 data.guardCooldownTicks = Math.max(data.guardCooldownTicks, Math.max(0, params.emptyReleaseCooldownTicks()));
             }
             return new TickOutcome(0, 0, extraSaSteps);
@@ -881,6 +1079,7 @@ public final class IaijutsuIroncladState {
             }
             if (data.counterWindowTicksRemaining <= 0) {
                 data.phase = Phase.IDLE;
+                data.guardInputHeld = false;
                 clearPrimedCounterAndChain(data);
             }
             return new TickOutcome(0, 0, extraSaSteps);
@@ -904,19 +1103,26 @@ public final class IaijutsuIroncladState {
             return new TickOutcome(0, gainedRank, extraSaSteps);
         }
 
+        int autoCap = params.effectiveAutoPressureCap();
         int beforeStacks = data.stacks(params.maxPressureStacks());
         double gain = Math.max(0.0D, params.pressurePerSecond()) / 20.0D;
-        data.pressure = Math.min(params.maxPressureStacks(), data.pressure + gain);
+        if (gain > 0.0D && data.pressure < autoCap) {
+            data.pressure = Math.min(autoCap, data.pressure + gain);
+        }
         int afterStacks = data.stacks(params.maxPressureStacks());
         return new TickOutcome(Math.max(0, afterStacks - beforeStacks), gainedRank, extraSaSteps);
+    }
+
+    private static boolean isEmptySourceKey(@Nullable Object sourceKey) {
+        return sourceKey == null || (sourceKey instanceof String s && s.isEmpty());
     }
 
     /**
      * 登记来自指定攻击源的受击节拍，并判断其是否构成【同源高频持续伤害流】：
      * 若同一来源在 0.6 秒（12 tick）内于至少 3 个不同 tick 连续命中，则进入高频流压制期（停火后持续 {@code continuousStreamSuppressTicks}）。
      */
-    public static boolean recordIncomingSourceHit(PlayerData data, String sourceKey, long gameTime, Params params) {
-        if (sourceKey == null || sourceKey.isEmpty() || params.continuousStreamSuppressTicks() <= 0) {
+    public static boolean recordIncomingSourceHit(PlayerData data, @Nullable Object sourceKey, long gameTime, Params params) {
+        if (isEmptySourceKey(sourceKey) || params.continuousStreamSuppressTicks() <= 0) {
             return false;
         }
         if (data.sourceHitHistories.size() >= MAX_TRACKED_SOURCES && !data.sourceHitHistories.containsKey(sourceKey)) {
@@ -933,8 +1139,8 @@ public final class IaijutsuIroncladState {
     /**
      * 无副作用预判：若本次受击按 {@link #recordIncomingSourceHit} 登记，是否会被判定为同源高频持续流。
      */
-    public static boolean wouldRecordAsContinuousStream(PlayerData data, String sourceKey, long gameTime, Params params) {
-        if (sourceKey == null || sourceKey.isEmpty() || params.continuousStreamSuppressTicks() <= 0) {
+    public static boolean wouldRecordAsContinuousStream(PlayerData data, @Nullable Object sourceKey, long gameTime, Params params) {
+        if (isEmptySourceKey(sourceKey) || params.continuousStreamSuppressTicks() <= 0) {
             return false;
         }
         SourceHitHistory history = data.sourceHitHistories.get(sourceKey);
@@ -945,7 +1151,7 @@ public final class IaijutsuIroncladState {
     }
 
     private static void pruneOldSourceHistories(PlayerData data, long gameTime) {
-        Iterator<Map.Entry<String, SourceHitHistory>> it = data.sourceHitHistories.entrySet().iterator();
+        Iterator<Map.Entry<Object, SourceHitHistory>> it = data.sourceHitHistories.entrySet().iterator();
         while (it.hasNext()) {
             SourceHitHistory h = it.next().getValue();
             boolean staleSeen = h.lastSeenTick == Long.MIN_VALUE || (gameTime - h.lastSeenTick) > 60L;
@@ -976,16 +1182,25 @@ public final class IaijutsuIroncladState {
      * </ul>
      */
     public static GuardOutcome evaluateIncomingHit(PlayerData data, boolean holdingBlade, boolean frontArc,
-                                                   String sourceKey, long gameTime,
+                                                   @Nullable Object sourceKey, long gameTime,
                                                    boolean continuousStreamSuppressed, Params params) {
         return evaluateIncomingHit(data, holdingBlade, frontArc, sourceKey, gameTime,
                 continuousStreamSuppressed, AutoGuardMode.NONE, params);
     }
 
     public static GuardOutcome evaluateIncomingHit(PlayerData data, boolean holdingBlade, boolean frontArc,
-                                                   String sourceKey, long gameTime,
+                                                   @Nullable Object sourceKey, long gameTime,
                                                    boolean continuousStreamSuppressed,
                                                    AutoGuardMode autoGuardMode, Params params) {
+        return evaluateIncomingHit(data, holdingBlade, frontArc, sourceKey, gameTime,
+                continuousStreamSuppressed, autoGuardMode, false, params);
+    }
+
+    public static GuardOutcome evaluateIncomingHit(PlayerData data, boolean holdingBlade, boolean frontArc,
+                                                   @Nullable Object sourceKey, long gameTime,
+                                                   boolean continuousStreamSuppressed,
+                                                   AutoGuardMode autoGuardMode,
+                                                   boolean allowHoldAutoGuard, Params params) {
         if (!holdingBlade) {
             if (data.phase == Phase.VULNERABLE && data.vulnerableTicksRemaining > 0) {
                 return new GuardOutcome(GuardGrade.NONE, false, 0, 0, 0, 1.0D,
@@ -1009,6 +1224,9 @@ public final class IaijutsuIroncladState {
 
         // 2. 架刀态且来自正面可格挡扇区
         if (data.phase == Phase.GUARDING && frontArc) {
+            int curStacks = data.stacks(params.maxPressureStacks());
+            int effectivePerfectWindow = params.computeEffectivePerfectWindowTicks(curStacks);
+            int effectivePreciseWindow = params.computeEffectivePreciseWindowTicks(curStacks);
             boolean sameSourceTooFast = isSameSourceTooFast(data, sourceKey, gameTime, params);
 
             if (continuousStreamSuppressed || sameSourceTooFast) {
@@ -1016,21 +1234,21 @@ public final class IaijutsuIroncladState {
                 //    仅做无收益自动偏折，既杜绝刷剑势/续防倍率，也消除 5t~8t 死区误判破防。
                 if (data.followUpSafetyTicksRemaining > 0 || (!continuousStreamSuppressed && sameSourceTooFast)) {
                     double preview = computeCounterMultiplier(
-                            data.primedCounterGrade, data.stacks(params.maxPressureStacks()), data.activeChainBonusCount, params);
+                            data.primedCounterGrade, curStacks, data.activeChainBonusCount, params);
                     return new GuardOutcome(
                             GuardGrade.PERFECT_GUARD, true, 0, 0, data.activeChainBonusCount, preview, 0.0D, false
                     );
                 }
                 // 2) 已判定为同源高频持续伤害流且超出首击保护期仍硬顶：强制落入普通格挡，杜绝无限完美与刷续防倍率
-                data.guardElapsedTicks = Math.max(data.guardElapsedTicks, params.preciseWindowTicks());
+                data.guardElapsedTicks = Math.max(data.guardElapsedTicks, effectivePreciseWindow);
             }
 
             int elapsed = data.guardElapsedTicks;
 
-            // 2a. 完美格挡（0 ~ X 秒）或 精准格挡（X ~ Y 秒）
-            if (elapsed < params.preciseWindowTicks()) {
-                boolean isPerfect = elapsed < params.perfectWindowTicks();
-                return resolveTimedGuardSuccess(data, isPerfect, sourceKey, gameTime, params);
+            // 2a. 完美格挡（0 ~ effectivePerfect）或 精准格挡（effectivePerfect ~ effectivePrecise）
+            if (elapsed < effectivePreciseWindow) {
+                boolean isPerfect = elapsed < effectivePerfectWindow;
+                return resolveTimedGuardSuccess(data, isPerfect, sourceKey, gameTime, allowHoldAutoGuard, params);
             }
 
             // 2b. 普通格挡（Y 秒后 / 高频流降级）：按配置减免伤害（默认 60%），未达成完美/精准则清空累计续防加成；累计承受 N 次后破防失衡
@@ -1046,6 +1264,31 @@ public final class IaijutsuIroncladState {
             return new GuardOutcome(GuardGrade.NORMAL_GUARD, false, 0, 0, 0, 1.0D, normalIncomingMult, false);
         }
 
+        // 2.5 按住右键持续自动续挡（完美/精准格挡后未松开右键，在反击有效期内按当前格挡等级续挡后续正面攻击）：
+        //     每次自动续挡重置反击时间与评分保鲜，不额外给剑势、不提升续防倍率，且不受同源高频流降级限制。
+        if (frontArc && data.isHoldAutoGuardActive()) {
+            GuardGrade heldGrade = data.primedCounterGrade;
+            boolean isPerfect = heldGrade == GuardGrade.PERFECT_GUARD;
+            data.counterWindowTicksRemaining = Math.max(1, params.counterLeftClickWindowTicks());
+            int rankHoldTicks = isPerfect
+                    ? Math.max(0, params.perfectGuardRankHoldTicks())
+                    : Math.max(0, params.preciseGuardRankHoldTicks());
+            data.rankHoldTicksRemaining = Math.max(data.rankHoldTicksRemaining, rankHoldTicks);
+            if (isPerfect) {
+                data.followUpSafetyTicksRemaining = Math.max(data.followUpSafetyTicksRemaining, Math.max(0, params.followUpSafetyTicks()));
+            } else {
+                data.hurtSoundMuteTicks = 3;
+            }
+            double incomingMult = isPerfect
+                    ? 0.0D
+                    : Math.max(0.0D, 1.0D - MthClamp01(params.preciseDamageReduction()));
+            double preview = computeCounterMultiplier(
+                    heldGrade, data.stacks(params.maxPressureStacks()), data.activeChainBonusCount, params);
+            return new GuardOutcome(
+                    heldGrade, true, 0, rankHoldTicks, data.activeChainBonusCount, preview, incomingMult, false, true
+            );
+        }
+
         // 3. 达成完美/精准格挡后的短暂多段连击自动招架保护
         if (frontArc && data.followUpSafetyTicksRemaining > 0) {
             double preview = computeCounterMultiplier(
@@ -1055,19 +1298,23 @@ public final class IaijutsuIroncladState {
             );
         }
 
-        // 4. 持刀未格挡，或架刀期间被从背后击中：清空累计续防加成与临时高评分保鲜，按配置提高当次承受伤害（默认 +50%）
+        // 4. 持刀未格挡，或架刀期间被从背后击中：清空累计续防加成、临时高评分保鲜与全部剑势；
+        //    按配置提高当次承受伤害（默认 +50%），并按清空的剑势层数独立降低本次所受伤害（默认每层 5%）
+        int clearedStacks = data.stacks(params.maxPressureStacks());
+        data.pressure = 0.0D;
         data.rankHoldTicksRemaining = 0;
         clearPrimedCounterAndChain(data);
         if (data.phase == Phase.COUNTER_READY) {
             data.phase = Phase.IDLE;
+            data.guardInputHeld = false;
         }
-        return new GuardOutcome(GuardGrade.NONE, false, 0, 0, 0, 1.0D,
-                1.0D + Math.max(0.0D, params.unguardedExtraDamage()), false);
+        double unguardedMult = computeUnguardedIncomingMultiplier(clearedStacks, params);
+        return new GuardOutcome(GuardGrade.NONE, false, 0, 0, 0, 1.0D, unguardedMult, false, false, clearedStacks);
     }
 
-    private static boolean isSameSourceTooFast(PlayerData data, String sourceKey, long gameTime, Params params) {
+    private static boolean isSameSourceTooFast(PlayerData data, @Nullable Object sourceKey, long gameTime, Params params) {
         return params.sameSourceParryMinIntervalTicks() > 0
-                && sourceKey != null && !sourceKey.isEmpty()
+                && !isEmptySourceKey(sourceKey)
                 && gameTime != Long.MIN_VALUE
                 && sourceKey.equals(data.lastParrySourceKey)
                 && data.lastParrySuccessTick != Long.MIN_VALUE
@@ -1076,7 +1323,7 @@ public final class IaijutsuIroncladState {
     }
 
     private static GuardOutcome evaluateAutoGuardHit(PlayerData data, AutoGuardMode mode,
-                                                     String sourceKey, long gameTime, Params params) {
+                                                     @Nullable Object sourceKey, long gameTime, Params params) {
         boolean sameSourceTooFast = isSameSourceTooFast(data, sourceKey, gameTime, params);
         boolean isPerfectMode = mode == AutoGuardMode.PERFECT;
 
@@ -1115,11 +1362,12 @@ public final class IaijutsuIroncladState {
             data.advChainFromCounterWindow = false;
         }
         data.vulnerableTicksRemaining = 0;
-        return resolveTimedGuardSuccess(data, isPerfectMode, sourceKey, gameTime, params);
+        return resolveTimedGuardSuccess(data, isPerfectMode, sourceKey, gameTime, false, params);
     }
 
     private static GuardOutcome resolveTimedGuardSuccess(PlayerData data, boolean isPerfect,
-                                                         String sourceKey, long gameTime, Params params) {
+                                                         @Nullable Object sourceKey, long gameTime,
+                                                         boolean allowHoldAutoGuard, Params params) {
         GuardGrade grade = isPerfect ? GuardGrade.PERFECT_GUARD : GuardGrade.PRECISE_GUARD;
 
         // 完美/精准格挡立即额外获得剑势与评分
@@ -1142,7 +1390,7 @@ public final class IaijutsuIroncladState {
         data.advChainGuardCount = data.advChainFromCounterWindow ? data.advChainGuardCount + 1 : 1;
         data.advChainFromCounterWindow = false;
 
-        data.guardInputHeld = false;
+        data.guardInputHeld = allowHoldAutoGuard && data.guardInputHeld;
         data.guardElapsedTicks = 0;
         data.normalBlockHitsThisStance = 0;
         data.phase = Phase.COUNTER_READY;
@@ -1150,7 +1398,7 @@ public final class IaijutsuIroncladState {
         data.counterWindowTicksRemaining = Math.max(1, params.counterLeftClickWindowTicks());
         data.followUpSafetyTicksRemaining = Math.max(0, params.followUpSafetyTicks());
         data.guardCooldownTicks = 0;
-        if (sourceKey != null && !sourceKey.isEmpty() && gameTime != Long.MIN_VALUE) {
+        if (!isEmptySourceKey(sourceKey) && gameTime != Long.MIN_VALUE) {
             data.lastParrySourceKey = sourceKey;
             data.lastParrySuccessTick = gameTime;
         }
@@ -1172,14 +1420,14 @@ public final class IaijutsuIroncladState {
      * 截断碰撞，避免原版箭矢 {@code scale(-0.1)} 反转落地或火球 {@code explode/discard}。
      */
     public static boolean willReflectIncomingProjectile(PlayerData data, boolean holdingBlade, boolean frontArc,
-                                                        String sourceKey, long gameTime,
+                                                        @Nullable Object sourceKey, long gameTime,
                                                         boolean continuousStreamSuppressed, Params params) {
         return willReflectIncomingProjectile(data, holdingBlade, frontArc, sourceKey, gameTime,
                 continuousStreamSuppressed, AutoGuardMode.NONE, params);
     }
 
     public static boolean willReflectIncomingProjectile(PlayerData data, boolean holdingBlade, boolean frontArc,
-                                                        String sourceKey, long gameTime,
+                                                        @Nullable Object sourceKey, long gameTime,
                                                         boolean continuousStreamSuppressed,
                                                         AutoGuardMode autoGuardMode, Params params) {
         if (!holdingBlade) {
@@ -1206,7 +1454,11 @@ public final class IaijutsuIroncladState {
             if (sameSourceTooFast) {
                 return true;
             }
-            return data.guardElapsedTicks < params.perfectWindowTicks();
+            int effectivePerfectWindow = params.computeEffectivePerfectWindowTicks(data.stacks(params.maxPressureStacks()));
+            return data.guardElapsedTicks < effectivePerfectWindow;
+        }
+        if (data.isHoldAutoGuardActive()) {
+            return data.primedCounterGrade == GuardGrade.PERFECT_GUARD;
         }
         return data.followUpSafetyTicksRemaining > 0;
     }
@@ -1243,7 +1495,11 @@ public final class IaijutsuIroncladState {
 
     private static boolean computeIsDotDamageTypeId(String lowerPath) {
         if (lowerPath.contains("skull") || lowerPath.contains("arrow")
-                || lowerPath.contains("bolt") || lowerPath.contains("fireball")) {
+                || lowerPath.contains("bolt") || lowerPath.contains("fireball")
+                || lowerPath.contains("crystal") || lowerPath.contains("bomb")
+                || lowerPath.contains("shot") || lowerPath.contains("ball")
+                || lowerPath.contains("dart") || lowerPath.contains("needle")
+                || lowerPath.contains("bullet") || lowerPath.contains("missile")) {
             return false;
         }
         return lowerPath.contains("poison")
@@ -1286,7 +1542,34 @@ public final class IaijutsuIroncladState {
         if (cached != null) {
             return cached;
         }
-        boolean result = lowerPath.contains("cloud")
+        boolean result = computeIsContinuousHazardEntityId(lowerPath);
+        if (CONTINUOUS_HAZARD_CACHE.size() < PATH_CACHE_MAX) {
+            CONTINUOUS_HAZARD_CACHE.putIfAbsent(lowerPath, result);
+        }
+        return result;
+    }
+
+    private static boolean computeIsContinuousHazardEntityId(String lowerPath) {
+        // 离散飞行投射物（如古之天境 spore_bomb、失落以太 cloud_shot、以太 cloud_crystal、BOMD spore_ball 等）
+        // 绝不可被 "spore"/"cloud" 等宽泛子串误杀为持续区域毒雾；但仍保留 *breath_projectile（如铁之咒语持续吐息）的过滤。
+        if (lowerPath.contains("bomb")
+                || lowerPath.contains("shot")
+                || lowerPath.contains("ball")
+                || lowerPath.contains("crystal")
+                || lowerPath.contains("arrow")
+                || lowerPath.contains("dart")
+                || lowerPath.contains("needle")
+                || lowerPath.contains("bolt")
+                || lowerPath.contains("orb")
+                || lowerPath.contains("bullet")
+                || lowerPath.contains("missile")
+                || lowerPath.contains("bottle")
+                || lowerPath.contains("fireball")
+                || lowerPath.contains("skull")
+                || (lowerPath.contains("projectile") && !lowerPath.contains("breath"))) {
+            return false;
+        }
+        return lowerPath.contains("cloud")
                 || lowerPath.contains("spore")
                 || lowerPath.contains("aura")
                 || lowerPath.contains("zone")
@@ -1298,10 +1581,6 @@ public final class IaijutsuIroncladState {
                 || lowerPath.contains("puddle")
                 || lowerPath.contains("breath")
                 || lowerPath.contains("bramble");
-        if (CONTINUOUS_HAZARD_CACHE.size() < PATH_CACHE_MAX) {
-            CONTINUOUS_HAZARD_CACHE.putIfAbsent(lowerPath, result);
-        }
-        return result;
     }
 
     private static boolean hasWordToken(String text, String token) {

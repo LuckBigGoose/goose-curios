@@ -52,10 +52,10 @@ public record PlaybookFxPacket(
         buf.writeDouble(msg.y);
         buf.writeDouble(msg.z);
         buf.writeInt(msg.rgbColor);
-        buf.writeVarInt(msg.tierOrdinal);
-        buf.writeVarInt(msg.targetEntityId);
+        buf.writeByte(msg.tierOrdinal);
+        buf.writeVarInt(msg.targetEntityId + 1);
         buf.writeVarInt(msg.extraData);
-        buf.writeVarInt(msg.actorEntityId);
+        buf.writeVarInt(msg.actorEntityId + 1);
     }
 
     public static PlaybookFxPacket decode(FriendlyByteBuf buf) {
@@ -66,10 +66,10 @@ public record PlaybookFxPacket(
                 buf.readDouble(),
                 buf.readDouble(),
                 buf.readInt(),
+                buf.readByte(),
+                buf.readVarInt() - 1,
                 buf.readVarInt(),
-                buf.readVarInt(),
-                buf.readVarInt(),
-                buf.readVarInt()
+                buf.readVarInt() - 1
         );
     }
 

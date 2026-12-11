@@ -165,6 +165,7 @@ public final class LovinsWrathScreen extends Screen {
     @Override
     protected void init() {
         clearWidgets();
+        panelTarget.invalidateCache();
         computeLayout();
         if (!enteredOnce) {
             enteredOnce = true;
@@ -452,24 +453,55 @@ public final class LovinsWrathScreen extends Screen {
         totalContentHeight = entry.y() + entry.height() + 4;
     }
 
+    private List<LovinsWrathHuntRows.CompiledTarget> compiledHuntTargets = List.of();
+    private String compiledHuntRevision = "";
+    private String compiledHuntLang = "";
+
+    private List<LovinsWrathHuntRows.CompiledTarget> ensureCompiledHuntTargets() {
+        String lang = minecraft != null && minecraft.getLanguageManager() != null
+                ? minecraft.getLanguageManager().getSelected()
+                : "";
+        if (!revision.equals(compiledHuntRevision) || !lang.equals(compiledHuntLang)) {
+            compiledHuntTargets = LovinsWrathHuntRows.compileTargets(
+                    LovinsWrathConfig.growthTargets(), LovinsWrathScreen::resolveModDisplayName);
+            compiledHuntRevision = revision;
+            compiledHuntLang = lang;
+            // 在后台守护线程预热 262 目标的 ICU4J 拼音索引，首次中文搜索零冻结
+            List<String> texts = new ArrayList<>(compiledHuntTargets.size() + 32);
+            Set<String> seenMod = new java.util.HashSet<>();
+            for (int i = 0, n = compiledHuntTargets.size(); i < n; i++) {
+                LovinsWrathHuntRows.CompiledTarget ct = compiledHuntTargets.get(i);
+                texts.add(ct.normalizedLabel());
+                if (seenMod.add(ct.normalizedModName())) {
+                    texts.add(ct.normalizedModName());
+                }
+            }
+            com.luckgoose.goosecurios.util.PinyinUtil.prewarmAsync(texts);
+        }
+        return compiledHuntTargets;
+    }
+
+    private static String formatTwoDigit(int idx) {
+        return idx < 10 ? "0" + idx : Integer.toString(idx);
+    }
+
     private void buildHunts() {
         if (progressView == null || !progressView.ready()
                 || !revision.equals(progressView.configRevision())) {
             return;
         }
         CompoundTag progress = progressView.progress();
-        List<LovinsWrathConfig.GrowthTarget> list = LovinsWrathHuntRows.targets(
-                LovinsWrathConfig.growthTargets(), progress, filter, selectedMods, searchQuery,
-                LovinsWrathScreen::resolveModDisplayName);
+        List<LovinsWrathHuntRows.CompiledTarget> list = LovinsWrathHuntRows.filterCompiledTargets(
+                ensureCompiledHuntTargets(), progress, filter, selectedMods, searchQuery);
         int idx = 0;
-        for (LovinsWrathConfig.GrowthTarget target : list) {
+        for (int i = 0, n = list.size(); i < n; i++) {
+            LovinsWrathHuntRows.CompiledTarget compiled = list.get(i);
+            LovinsWrathConfig.GrowthTarget target = compiled.target();
             idx++;
             int kills = LovinsWrathMilestones.kills(progress, target.key());
-            var next = target.milestones().stream()
-                    .filter(value -> !LovinsWrathMilestones.isClaimed(progress, target.key(), value.kills()))
-                    .findFirst().orElse(null);
+            LovinsWrathMilestones.Milestone next = LovinsWrathHuntRows.findNextUnclaimedMilestone(target, progress);
             boolean done = next == null;
-            int claimedCount = LovinsWrathHuntRows.milestones(target, progress, 2).size();
+            int claimedCount = filter == 2 ? LovinsWrathHuntRows.countClaimedMilestones(target, progress) : 0;
             Component detail = filter == 2
                     ? Component.translatable(PREFIX + "claimed_count", claimedCount, target.milestones().size())
                     : done ? Component.translatable(PREFIX + "all_claimed")
@@ -477,18 +509,19 @@ public final class LovinsWrathScreen extends Screen {
             double barProgress = filter == 2
                     ? LovinsWrathHuntRows.completedRatio(target, progress)
                     : LovinsWrathHuntRows.nextCompletion(target, progress);
-            String modName = resolveModDisplayName(LovinsWrathHuntRows.namespace(target));
+            String modName = compiled.modDisplayName();
             String pctText = filter == 2
                     ? Math.round(barProgress * 100.0D) + "%"
                     : done ? "MAX" : Math.round(barProgress * 100.0D) + "%";
+            Component labelComp = compiled.labelComponent();
             List<Component> tooltip = List.of(
-                    target.label(),
+                    labelComp,
                     Component.literal(target.key() + " · " + modName),
                     detail
             );
             addEntry(new Entry(EntryKind.HUNT_TARGET, totalContentHeight, 40,
-                    String.format(Locale.ROOT, "%02d", idx),
-                    target.label(), detail, modName, target.tag() ? "TAG" : target.key(), pctText,
+                    formatTwoDigit(idx),
+                    labelComp, detail, modName, target.tag() ? "TAG" : target.key(), pctText,
                     barProgress, done, target.key(), tooltip, List.of()));
             if (expanded.contains(target.key())) {
                 int tierIdx = 0;
@@ -496,7 +529,7 @@ public final class LovinsWrathScreen extends Screen {
                     tierIdx++;
                     boolean claimed = LovinsWrathMilestones.isClaimed(progress, target.key(), milestone.kills());
                     addEntry(new Entry(EntryKind.HUNT_TIER, totalContentHeight - 1, 19,
-                            String.format(Locale.ROOT, "%02d", tierIdx),
+                            formatTwoDigit(tierIdx),
                             Component.translatable(PREFIX + "threshold", milestone.kills()),
                             Component.translatable(PREFIX + (claimed ? "claimed" : "reward"), milestone.wrath()),
                             "", target.key(), "", -1.0D, claimed, target.key(), List.of(), List.of()));
@@ -613,32 +646,56 @@ public final class LovinsWrathScreen extends Screen {
         float hoverLerp = 1.0F - (float) Math.exp(-dt * 16.0F);
         for (int i = 0; i < 3; i++) {
             float target = tab == 0 && filterRects[i].contains(mainMx, mainMy) ? 1.0F : 0.0F;
-            filterHoverAnim[i] += (target - filterHoverAnim[i]) * hoverLerp;
+            filterHoverAnim[i] = approach(filterHoverAnim[i], target, hoverLerp, 1.0E-3F);
         }
 
+        int backY = Math.max(navTopY + 3 * (navCardH + navGap), coreY + mainH - navCardH);
         panelTarget.beginFrame(graphics, minecraft, use3D);
         try {
-            // 1. Top-Left 3D Identity Card
+            // 1. Top-Left 3D Identity Card（含实时脉冲呼吸灯与 3D 物品图标，始终重绘）
             float topAlpha = 0.94F * entranceCurve(0.00F);
-            panelTarget.renderCard(graphics, minecraft, width, height, topProjection, -5.0F, 7.0F, topAlpha, use3D,
+            panelTarget.renderCachedCard(graphics, minecraft, width, height,
+                    0, topX, topY, 0L, false,
+                    topProjection, -5.0F, 7.0F, topAlpha, use3D,
                     (ox, oy) -> drawTopIdentityCard(graphics, ox, oy));
 
-            // 2. Left WRATH // CORE 3D Card
+            // 2. Left WRATH // CORE 3D Card（静态脏键缓存，稳态跳过 2D 光栅化）
+            long coreKey = 17L;
+            coreKey = TacticalPanelTarget.mixKey(coreKey, LovinsWrathClientState.wrath());
+            coreKey = TacticalPanelTarget.mixKey(coreKey, LovinsWrathClientState.completed());
+            coreKey = TacticalPanelTarget.mixKey(coreKey, LovinsWrathConfig.milestoneCount());
+            coreKey = TacticalPanelTarget.mixQuantized(coreKey, coreRatioAnim, 1000.0F);
+            coreKey = TacticalPanelTarget.mixKey(coreKey, leftW);
+            coreKey = TacticalPanelTarget.mixKey(coreKey, coreH);
             float coreAlpha = 0.94F * entranceCurve(0.04F);
-            panelTarget.renderCard(graphics, minecraft, width, height, coreProjection, -5.0F, 7.0F, coreAlpha, use3D,
+            panelTarget.renderCachedCard(graphics, minecraft, width, height,
+                    1, leftX, coreY, coreKey, true,
+                    coreProjection, -5.0F, 7.0F, coreAlpha, use3D,
                     (ox, oy) -> drawCoreCard(graphics, ox, oy));
 
-            // 3. Left Module Switcher 3D Cards
+            // 3. Left Module Switcher 3D Cards（静态脏键缓存）
             for (int i = 0; i < 4; i++) {
                 final int index = i;
+                int slotY = i == 3 ? backY : navTopY + i * (navCardH + navGap);
+                long navKey = 31L;
+                navKey = TacticalPanelTarget.mixKey(navKey, i);
+                navKey = TacticalPanelTarget.mixKey(navKey, tab);
+                navKey = TacticalPanelTarget.mixQuantized(navKey, navHoverAnim[i], 500.0F);
+                navKey = TacticalPanelTarget.mixQuantized(navKey, navActiveAnim[i], 500.0F);
+                navKey = TacticalPanelTarget.mixKey(navKey, leftW);
+                navKey = TacticalPanelTarget.mixKey(navKey, navCardH);
                 float navAlpha = 0.93F * entranceCurve(0.08F + i * 0.035F);
-                panelTarget.renderCard(graphics, minecraft, width, height, navProjections[i], -4.0F, 6.0F, navAlpha, use3D,
+                panelTarget.renderCachedCard(graphics, minecraft, width, height,
+                        2 + i, leftX, slotY, navKey, true,
+                        navProjections[i], -4.0F, 6.0F, navAlpha, use3D,
                         (ox, oy) -> drawNavCard(graphics, ox, oy, index));
             }
 
-            // 4. Right Main Hero 3D Card
+            // 4. Right Main Hero 3D Card（含 3D 物品、搜索光标与悬停提示，保持每帧直绘于独立槽位）
             float mainAlpha = 0.95F * entranceCurve(0.05F) * (0.35F + 0.65F * easeOutCubic(tabTransition));
-            panelTarget.renderCard(graphics, minecraft, width, height, mainProjection, 6.0F, 8.0F, mainAlpha, use3D,
+            panelTarget.renderCachedCard(graphics, minecraft, width, height,
+                    6, mainX, mainY, 0L, false,
+                    mainProjection, 6.0F, 8.0F, mainAlpha, use3D,
                     (ox, oy) -> drawMainCard(graphics, ox, oy, mainMx, mainMy, hoverLerp));
         } finally {
             panelTarget.endFrame(minecraft);
@@ -678,28 +735,25 @@ public final class LovinsWrathScreen extends Screen {
         // Smooth mouse-tracking 3D tilt (responsive and clearly noticeable like the reference video)
         float targetX = use3D && width > 0 ? ((mouseX / (float) width) - 0.5F) * 6.5F : 0.0F;
         float targetY = use3D && height > 0 ? -((mouseY / (float) height) - 0.5F) * 4.5F : 0.0F;
-        tiltOffsetX += (targetX - tiltOffsetX) * smooth;
-        tiltOffsetY += (targetY - tiltOffsetY) * smooth;
+        tiltOffsetX = approach(tiltOffsetX, targetX, smooth, 1.0E-3F);
+        tiltOffsetY = approach(tiltOffsetY, targetY, smooth, 1.0E-3F);
 
         // Left module switcher smooth hover & active slide/glow transitions
         for (int i = 0; i < 4; i++) {
             float targetHover = hoveredNav == i ? 1.0F : 0.0F;
             float targetActive = (i < 3 && tab == i) ? 1.0F : 0.0F;
-            navHoverAnim[i] += (targetHover - navHoverAnim[i]) * fast;
-            navActiveAnim[i] += (targetActive - navActiveAnim[i]) * smooth;
+            navHoverAnim[i] = approach(navHoverAnim[i], targetHover, fast, 1.0E-3F);
+            navActiveAnim[i] = approach(navActiveAnim[i], targetActive, smooth, 1.0E-3F);
         }
 
         // Core LED progress bar smooth fill animation
         int totalMs = LovinsWrathConfig.milestoneCount();
         float targetCoreRatio = totalMs > 0 ? (float) Math.min(1.0D, (double) LovinsWrathClientState.completed() / totalMs) : 0.0F;
-        coreRatioAnim += (targetCoreRatio - coreRatioAnim) * (1.0F - (float) Math.exp(-dt * 8.0F));
+        coreRatioAnim = approach(coreRatioAnim, targetCoreRatio, 1.0F - (float) Math.exp(-dt * 8.0F), 5.0E-4F);
 
         // Mod dropdown smooth unfold/fold animation
         float dropTarget = (tab == 0 && modDropdownOpen) ? 1.0F : 0.0F;
-        dropdownAnim += (dropTarget - dropdownAnim) * fast;
-        if (Math.abs(dropTarget - dropdownAnim) < 0.005F) {
-            dropdownAnim = dropTarget;
-        }
+        dropdownAnim = approach(dropdownAnim, dropTarget, fast, 0.005F);
 
         // Smooth inertial scrolling
         if (!draggingScrollbar) {
@@ -711,9 +765,31 @@ public final class LovinsWrathScreen extends Screen {
         }
         modDropdownScrollTarget = Mth.clamp(modDropdownScrollTarget, 0, maxDropdownScroll());
         modDropdownScroll += (modDropdownScrollTarget - modDropdownScroll) * fast;
+        if (Math.abs(modDropdownScrollTarget - modDropdownScroll) < 0.15D) {
+            modDropdownScroll = modDropdownScrollTarget;
+        }
 
-        // Smooth tier reveal animation for newly expanded targets
-        tierRevealAnim.replaceAll((k, v) -> Math.min(1.0F, v + dt / 0.20F));
+        // Smooth tier reveal animation for newly expanded targets; prune finished entries so steady-state is zero-alloc
+        if (!tierRevealAnim.isEmpty()) {
+            var it = tierRevealAnim.entrySet().iterator();
+            while (it.hasNext()) {
+                var e = it.next();
+                float next = e.getValue() + dt / 0.20F;
+                if (next >= 1.0F) {
+                    it.remove();
+                } else {
+                    e.setValue(next);
+                }
+            }
+        }
+    }
+
+    private static float approach(float current, float target, float factor, float eps) {
+        float diff = target - current;
+        if (Math.abs(diff) <= eps) {
+            return target;
+        }
+        return current + diff * factor;
     }
 
     private void drawTopIdentityCard(GuiGraphics graphics, int ox, int oy) {
@@ -1153,8 +1229,9 @@ public final class LovinsWrathScreen extends Screen {
         drawScaledString(graphics, entry.rightValue(), pctX, y + 6, entry.highlight() ? COMPLETE : ACCENT, 0.82F);
 
         int titleAvail = Math.max(24, pctX - nameX - 6);
-        int nameW = Math.min(titleAvail, font.width(entry.title()));
-        drawFitted(graphics, entry.title(), nameX, y + 5, titleAvail, entry.highlight() ? COMPLETE : TEXT);
+        int rawTitleW = font.width(entry.title());
+        int nameW = Math.min(titleAvail, rawTitleW);
+        drawFittedWithWidth(graphics, entry.title(), nameX, y + 5, titleAvail, entry.highlight() ? COMPLETE : TEXT, rawTitleW);
 
         int pillX = nameX + nameW + 5;
         int pillW = scaledWidth(entry.badge(), 0.72F) + 6;
@@ -1215,8 +1292,9 @@ public final class LovinsWrathScreen extends Screen {
         drawScaledString(graphics, entry.rightValue(), bonusX, y + 5, ACCENT, 1.05F);
 
         int labelAvail = Math.max(20, bonusX - contentX - 6);
-        int labelW = Math.min(labelAvail, font.width(entry.title()));
-        drawFitted(graphics, entry.title(), contentX, y + 5, labelAvail, TEXT);
+        int rawLabelW = font.width(entry.title());
+        int labelW = Math.min(labelAvail, rawLabelW);
+        drawFittedWithWidth(graphics, entry.title(), contentX, y + 5, labelAvail, TEXT, rawLabelW);
 
         int opX = contentX + labelW + 5;
         int opW = scaledWidth(entry.badge(), 0.68F) + 6;
@@ -1394,7 +1472,14 @@ public final class LovinsWrathScreen extends Screen {
         if (available <= 0) {
             return;
         }
-        if (font.width(text) <= available) {
+        drawFittedWithWidth(graphics, text, x, y, available, color, font.width(text));
+    }
+
+    private void drawFittedWithWidth(GuiGraphics graphics, Component text, int x, int y, int available, int color, int measuredWidth) {
+        if (available <= 0) {
+            return;
+        }
+        if (measuredWidth <= available) {
             graphics.drawString(font, text, x, y, color, false);
         } else {
             graphics.drawString(font, font.plainSubstrByWidth(text.getString(), Math.max(0, available - font.width("..."))) + "...", x, y, color, false);

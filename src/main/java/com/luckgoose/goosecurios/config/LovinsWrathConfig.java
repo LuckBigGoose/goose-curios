@@ -187,6 +187,10 @@ public final class LovinsWrathConfig {
         return config().growthTargets;
     }
 
+    public static GrowthTarget growthTargetByKey(String key) {
+        return key == null ? null : config().growthByKey.get(key);
+    }
+
     public static List<GrowthTarget> matchingGrowthTargets(EntityType<?> type) {
         ConfigData current = config();
         List<GrowthTarget> exact = current.growthById.getOrDefault(EntityType.getKey(type), List.of());
@@ -324,6 +328,7 @@ public final class LovinsWrathConfig {
         private transient ItemMatcher allowedArmor = ItemMatcher.empty();
         private transient List<GrowthTarget> growthTargets = List.of();
         private transient Map<ResourceLocation, List<GrowthTarget>> growthById = Map.of();
+        private transient Map<String, GrowthTarget> growthByKey = Map.of();
         private transient List<GrowthTarget> growthByTag = List.of();
         private transient int milestoneCount;
         private transient String revision = "";
@@ -345,8 +350,10 @@ public final class LovinsWrathConfig {
             allowedArmor = ItemMatcher.parse(allowed_armor);
             growthTargets = parseGrowthTargets(growth_targets);
             Map<ResourceLocation, List<GrowthTarget>> byId = new LinkedHashMap<>();
+            Map<String, GrowthTarget> byKey = new LinkedHashMap<>(growthTargets.size() * 2);
             List<GrowthTarget> byTag = new ArrayList<>();
             for (GrowthTarget target : growthTargets) {
+                byKey.put(target.key(), target);
                 if (target.tag()) {
                     byTag.add(target);
                 } else {
@@ -354,6 +361,7 @@ public final class LovinsWrathConfig {
                 }
             }
             growthById = Map.copyOf(byId);
+            growthByKey = Map.copyOf(byKey);
             growthByTag = List.copyOf(byTag);
             attribute_bonus.prepare();
             int totalMilestones = 0;

@@ -105,6 +105,8 @@ public final class BookburnerClientDisplay {
 
         PoseStack poseStack = event.getPoseStack();
         poseStack.pushPose();
+        Tesselator tess = Tesselator.getInstance();
+        BufferBuilder buf = tess.getBuilder();
         try {
             Matrix4f matrix = poseStack.last().pose();
 
@@ -115,14 +117,18 @@ public final class BookburnerClientDisplay {
             RenderSystem.blendFunc(GlStateManager.SourceFactor.SRC_ALPHA, GlStateManager.DestFactor.ONE);
             RenderSystem.setShader(GameRenderer::getPositionColorShader);
 
-            Tesselator tess = Tesselator.getInstance();
-            BufferBuilder buf = tess.getBuilder();
             buf.begin(VertexFormat.Mode.QUADS, DefaultVertexFormat.POSITION_COLOR);
             for (BlastRing ring : BLAST_RINGS) {
                 ring.render(matrix, buf, camPos, partialTick);
             }
             tess.end();
         } finally {
+            if (buf.building()) {
+                try {
+                    buf.discard();
+                } catch (Exception ignored) {
+                }
+            }
             RenderSystem.depthMask(true);
             RenderSystem.enableCull();
             RenderSystem.defaultBlendFunc();
@@ -166,16 +172,22 @@ public final class BookburnerClientDisplay {
             float rIn = Math.max(0.02F, radius - width);
             float rOut = radius + width;
 
+            final float step = Mth.TWO_PI / SEGMENTS;
+            float c0 = 1.0F;
+            float s0 = 0.0F;
+            int outerAlpha = alpha / 3;
             for (int i = 0; i < SEGMENTS; i++) {
-                float a0 = Mth.TWO_PI * i / SEGMENTS;
-                float a1 = Mth.TWO_PI * (i + 1) / SEGMENTS;
-                float c0 = Mth.cos(a0), s0 = Mth.sin(a0);
-                float c1 = Mth.cos(a1), s1 = Mth.sin(a1);
+                float a1 = step * (i + 1);
+                float c1 = Mth.cos(a1);
+                float s1 = Mth.sin(a1);
 
                 buf.vertex(matrix, cx + c0 * rIn, cy, cz + s0 * rIn).color(255, 240, 220, alpha).endVertex();
-                buf.vertex(matrix, cx + c0 * rOut, cy, cz + s0 * rOut).color(r, g, b, alpha / 3).endVertex();
-                buf.vertex(matrix, cx + c1 * rOut, cy, cz + s1 * rOut).color(r, g, b, alpha / 3).endVertex();
+                buf.vertex(matrix, cx + c0 * rOut, cy, cz + s0 * rOut).color(r, g, b, outerAlpha).endVertex();
+                buf.vertex(matrix, cx + c1 * rOut, cy, cz + s1 * rOut).color(r, g, b, outerAlpha).endVertex();
                 buf.vertex(matrix, cx + c1 * rIn, cy, cz + s1 * rIn).color(255, 240, 220, alpha).endVertex();
+
+                c0 = c1;
+                s0 = s1;
             }
         }
     }

@@ -168,7 +168,11 @@ public final class BondWillTimeStopManager {
      * @return true表示应该取消该实体的tick
      */
     public static boolean shouldCancelEntityTick(Entity entity) {
-        return !FROZEN.isEmpty() && entity != null && entity.isAlive() && FROZEN.containsKey(entity.getUUID());
+        return !FROZEN.isEmpty()
+                && entity instanceof LivingEntity
+                && !(entity instanceof Player)
+                && entity.isAlive()
+                && FROZEN.containsKey(entity.getUUID());
     }
 
     /**

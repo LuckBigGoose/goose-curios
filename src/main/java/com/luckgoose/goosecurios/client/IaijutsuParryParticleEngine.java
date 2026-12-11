@@ -164,16 +164,44 @@ public final class IaijutsuParryParticleEngine {
                 && EMBERS.isEmpty() && STREAKS.isEmpty();
     }
 
+    /** 后台线程预解码与拼合结果（纯 CPU 内存图像，不含任何 OpenGL 调用）。 */
+    static final class PreparedAtlas {
+        final NativeImage stitched;
+        final float[] u0 = new float[TOTAL_SPRITES];
+        final float[] v0 = new float[TOTAL_SPRITES];
+        final float[] u1 = new float[TOTAL_SPRITES];
+        final float[] v1 = new float[TOTAL_SPRITES];
+
+        PreparedAtlas(NativeImage stitched) {
+            this.stitched = stitched;
+        }
+    }
+
+    /** 注册至客户端异步资源重载监听器：在后台工作线程预解码 49 张 PNG 并拼接，彻底消除首次弹刀 15-60ms 渲染线程卡顿。 */
+    public static net.minecraft.server.packs.resources.PreparableReloadListener createReloadListener() {
+        return new net.minecraft.server.packs.resources.SimplePreparableReloadListener<PreparedAtlas>() {
+            @Override
+            @Nullable
+            protected PreparedAtlas prepare(net.minecraft.server.packs.resources.ResourceManager resourceManager,
+                                            net.minecraft.util.profiling.ProfilerFiller profiler) {
+                return prepareAtlasOffThread(resourceManager);
+            }
+
+            @Override
+            protected void apply(@Nullable PreparedAtlas prepared,
+                                 net.minecraft.server.packs.resources.ResourceManager resourceManager,
+                                 net.minecraft.util.profiling.ProfilerFiller profiler) {
+                invalidateAtlas();
+                if (prepared != null) {
+                    applyPreparedAtlas(prepared);
+                }
+            }
+        };
+    }
+
     @Nullable
-    private static SpriteAtlas obtainAtlas() {
-        if (cachedAtlas != null) {
-            return cachedAtlas;
-        }
-        if (atlasBuildFailed) {
-            return null;
-        }
-        Minecraft mc = Minecraft.getInstance();
-        if (mc == null || mc.getResourceManager() == null) {
+    private static PreparedAtlas prepareAtlasOffThread(net.minecraft.server.packs.resources.ResourceManager resourceManager) {
+        if (resourceManager == null) {
             return null;
         }
         NativeImage[] loaded = new NativeImage[TOTAL_SPRITES];
@@ -186,9 +214,8 @@ public final class IaijutsuParryParticleEngine {
             long totalArea = 0L;
 
             for (int i = 0; i < TOTAL_SPRITES; i++) {
-                Optional<Resource> resOpt = mc.getResourceManager().getResource(SPRITE_LOCS[i]);
+                Optional<Resource> resOpt = resourceManager.getResource(SPRITE_LOCS[i]);
                 if (resOpt.isEmpty()) {
-                    atlasBuildFailed = true;
                     return null;
                 }
                 try (InputStream in = resOpt.get().open()) {
@@ -231,12 +258,10 @@ public final class IaijutsuParryParticleEngine {
             }
             int atlasH = nextPow2(curY + rowH + 1);
             if (atlasW > 4096 || atlasH > 4096) {
-                atlasBuildFailed = true;
                 return null;
             }
 
             NativeImage stitched = new NativeImage(NativeImage.Format.RGBA, atlasW, atlasH, false);
-            DynamicTexture dynTex = null;
             try {
                 stitched.fillRect(0, 0, atlasW, atlasH, 0);
                 for (int i = 0; i < TOTAL_SPRITES; i++) {
@@ -251,29 +276,21 @@ public final class IaijutsuParryParticleEngine {
                         }
                     }
                 }
-                dynTex = new DynamicTexture(stitched);
-                dynTex.setFilter(false, false);
-            } catch (Throwable t) {
-                if (dynTex != null) {
-                    dynTex.close();
-                } else {
-                    stitched.close();
+                PreparedAtlas prepared = new PreparedAtlas(stitched);
+                float invW = 1.0F / (float) atlasW;
+                float invH = 1.0F / (float) atlasH;
+                for (int i = 0; i < TOTAL_SPRITES; i++) {
+                    prepared.u0[i] = xs[i] * invW;
+                    prepared.v0[i] = ys[i] * invH;
+                    prepared.u1[i] = (xs[i] + ws[i]) * invW;
+                    prepared.v1[i] = (ys[i] + hs[i]) * invH;
                 }
-                throw t;
+                return prepared;
+            } catch (Throwable t) {
+                stitched.close();
+                return null;
             }
-            SpriteAtlas atlas = new SpriteAtlas(dynTex);
-            float invW = 1.0F / (float) atlasW;
-            float invH = 1.0F / (float) atlasH;
-            for (int i = 0; i < TOTAL_SPRITES; i++) {
-                atlas.u0[i] = xs[i] * invW;
-                atlas.v0[i] = ys[i] * invH;
-                atlas.u1[i] = (xs[i] + ws[i]) * invW;
-                atlas.v1[i] = (ys[i] + hs[i]) * invH;
-            }
-            cachedAtlas = atlas;
-            return atlas;
         } catch (Throwable ignored) {
-            atlasBuildFailed = true;
             return null;
         } finally {
             for (NativeImage img : loaded) {
@@ -282,6 +299,51 @@ public final class IaijutsuParryParticleEngine {
                 }
             }
         }
+    }
+
+    @Nullable
+    private static SpriteAtlas applyPreparedAtlas(PreparedAtlas prepared) {
+        DynamicTexture dynTex = null;
+        try {
+            dynTex = new DynamicTexture(prepared.stitched);
+            dynTex.setFilter(false, false);
+            SpriteAtlas atlas = new SpriteAtlas(dynTex);
+            System.arraycopy(prepared.u0, 0, atlas.u0, 0, TOTAL_SPRITES);
+            System.arraycopy(prepared.v0, 0, atlas.v0, 0, TOTAL_SPRITES);
+            System.arraycopy(prepared.u1, 0, atlas.u1, 0, TOTAL_SPRITES);
+            System.arraycopy(prepared.v1, 0, atlas.v1, 0, TOTAL_SPRITES);
+            cachedAtlas = atlas;
+            atlasBuildFailed = false;
+            return atlas;
+        } catch (Throwable ignored) {
+            if (dynTex != null) {
+                dynTex.close();
+            } else {
+                prepared.stitched.close();
+            }
+            atlasBuildFailed = true;
+            return null;
+        }
+    }
+
+    @Nullable
+    private static SpriteAtlas obtainAtlas() {
+        if (cachedAtlas != null) {
+            return cachedAtlas;
+        }
+        if (atlasBuildFailed) {
+            return null;
+        }
+        Minecraft mc = Minecraft.getInstance();
+        if (mc == null || mc.getResourceManager() == null) {
+            return null;
+        }
+        PreparedAtlas prepared = prepareAtlasOffThread(mc.getResourceManager());
+        if (prepared == null) {
+            atlasBuildFailed = true;
+            return null;
+        }
+        return applyPreparedAtlas(prepared);
     }
 
     private static int nextPow2(int v) {

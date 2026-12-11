@@ -332,7 +332,7 @@ public final class IaijutsuPenetrationHandler {
     private static boolean canPossiblyBeCounterSource(@Nullable DamageSource source) {
         if (ACTIVE_HURT_FRAME_COUNT.get() != 0
                 || testGradeResolver != null
-                || IaijutsuIroncladState.hasAnyEquipped()
+                || IaijutsuIroncladState.hasAnyActiveExecutingSa()
                 || SlashBladeCompat.hasActiveCounterSaEntities()) {
             return true;
         }
@@ -748,7 +748,7 @@ public final class IaijutsuPenetrationHandler {
 
     public static boolean dispatchHurtWithGrade(Entity rawTarget, DamageSource source, float rawAmount, GuardGrade preResolvedGrade) {
         if (preResolvedGrade == null || preResolvedGrade == GuardGrade.NONE
-                || rawTarget == null || source == null || rawAmount <= 0.0F) {
+                || rawTarget == null || source == null || !Float.isFinite(rawAmount) || rawAmount <= 0.0F) {
             return rawTarget != null && rawTarget.hurt(source, rawAmount);
         }
         LivingEntity living = resolveLivingTarget(rawTarget);
@@ -780,7 +780,7 @@ public final class IaijutsuPenetrationHandler {
         }
         LivingEntity living = resolveLivingTarget(rawTarget);
         if (living == null || !living.isAlive() || source.getEntity() == living
-                || resolveAttackerEntity(source) == living || rawAmount <= 0.0F) {
+                || resolveAttackerEntity(source) == living || !Float.isFinite(rawAmount) || rawAmount <= 0.0F) {
             return rawTarget.hurt(source, rawAmount);
         }
         GuardGrade grade = resolveGrade(source);
@@ -828,7 +828,7 @@ public final class IaijutsuPenetrationHandler {
 
     private static boolean runControlledActuallyHurtFallback(HurtFrame frame, LivingEntity living,
                                                              DamageSource source, float rawAmount) {
-        if (rawAmount <= 0.0F || !living.isAlive()) {
+        if (!Float.isFinite(rawAmount) || rawAmount <= 0.0F || !living.isAlive()) {
             return false;
         }
         frame.inFallbackApply = true;
@@ -897,11 +897,12 @@ public final class IaijutsuPenetrationHandler {
     static boolean applyResidualHealthDelta(LivingEntity living, DamageSource source,
                                             float preSetHealth, float missingDamage,
                                             boolean respectPhaseHealthLock, boolean finalizeDeath) {
-        if (living == null || !living.isAlive() || missingDamage <= 0.0F) {
+        if (living == null || !living.isAlive()
+                || !Float.isFinite(preSetHealth) || !Float.isFinite(missingDamage) || missingDamage <= 0.0F) {
             return false;
         }
         float curHp = living.getHealth();
-        if (curHp <= 0.0F || curHp > preSetHealth + RESIDUAL_LOSS_TOLERANCE) {
+        if (!Float.isFinite(curHp) || curHp <= 0.0F || curHp > preSetHealth + RESIDUAL_LOSS_TOLERANCE) {
             return false;
         }
         float desiredHp = Math.max(0.0F, curHp - missingDamage);
@@ -1002,7 +1003,7 @@ public final class IaijutsuPenetrationHandler {
         if (!canPossiblyBeCounterSource(source) || !isBackendActive() || target == null || source == null
                 || target.level().isClientSide()
                 || !target.isAlive() || source.getEntity() == target
-                || resolveAttackerEntity(source) == target || amount <= 0.0F) {
+                || resolveAttackerEntity(source) == target || !Float.isFinite(amount) || amount <= 0.0F) {
             return;
         }
         HurtFrame existing = findMatchingFrame(target, source);
@@ -1307,7 +1308,7 @@ public final class IaijutsuPenetrationHandler {
         }
         restoreFrameEffects(frame);
         frame.postLivingDamageCaptured = true;
-        frame.postLivingDamageAmount = Math.max(0.0F, returnedAmount);
+        frame.postLivingDamageAmount = Float.isFinite(returnedAmount) ? Math.max(0.0F, returnedAmount) : 0.0F;
         frame.preSetHealth = entity.getHealth();
     }
 

@@ -16,6 +16,7 @@ public abstract class PlaybookGameRendererFxMixin {
 
     @Inject(method = "renderLevel", at = @At("HEAD"))
     private void goose_curios$openPlaybookFxPass(float partialTick, long finishTimeNano, PoseStack poseStack, CallbackInfo ci) {
+        com.luckgoose.goosecurios.client.ClientBondWillFreezeState.beginRenderFrame();
         PlaybookFxOverlay.openWorldPass();
     }
 

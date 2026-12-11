@@ -91,7 +91,9 @@ public final class IaijutsuParryEchoRenderer {
     }
 
     public static void removeEntity(int entityId) {
-        ACTIVE_PULSES.remove(entityId);
+        if (!ACTIVE_PULSES.isEmpty()) {
+            ACTIVE_PULSES.remove(entityId);
+        }
     }
 
     public static boolean isRenderingEcho() {
@@ -184,7 +186,9 @@ public final class IaijutsuParryEchoRenderer {
                                           double x, double y, double z,
                                           float rotationYaw, float partialTick,
                                           PoseStack poseStack, MultiBufferSource buffer) {
-        if (ACTIVE_PULSES.isEmpty() || renderingEcho || !(entity instanceof LivingEntity living)) {
+        if (ACTIVE_PULSES.isEmpty() || renderingEcho
+                || PlaybookOculusCompat.isShadowPass()
+                || !(entity instanceof LivingEntity living)) {
             return;
         }
         EchoPulse pulse = ACTIVE_PULSES.get(living.getId());

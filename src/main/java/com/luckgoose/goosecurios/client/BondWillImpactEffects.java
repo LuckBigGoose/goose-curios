@@ -173,12 +173,14 @@ public class BondWillImpactEffects {
         if (localTicks > 0) {
             localTicks--;
         }
-        Iterator<PunchInstance> iterator = INSTANCES.iterator();
-        while (iterator.hasNext()) {
-            PunchInstance instance = iterator.next();
-            instance.ticks--;
-            if (instance.ticks <= 0) {
-                iterator.remove();
+        if (!INSTANCES.isEmpty()) {
+            Iterator<PunchInstance> iterator = INSTANCES.iterator();
+            while (iterator.hasNext()) {
+                PunchInstance instance = iterator.next();
+                instance.ticks--;
+                if (instance.ticks <= 0) {
+                    iterator.remove();
+                }
             }
         }
         if (localTicks > 0) {

@@ -37,31 +37,195 @@ public final class IaijutsuPoseController {
     private static final long DEFLECT_HOLD_PRECISE_MS = 180L;
     private static final long DEFLECT_HOLD_PERFECT_MS = 225L;
     private static final long DEFLECT_RETURN_MS = 280L;
+    private static final long DEFLECT_KEEP_SWING_MS = 105L;
+    private static final long DEFLECT_KEEP_HOLD_MS = 110L;
+    private static final long DEFLECT_KEEP_RETURN_MS = 150L;
+    private static final long DEFLECT_HOLD_AUTO_SWING_MS = 75L;
+    private static final long DEFLECT_HOLD_AUTO_HOLD_MS = 60L;
+    private static final long DEFLECT_HOLD_AUTO_RETURN_MS = 125L;
+    private static final long DEFLECT_CHAIN_BLEND_MS = 60L;
     private static final long DEFLECT_INTERRUPT_BLEND_MS = 110L;
+
+    /**
+     * 5 套不同方向与节奏的弹刀姿态变体（相对于横刀架势的增量位移与旋转），确保连续格挡不再千篇一律。
+     */
+    private record ClashVariant(
+            float fpDx, float fpDy, float fpDz,
+            float fpRotYDeg, float fpRotZDeg, float fpRotXDeg,
+            float tpDx, float tpDy, float tpDz,
+            float tpRotYDeg, float tpRotZDeg, float tpRotXDeg,
+            float armDx, float armDySide, float armDzSide
+    ) {
+    }
+
+    /** 3 套普通格挡沉刀受震变体（沉刀下压 / 向内偏震 / 向外微挑震颤）。 */
+    private record RecoilVariant(
+            float fpDx, float fpDy, float fpDz,
+            float fpRotYDeg, float fpRotZDeg, float fpRotXDeg,
+            float tpDx, float tpDy, float tpDz,
+            float tpRotYDeg, float tpRotZDeg, float tpRotXDeg,
+            float armDx, float armDySide, float armDzSide
+    ) {
+    }
+
+    private static final ClashVariant[] CLASH_VARIANTS = {
+            // 0. 上挑外拨：经典大幅向右外上方甩开敌刃
+            new ClashVariant(
+                    0.28F, 0.19F, 0.09F, -64.0F, -52.0F, 40.0F,
+                    2.70F, 1.55F, 0.85F, -58.0F, -44.0F, 32.0F,
+                    -0.56F, -1.10F, -0.88F
+            ),
+            // 1. 逆袈裟内切：反方向向胸前对侧斜切偏折
+            new ClashVariant(
+                    -0.24F, 0.11F, 0.13F, 44.0F, 38.0F, 22.0F,
+                    -2.15F, 0.95F, 1.10F, 40.0F, 34.0F, 18.0F,
+                    -0.24F, 0.46F, 0.42F
+            ),
+            // 2. 沉腕下压卸力：紧凑向下外侧压刀泄劲
+            new ClashVariant(
+                    0.16F, -0.18F, 0.15F, -36.0F, -26.0F, -24.0F,
+                    1.55F, -1.45F, 1.20F, -34.0F, -22.0F, -20.0F,
+                    0.34F, -0.44F, -0.36F
+            ),
+            // 3. 紧凑横振截锋：短促俐落的小幅度横向架切
+            new ClashVariant(
+                    0.11F, 0.05F, 0.17F, -28.0F, -16.0F, 18.0F,
+                    1.05F, 0.45F, 1.35F, -24.0F, -14.0F, 14.0F,
+                    -0.18F, -0.36F, -0.28F
+            ),
+            // 4. 高位斜撩反震：举柄上托迎击重劈
+            new ClashVariant(
+                    -0.08F, 0.23F, 0.06F, 26.0F, -44.0F, 46.0F,
+                    -0.75F, 1.85F, 0.55F, 22.0F, -38.0F, 38.0F,
+                    -0.62F, 0.18F, -0.52F
+            )
+    };
+
+    private static final RecoilVariant[] RECOIL_VARIANTS = {
+            // 0. 沉刀下压
+            new RecoilVariant(
+                    0.035F, -0.055F, 0.125F, -6.0F, -7.5F, 14.0F,
+                    0.25F, -0.35F, 0.72F, -5.0F, -6.5F, 12.0F,
+                    0.26F, 0.10F, 0.00F
+            ),
+            // 1. 向内偏震
+            new RecoilVariant(
+                    -0.045F, -0.030F, 0.115F, 11.0F, 9.0F, 10.0F,
+                    -0.32F, -0.20F, 0.66F, 9.5F, 8.0F, 8.5F,
+                    0.18F, -0.14F, 0.12F
+            ),
+            // 2. 向外微挑震颤
+            new RecoilVariant(
+                    0.055F, 0.025F, 0.135F, -13.0F, -12.0F, 18.0F,
+                    0.42F, 0.18F, 0.78F, -11.0F, -10.5F, 15.0F,
+                    0.12F, 0.16F, -0.14F
+            )
+    };
 
     private static final class StanceTracker {
         boolean guarding;
         long transitionStartMs;
         float startWeight;
 
-        // 普通格挡沉刀受震
+        // 普通格挡沉刀受震（带变体与幅度差异）
         long blockRecoilStartMs;
+        int recoilVariant;
+        int lastRecoilVariant = -1;
+        float recoilAmp = 1.0F;
 
-        // 精准/完美格挡三段式居合弹刀（爆发弹开 -> 残心定势 -> 丝滑归鞘）
+        // 精准/完美格挡三段式居合弹刀（爆发弹开 -> 残心定势 -> 归鞘 或 回正横刀架势）
         boolean deflectActive;
         boolean deflectPerfect;
+        boolean deflectReturnToGuard;
+        boolean deflectHoldAuto;
         boolean waitingForHitlagRelease;
         long deflectStartMs;
+        int deflectVariant;
+        int lastClashVariant = -1;
+        float deflectAmp = 1.0F;
+        float deflectJitterDeg;
 
-        // 续防打断弹刀时的平滑回正插值
+        // 连续格挡平滑衔接：上一击弹刀尚未完全归位时无缝过渡至下一变体
+        float prevDeflectFrom;
+        int prevDeflectVariant;
+        float prevDeflectAmp = 1.0F;
+        float prevDeflectJitterDeg;
+
+        // 续防/松手打断弹刀时的平滑回正插值
         float cancelDeflectFrom;
-        boolean cancelDeflectPerfect;
+        int cancelDeflectVariant;
+        float cancelDeflectAmp = 1.0F;
+        float cancelDeflectJitterDeg;
         long cancelDeflectStartMs;
+
+        int clashCounter;
     }
 
-    private record PoseSample(float activeWeight, float deflectFactor, boolean deflectPerfect, float blockRecoil) {
-        static final PoseSample INACTIVE = new PoseSample(0.0F, 0.0F, false, 0.0F);
+    /** 零分配复用姿态采样结构，消除每帧多实体/多部位重复构造 {@code new PoseSample} 导致的 GC 抖动。 */
+    private static final class PoseSample {
+        boolean inactive;
+        float activeWeight;
+        float deflectFactor;
+        int deflectVariant;
+        float deflectAmp = 1.0F;
+        float deflectJitterDeg;
+        float prevDeflectWeight;
+        int prevDeflectVariant;
+        float prevDeflectAmp = 1.0F;
+        float prevDeflectJitterDeg;
+        float blockRecoil;
+        int recoilVariant;
+        float recoilAmp = 1.0F;
+
+        PoseSample setInactive() {
+            this.inactive = true;
+            this.activeWeight = 0.0F;
+            this.deflectFactor = 0.0F;
+            this.deflectVariant = 0;
+            this.deflectAmp = 1.0F;
+            this.deflectJitterDeg = 0.0F;
+            this.prevDeflectWeight = 0.0F;
+            this.prevDeflectVariant = 0;
+            this.prevDeflectAmp = 1.0F;
+            this.prevDeflectJitterDeg = 0.0F;
+            this.blockRecoil = 0.0F;
+            this.recoilVariant = 0;
+            this.recoilAmp = 1.0F;
+            return this;
+        }
+
+        PoseSample set(
+                float activeWeight,
+                float deflectFactor,
+                int deflectVariant,
+                float deflectAmp,
+                float deflectJitterDeg,
+                float prevDeflectWeight,
+                int prevDeflectVariant,
+                float prevDeflectAmp,
+                float prevDeflectJitterDeg,
+                float blockRecoil,
+                int recoilVariant,
+                float recoilAmp
+        ) {
+            this.inactive = false;
+            this.activeWeight = activeWeight;
+            this.deflectFactor = deflectFactor;
+            this.deflectVariant = deflectVariant;
+            this.deflectAmp = deflectAmp;
+            this.deflectJitterDeg = deflectJitterDeg;
+            this.prevDeflectWeight = prevDeflectWeight;
+            this.prevDeflectVariant = prevDeflectVariant;
+            this.prevDeflectAmp = prevDeflectAmp;
+            this.prevDeflectJitterDeg = prevDeflectJitterDeg;
+            this.blockRecoil = blockRecoil;
+            this.recoilVariant = recoilVariant;
+            this.recoilAmp = recoilAmp;
+            return this;
+        }
     }
+
+    private static final ThreadLocal<PoseSample> SCRATCH_SAMPLE = ThreadLocal.withInitial(PoseSample::new);
 
     private static final double SPRING_ZETA = 0.6D;
     private static final double SPRING_OMEGA = 7.0D;
@@ -83,6 +247,7 @@ public final class IaijutsuPoseController {
 
     private static final Matrix4f SCRATCH_SHEATHED = new Matrix4f();
     private static final Matrix4f SCRATCH_GUARD = new Matrix4f();
+    private static final Matrix4f SCRATCH_PREV_DEFLECT = new Matrix4f();
     private static final Matrix4f SCRATCH_DEFLECT = new Matrix4f();
     private static final Matrix4f SCRATCH_TARGET = new Matrix4f();
     private static final Matrix4f SCRATCH_BLENDED = new Matrix4f();
@@ -121,7 +286,9 @@ public final class IaijutsuPoseController {
     }
 
     public static void removeEntity(int entityId) {
-        ENTITY_STANCES.remove(entityId);
+        if (!ENTITY_STANCES.isEmpty()) {
+            ENTITY_STANCES.remove(entityId);
+        }
     }
 
     public static void muteLocalBlockHurtSound(int ticks) {
@@ -143,10 +310,13 @@ public final class IaijutsuPoseController {
     }
 
     public static void setEntityGuarding(int entityId, boolean guarding) {
+        setEntityGuardingAt(entityId, guarding, System.currentTimeMillis());
+    }
+
+    static void setEntityGuardingAt(int entityId, boolean guarding, long now) {
         if (!guarding && ENTITY_STANCES.isEmpty()) {
             return;
         }
-        long now = System.currentTimeMillis();
         StanceTracker tracker = guarding
                 ? ENTITY_STANCES.computeIfAbsent(entityId, id -> new StanceTracker())
                 : ENTITY_STANCES.get(entityId);
@@ -161,13 +331,18 @@ public final class IaijutsuPoseController {
             }
             if (cur.deflectFactor > 0.01F) {
                 tracker.cancelDeflectFrom = cur.deflectFactor;
-                tracker.cancelDeflectPerfect = cur.deflectPerfect;
+                tracker.cancelDeflectVariant = cur.deflectVariant;
+                tracker.cancelDeflectAmp = cur.deflectAmp;
+                tracker.cancelDeflectJitterDeg = cur.deflectJitterDeg;
                 tracker.cancelDeflectStartMs = now;
             } else {
                 tracker.cancelDeflectFrom = 0.0F;
                 tracker.cancelDeflectStartMs = 0L;
             }
             tracker.deflectActive = false;
+            tracker.deflectReturnToGuard = false;
+            tracker.deflectHoldAuto = false;
+            tracker.prevDeflectFrom = 0.0F;
             tracker.waitingForHitlagRelease = false;
             tracker.guarding = true;
             tracker.startWeight = Mth.clamp(cur.activeWeight, 0.0F, 1.0F);
@@ -175,13 +350,36 @@ public final class IaijutsuPoseController {
             return;
         }
 
-        // 若正处于精准/完美弹刀动作中，不让冗余的 guardStance(false) 强行截断弹刀演出
+        // 若正处于精准/完美弹刀动作中：
+        // - 按住续挡态收到松手/反击到期信号：若已进入回正架势阶段则立刻平滑转为归鞘；仍在挥出/定势阶段则改为弹完顺势归鞘
+        // - 非按住态的冗余 guardStance(false)：保留完整弹刀演出不被截断
         if (tracker.deflectActive) {
             tracker.guarding = false;
+            if (tracker.deflectReturnToGuard) {
+                long swingMs = resolveDeflectSwingMs(tracker);
+                long holdMs = resolveDeflectHoldMs(tracker);
+                long elapsed = Math.max(0L, now - tracker.deflectStartMs);
+                tracker.deflectReturnToGuard = false;
+                if (elapsed >= swingMs + holdMs) {
+                    tracker.deflectActive = false;
+                    tracker.deflectHoldAuto = false;
+                    tracker.prevDeflectFrom = 0.0F;
+                    tracker.waitingForHitlagRelease = false;
+                    tracker.startWeight = Mth.clamp(cur.activeWeight, 0.0F, 1.0F);
+                    tracker.transitionStartMs = now;
+                    if (cur.deflectFactor > 0.01F) {
+                        tracker.cancelDeflectFrom = cur.deflectFactor;
+                        tracker.cancelDeflectVariant = cur.deflectVariant;
+                        tracker.cancelDeflectAmp = cur.deflectAmp;
+                        tracker.cancelDeflectJitterDeg = cur.deflectJitterDeg;
+                        tracker.cancelDeflectStartMs = now;
+                    }
+                }
+            }
             return;
         }
         if (!tracker.guarding) {
-            if (cur == PoseSample.INACTIVE) {
+            if (cur.inactive) {
                 ENTITY_STANCES.remove(entityId, tracker);
             }
             return;
@@ -192,20 +390,36 @@ public final class IaijutsuPoseController {
     }
 
     /**
-     * 触发三阶格挡受击动作：
-     * <ul>
-     *   <li>精准/完美格挡：进入三段式居合弹刀（接触顿帧锁刀 → 爆发向外斜挑弹开 → 残心定势 → 丝滑归鞘）</li>
-     *   <li>普通格挡：保持横刀架势并触发沉刀受震回弹</li>
-     * </ul>
+     * 触发三阶格挡受击动作（便捷 4 参入口，保持历史兼容）。
      */
     public static void triggerClashReaction(int entityId, boolean perfect, boolean precise, boolean keepStance) {
-        long now = System.currentTimeMillis();
+        triggerClashReaction(entityId, perfect, precise, keepStance, false, 8.0F);
+    }
+
+    /**
+     * 触发三阶格挡受击动作（含连续不重复的多样化变体方向与幅度差异）：
+     * <ul>
+     *   <li>精准/完美格挡且松手（{@code !keepStance}）：接触顿帧锁刀 → 多样化方向爆发弹开 → 残心定势 → 丝滑归鞘</li>
+     *   <li>精准/完美格挡且按住右键续挡（{@code keepStance}）：多样化方向与幅度爆发弹开 → 短促定势 → 平滑回正横刀架势待命</li>
+     *   <li>普通格挡（{@code !perfect && !precise && keepStance}）：保持横刀架势并触发 3 种差异化沉刀受震回弹</li>
+     * </ul>
+     */
+    public static void triggerClashReaction(int entityId, boolean perfect, boolean precise,
+                                            boolean keepStance, boolean holdAuto, float impactPower) {
+        triggerClashReactionAt(entityId, perfect, precise, keepStance, holdAuto, impactPower, System.currentTimeMillis());
+    }
+
+    static void triggerClashReactionAt(int entityId, boolean perfect, boolean precise,
+                                       boolean keepStance, boolean holdAuto, float impactPower, long now) {
         if (!perfect && !precise && !keepStance) {
             StanceTracker existing = ENTITY_STANCES.get(entityId);
             if (existing == null) {
                 return;
             }
             existing.deflectActive = false;
+            existing.deflectReturnToGuard = false;
+            existing.deflectHoldAuto = false;
+            existing.prevDeflectFrom = 0.0F;
             existing.waitingForHitlagRelease = false;
             PoseSample cur = samplePose(entityId, existing, now, false);
             existing.guarding = false;
@@ -218,26 +432,50 @@ public final class IaijutsuPoseController {
             return;
         }
         StanceTracker tracker = ENTITY_STANCES.computeIfAbsent(entityId, id -> new StanceTracker());
+        PoseSample prevSample = samplePose(entityId, tracker, now, false);
+        tracker.clashCounter++;
+        long hash = mixClashHash(entityId, tracker.clashCounter, now, Float.floatToRawIntBits(impactPower));
+
         if (perfect || precise) {
-            tracker.guarding = false;
+            if (prevSample.deflectFactor > 0.05F) {
+                tracker.prevDeflectFrom = prevSample.deflectFactor;
+                tracker.prevDeflectVariant = prevSample.deflectVariant;
+                tracker.prevDeflectAmp = prevSample.deflectAmp;
+                tracker.prevDeflectJitterDeg = prevSample.deflectJitterDeg;
+            } else {
+                tracker.prevDeflectFrom = 0.0F;
+            }
+            tracker.guarding = keepStance;
             tracker.blockRecoilStartMs = 0L;
             tracker.cancelDeflectFrom = 0.0F;
             tracker.cancelDeflectStartMs = 0L;
             tracker.deflectActive = true;
             tracker.deflectPerfect = perfect;
+            tracker.deflectReturnToGuard = keepStance;
+            tracker.deflectHoldAuto = holdAuto;
             tracker.deflectStartMs = now;
+            tracker.deflectVariant = selectNonRepeatingVariant(tracker.lastClashVariant, CLASH_VARIANTS.length, hash);
+            tracker.lastClashVariant = tracker.deflectVariant;
+            tracker.deflectAmp = computeDeflectAmplitude(perfect, holdAuto, impactPower, hash >>> 16);
+            tracker.deflectJitterDeg = computeAngleJitterDeg(hash >>> 32, 5.5F);
             Minecraft mc = Minecraft.getInstance();
-            tracker.waitingForHitlagRelease = mc.player != null && mc.player.getId() == entityId;
+            tracker.waitingForHitlagRelease = !holdAuto && mc != null && mc.player != null && mc.player.getId() == entityId;
             return;
         }
 
-        // 普通格挡且保留架势：沉刀受震回弹
+        // 普通格挡且保留架势：3 种差异化沉刀受震回弹
         tracker.deflectActive = false;
+        tracker.deflectReturnToGuard = false;
+        tracker.deflectHoldAuto = false;
+        tracker.prevDeflectFrom = 0.0F;
         tracker.waitingForHitlagRelease = false;
         tracker.guarding = true;
         tracker.startWeight = 1.0F;
         tracker.transitionStartMs = now - RAISE_DURATION_MS;
         tracker.blockRecoilStartMs = now;
+        tracker.recoilVariant = selectNonRepeatingVariant(tracker.lastRecoilVariant, RECOIL_VARIANTS.length, hash);
+        tracker.lastRecoilVariant = tracker.recoilVariant;
+        tracker.recoilAmp = computeRecoilAmplitude(impactPower, hash >>> 16);
     }
 
     public static void triggerParriedRecoil(int entityId, boolean perfect) {
@@ -284,23 +522,39 @@ public final class IaijutsuPoseController {
         boolean rightHanded = entity.getMainArm() == HumanoidArm.RIGHT;
         ModelPart mainArm = rightHanded ? model.rightArm : model.leftArm;
         float side = rightHanded ? -1.0F : 1.0F;
-        float rec = sample.blockRecoil;
+        float rec = sample.blockRecoil * sample.recoilAmp;
+        RecoilVariant recoilVar = RECOIL_VARIANTS[Mth.clamp(sample.recoilVariant, 0, RECOIL_VARIANTS.length - 1)];
 
-        // 1. 横刀护胸架势（含普通格挡沉刀受震）
-        float guardX = -1.28F + model.head.xRot * 0.25F + rec * 0.26F;
-        float guardY = model.body.yRot + side * (0.52F + rec * 0.10F);
-        float guardZ = side * 0.24F;
+        // 1. 横刀护胸架势（含普通格挡差异化沉刀受震）
+        float guardX = -1.28F + model.head.xRot * 0.25F + rec * recoilVar.armDx();
+        float guardY = model.body.yRot + side * (0.52F + rec * recoilVar.armDySide());
+        float guardZ = side * (0.24F + rec * recoilVar.armDzSide());
 
-        // 2. 居合弹刀外挑开锋姿态（手臂果断向外上方甩开，清晰展现弹开敌刃的动作张力）
-        float openScale = sample.deflectPerfect ? 1.0F : 0.80F;
-        float deflectX = -1.74F + model.head.xRot * 0.25F - 0.10F * openScale;
-        float deflectY = model.body.yRot - side * (0.58F * openScale);
-        float deflectZ = -side * (0.64F * openScale);
+        float targetX = guardX;
+        float targetY = guardY;
+        float targetZ = guardZ;
+
+        // 2. 上一击衔接过渡与当前居合弹刀变体姿态（多方向开锋/内切/下压/上托）
+        if (sample.prevDeflectWeight > 0.005F) {
+            ClashVariant prevVar = CLASH_VARIANTS[Mth.clamp(sample.prevDeflectVariant, 0, CLASH_VARIANTS.length - 1)];
+            float pw = Mth.clamp(sample.prevDeflectWeight, 0.0F, 1.0F);
+            float pAmp = sample.prevDeflectAmp;
+            targetX = Mth.lerp(pw, targetX, guardX + prevVar.armDx() * pAmp);
+            targetY = Mth.lerp(pw, targetY, guardY + side * prevVar.armDySide() * pAmp);
+            targetZ = Mth.lerp(pw, targetZ, guardZ + side * prevVar.armDzSide() * pAmp);
+        }
 
         float d = Mth.clamp(sample.deflectFactor, 0.0F, 1.0F);
-        float targetX = Mth.lerp(d, guardX, deflectX);
-        float targetY = Mth.lerp(d, guardY, deflectY);
-        float targetZ = Mth.lerp(d, guardZ, deflectZ);
+        if (d > 0.005F) {
+            ClashVariant curVar = CLASH_VARIANTS[Mth.clamp(sample.deflectVariant, 0, CLASH_VARIANTS.length - 1)];
+            float amp = sample.deflectAmp;
+            float deflectX = guardX + curVar.armDx() * amp;
+            float deflectY = guardY + side * curVar.armDySide() * amp;
+            float deflectZ = guardZ + side * curVar.armDzSide() * amp;
+            targetX = Mth.lerp(d, targetX, deflectX);
+            targetY = Mth.lerp(d, targetY, deflectY);
+            targetZ = Mth.lerp(d, targetZ, deflectZ);
+        }
 
         mainArm.xRot = Mth.lerp(blend, mainArm.xRot, targetX);
         mainArm.yRot = Mth.lerp(blend, mainArm.yRot, targetY);
@@ -407,6 +661,10 @@ public final class IaijutsuPoseController {
      * @return 是否推入了新的 PoseStack 层（需在 RETURN 调用 {@link #popGuardBladeTransform(PoseStack)} 成对出栈）
      */
     public static boolean pushGuardBladeTransformIfActive(ItemStack stack, String targetPart, PoseStack poseStack) {
+        return pushGuardBladeTransformAt(stack, targetPart, poseStack, System.currentTimeMillis());
+    }
+
+    static boolean pushGuardBladeTransformAt(ItemStack stack, String targetPart, PoseStack poseStack, long nowMs) {
         LivingEntity entity = currentRenderEntity;
         if (guardTransformDepth > 0 || entity == null || !chestSpaceValid
                 || targetPart == null || !targetPart.startsWith("blade")
@@ -426,7 +684,7 @@ public final class IaijutsuPoseController {
         if (!SlashBladeCompat.isBladeSheathed(entity, stack)) {
             return false;
         }
-        PoseSample sample = samplePose(entity.getId(), tracker, System.currentTimeMillis());
+        PoseSample sample = samplePose(entity.getId(), tracker, nowMs);
         if (sample.activeWeight <= 0.004F) {
             return false;
         }
@@ -434,11 +692,18 @@ public final class IaijutsuPoseController {
         boolean leftHanded = entity.getMainArm() == HumanoidArm.LEFT;
         poseStack.pushPose();
         Matrix4f sheathedMat = SCRATCH_SHEATHED.set(poseStack.last().pose());
-        Matrix4f guardMat = buildGuardMatrix(SCRATCH_GUARD, currentFirstPerson, sample.blockRecoil, leftHanded);
+        Matrix4f guardMat = buildGuardMatrix(SCRATCH_GUARD, currentFirstPerson,
+                sample.blockRecoil, sample.recoilVariant, sample.recoilAmp, leftHanded);
         Matrix4f targetMat = guardMat;
+        if (sample.prevDeflectWeight > 0.002F) {
+            Matrix4f prevMat = buildDeflectMatrix(SCRATCH_PREV_DEFLECT, currentFirstPerson,
+                    sample.prevDeflectVariant, sample.prevDeflectAmp, sample.prevDeflectJitterDeg, leftHanded);
+            targetMat = blendRigidTransform(guardMat, prevMat, Mth.clamp(sample.prevDeflectWeight, 0.0F, 1.0F), SCRATCH_TARGET);
+        }
         if (sample.deflectFactor > 0.002F) {
-            Matrix4f deflectMat = buildDeflectMatrix(SCRATCH_DEFLECT, currentFirstPerson, sample.deflectPerfect, leftHanded);
-            targetMat = blendRigidTransform(guardMat, deflectMat, Mth.clamp(sample.deflectFactor, 0.0F, 1.0F), SCRATCH_TARGET);
+            Matrix4f deflectMat = buildDeflectMatrix(SCRATCH_DEFLECT, currentFirstPerson,
+                    sample.deflectVariant, sample.deflectAmp, sample.deflectJitterDeg, leftHanded);
+            targetMat = blendRigidTransform(targetMat, deflectMat, Mth.clamp(sample.deflectFactor, 0.0F, 1.0F), SCRATCH_TARGET);
         }
 
         float clampedW = Mth.clamp(sample.activeWeight, 0.0F, 1.0F);
@@ -486,49 +751,163 @@ public final class IaijutsuPoseController {
         return out;
     }
 
-    private static Matrix4f buildGuardMatrix(Matrix4f m, boolean firstPerson, float blockRecoil, boolean leftHanded) {
+    private static Matrix4f buildGuardMatrix(Matrix4f m, boolean firstPerson,
+                                             float blockRecoil, int recoilVariantIdx, float recoilAmp,
+                                             boolean leftHanded) {
         float side = leftHanded ? -1.0F : 1.0F;
+        float rec = blockRecoil * recoilAmp;
+        RecoilVariant v = RECOIL_VARIANTS[Mth.clamp(recoilVariantIdx, 0, RECOIL_VARIANTS.length - 1)];
         if (firstPerson) {
-            // 第一人称：刀镡位于主手侧下方，刀锋斜向对侧上方 29° 横亘视野正前方；普通格挡受击时向后沉刀卸震
+            // 第一人称：刀镡位于主手侧下方，刀锋斜向对侧上方 29° 横亘视野正前方；普通格挡按变体差异化卸震
             m.identity()
-                    .translate(side * (0.42F + 0.035F * blockRecoil), -0.22F - 0.055F * blockRecoil, -0.72F + 0.125F * blockRecoil)
-                    .rotateY((float) Math.toRadians(side * (23.0F - 6.0F * blockRecoil)))
-                    .rotateZ((float) Math.toRadians(side * (-29.0F - 7.5F * blockRecoil)))
-                    .rotateX((float) Math.toRadians(-66.0F + 14.0F * blockRecoil))
+                    .translate(side * (0.42F + v.fpDx() * rec), -0.22F + v.fpDy() * rec, -0.72F + v.fpDz() * rec)
+                    .rotateY((float) Math.toRadians(side * (23.0F + v.fpRotYDeg() * rec)))
+                    .rotateZ((float) Math.toRadians(side * (-29.0F + v.fpRotZDeg() * rec)))
+                    .rotateX((float) Math.toRadians(-66.0F + v.fpRotXDeg() * rec))
                     .scale(0.0052F);
         } else {
             // 第三人称：主手持刀镡斜护胸前
             m.set(CURRENT_CHEST_SPACE)
-                    .translate(side * (2.15F + 0.25F * blockRecoil), 9.25F - 0.35F * blockRecoil, -2.95F + 0.72F * blockRecoil)
-                    .rotateY((float) Math.toRadians(side * (20.0F - 5.0F * blockRecoil)))
-                    .rotateZ((float) Math.toRadians(side * (-30.0F - 6.5F * blockRecoil)))
-                    .rotateX((float) Math.toRadians(-56.0F + 12.0F * blockRecoil))
+                    .translate(side * (2.15F + v.tpDx() * rec), 9.25F + v.tpDy() * rec, -2.95F + v.tpDz() * rec)
+                    .rotateY((float) Math.toRadians(side * (20.0F + v.tpRotYDeg() * rec)))
+                    .rotateZ((float) Math.toRadians(side * (-30.0F + v.tpRotZDeg() * rec)))
+                    .rotateX((float) Math.toRadians(-56.0F + v.tpRotXDeg() * rec))
                     .scale(0.0625F);
         }
         return m;
     }
 
-    private static Matrix4f buildDeflectMatrix(Matrix4f m, boolean firstPerson, boolean perfect, boolean leftHanded) {
+    private static Matrix4f buildDeflectMatrix(Matrix4f m, boolean firstPerson,
+                                               int variantIdx, float amp, float jitterDeg, boolean leftHanded) {
         float side = leftHanded ? -1.0F : 1.0F;
-        float amp = perfect ? 1.0F : 0.80F;
+        ClashVariant v = CLASH_VARIANTS[Mth.clamp(variantIdx, 0, CLASH_VARIANTS.length - 1)];
         if (firstPerson) {
-            // 第一人称居合弹刀极限位：手腕爆发向主手外侧挑开敌刃，刀锋大幅敞开呈残心之势
             m.identity()
-                    .translate(side * (0.42F + 0.27F * amp), -0.22F + 0.18F * amp, -0.72F + 0.10F * amp)
-                    .rotateY((float) Math.toRadians(side * (23.0F - 64.0F * amp)))
-                    .rotateZ((float) Math.toRadians(side * (-29.0F - 52.0F * amp)))
-                    .rotateX((float) Math.toRadians(-66.0F + 40.0F * amp))
+                    .translate(side * (0.42F + v.fpDx() * amp), -0.22F + v.fpDy() * amp, -0.72F + v.fpDz() * amp)
+                    .rotateY((float) Math.toRadians(side * (23.0F + v.fpRotYDeg() * amp + jitterDeg * 0.7F)))
+                    .rotateZ((float) Math.toRadians(side * (-29.0F + v.fpRotZDeg() * amp + jitterDeg)))
+                    .rotateX((float) Math.toRadians(-66.0F + v.fpRotXDeg() * amp - jitterDeg * 0.5F))
                     .scale(0.0052F);
         } else {
-            // 第三人称居合弹刀极限位：刀身连同主手果断向外上方甩开，极具弹刀威势
             m.set(CURRENT_CHEST_SPACE)
-                    .translate(side * (2.15F + 2.65F * amp), 9.25F + 1.45F * amp, -2.95F + 0.90F * amp)
-                    .rotateY((float) Math.toRadians(side * (20.0F - 58.0F * amp)))
-                    .rotateZ((float) Math.toRadians(side * (-30.0F - 44.0F * amp)))
-                    .rotateX((float) Math.toRadians(-56.0F + 32.0F * amp))
+                    .translate(side * (2.15F + v.tpDx() * amp), 9.25F + v.tpDy() * amp, -2.95F + v.tpDz() * amp)
+                    .rotateY((float) Math.toRadians(side * (20.0F + v.tpRotYDeg() * amp + jitterDeg * 0.7F)))
+                    .rotateZ((float) Math.toRadians(side * (-30.0F + v.tpRotZDeg() * amp + jitterDeg)))
+                    .rotateX((float) Math.toRadians(-56.0F + v.tpRotXDeg() * amp - jitterDeg * 0.5F))
                     .scale(0.0625F);
         }
         return m;
+    }
+
+    private static long resolveDeflectSwingMs(StanceTracker tracker) {
+        if (tracker.deflectHoldAuto) {
+            return DEFLECT_HOLD_AUTO_SWING_MS;
+        }
+        return tracker.deflectReturnToGuard ? DEFLECT_KEEP_SWING_MS : DEFLECT_SWING_MS;
+    }
+
+    private static long resolveDeflectHoldMs(StanceTracker tracker) {
+        if (tracker.deflectHoldAuto) {
+            return DEFLECT_HOLD_AUTO_HOLD_MS;
+        }
+        if (tracker.deflectReturnToGuard) {
+            return DEFLECT_KEEP_HOLD_MS;
+        }
+        return tracker.deflectPerfect ? DEFLECT_HOLD_PERFECT_MS : DEFLECT_HOLD_PRECISE_MS;
+    }
+
+    private static long resolveDeflectReturnMs(StanceTracker tracker) {
+        if (tracker.deflectHoldAuto) {
+            return DEFLECT_HOLD_AUTO_RETURN_MS;
+        }
+        return tracker.deflectReturnToGuard ? DEFLECT_KEEP_RETURN_MS : DEFLECT_RETURN_MS;
+    }
+
+    private static long mixClashHash(int entityId, int clashCounter, long nowMs, int extraBits) {
+        long h = (long) clashCounter * 0x9E3779B97F4A7C15L
+                ^ (long) entityId * 0xBF58476D1CE4E5B9L
+                ^ nowMs * 0x94D049BB133111EBL
+                ^ (long) extraBits * 0xD6E8FEB86659FD93L;
+        h ^= (h >>> 30);
+        h *= 0xBF58476D1CE4E5B9L;
+        h ^= (h >>> 27);
+        h *= 0x94D049BB133111EBL;
+        h ^= (h >>> 31);
+        return h;
+    }
+
+    private static int selectNonRepeatingVariant(int prevVariant, int count, long hash) {
+        if (count <= 1) {
+            return 0;
+        }
+        int candidate = Math.floorMod((int) hash, count);
+        if (prevVariant >= 0 && candidate == prevVariant) {
+            candidate = (candidate + 1 + Math.floorMod((int) (hash >>> 8), count - 1)) % count;
+        }
+        return candidate;
+    }
+
+    private static float computeDeflectAmplitude(boolean perfect, boolean holdAuto, float impactPower, long hashBits) {
+        float base = perfect ? 1.00F : 0.84F;
+        if (holdAuto) {
+            base *= 0.92F;
+        }
+        float powerScale = impactPower > 0.01F
+                ? Mth.clamp(0.86F + (impactPower / 24.0F) * 0.28F, 0.84F, 1.16F)
+                : 1.0F;
+        float unit = Math.floorMod((int) hashBits, 1000) / 999.0F; // [0, 1]
+        float variance = 0.84F + unit * 0.32F; // [0.84, 1.16]
+        return Mth.clamp(base * powerScale * variance, 0.62F, 1.24F);
+    }
+
+    private static float computeRecoilAmplitude(float impactPower, long hashBits) {
+        float powerScale = impactPower > 0.01F
+                ? Mth.clamp(0.85F + (impactPower / 20.0F) * 0.30F, 0.82F, 1.18F)
+                : 1.0F;
+        float unit = Math.floorMod((int) hashBits, 1000) / 999.0F;
+        float variance = 0.82F + unit * 0.36F; // [0.82, 1.18]
+        return Mth.clamp(powerScale * variance, 0.68F, 1.32F);
+    }
+
+    private static float computeAngleJitterDeg(long hashBits, float maxAbsDeg) {
+        float unit = Math.floorMod((int) hashBits, 1000) / 999.0F; // [0, 1]
+        return (unit * 2.0F - 1.0F) * maxAbsDeg;
+    }
+
+    static int getLastDeflectVariantForTest(int entityId) {
+        StanceTracker tracker = ENTITY_STANCES.get(entityId);
+        return tracker != null ? tracker.deflectVariant : -1;
+    }
+
+    static float getLastDeflectAmpForTest(int entityId) {
+        StanceTracker tracker = ENTITY_STANCES.get(entityId);
+        return tracker != null ? tracker.deflectAmp : 0.0F;
+    }
+
+    static int getLastRecoilVariantForTest(int entityId) {
+        StanceTracker tracker = ENTITY_STANCES.get(entityId);
+        return tracker != null ? tracker.recoilVariant : -1;
+    }
+
+    static boolean isDeflectReturningToGuardForTest(int entityId) {
+        StanceTracker tracker = ENTITY_STANCES.get(entityId);
+        return tracker != null && tracker.deflectReturnToGuard;
+    }
+
+    static float getActiveWeightAtForTest(int entityId, long nowMs) {
+        StanceTracker tracker = ENTITY_STANCES.get(entityId);
+        if (tracker == null) {
+            return 0.0F;
+        }
+        return samplePose(entityId, tracker, nowMs, false).activeWeight;
+    }
+
+    static float getDeflectFactorAtForTest(int entityId, long nowMs) {
+        StanceTracker tracker = ENTITY_STANCES.get(entityId);
+        if (tracker == null) {
+            return 0.0F;
+        }
+        return samplePose(entityId, tracker, nowMs, false).deflectFactor;
     }
 
     private static PoseSample samplePose(int entityId, StanceTracker tracker, long nowMs) {
@@ -536,49 +915,97 @@ public final class IaijutsuPoseController {
     }
 
     private static PoseSample samplePose(int entityId, StanceTracker tracker, long nowMs, boolean allowPrune) {
-        // 1. 精准/完美格挡三段式弹刀周期（受击锁刀 -> 爆发外挑弹开 -> 残心定势 -> 丝滑归鞘）
+        PoseSample out = SCRATCH_SAMPLE.get();
+        // 1. 精准/完美格挡三段式弹刀周期（受击锁刀 -> 多样化方向弹开 -> 残心定势 -> 丝滑归鞘 或 平滑回正横刀架势）
         if (tracker.deflectActive) {
             Minecraft mc = Minecraft.getInstance();
             boolean localActor = mc != null && mc.player != null && mc.player.getId() == entityId;
             if (tracker.waitingForHitlagRelease && localActor && IaijutsuHitlagManager.isFreezeActive()) {
                 // 顿帧冻结期间保持定格在架刀碰撞瞬间，解冻毫秒立刻爆发弹刀！
                 tracker.deflectStartMs = nowMs;
-                return new PoseSample(1.0F, 0.0F, tracker.deflectPerfect, 0.0F);
+                return out.set(
+                        1.0F, 0.0F, tracker.deflectVariant, tracker.deflectAmp, tracker.deflectJitterDeg,
+                        0.0F, 0, 1.0F, 0.0F,
+                        0.0F, tracker.recoilVariant, tracker.recoilAmp
+                );
             }
             tracker.waitingForHitlagRelease = false;
 
-            long holdMs = tracker.deflectPerfect ? DEFLECT_HOLD_PERFECT_MS : DEFLECT_HOLD_PRECISE_MS;
+            long swingMs = resolveDeflectSwingMs(tracker);
+            long holdMs = resolveDeflectHoldMs(tracker);
+            long returnMs = resolveDeflectReturnMs(tracker);
             long elapsed = Math.max(0L, nowMs - tracker.deflectStartMs);
-            long holdEnd = DEFLECT_SWING_MS + holdMs;
-            long totalMs = holdEnd + DEFLECT_RETURN_MS;
+            long holdEnd = swingMs + holdMs;
+            long totalMs = holdEnd + returnMs;
 
-            if (elapsed < DEFLECT_SWING_MS) {
-                float p = (float) deflectBurstEase((double) elapsed / DEFLECT_SWING_MS);
-                return new PoseSample(1.0F, p, tracker.deflectPerfect, 0.0F);
+            float prevW = 0.0F;
+            if (tracker.prevDeflectFrom > 0.005F && elapsed < DEFLECT_CHAIN_BLEND_MS) {
+                float pt = (float) elapsed / DEFLECT_CHAIN_BLEND_MS;
+                float pSmooth = pt * pt * (3.0F - 2.0F * pt);
+                prevW = tracker.prevDeflectFrom * (1.0F - pSmooth);
+            }
+
+            if (elapsed < swingMs) {
+                float p = (float) deflectBurstEase((double) elapsed / swingMs);
+                return out.set(
+                        1.0F, p, tracker.deflectVariant, tracker.deflectAmp, tracker.deflectJitterDeg,
+                        prevW, tracker.prevDeflectVariant, tracker.prevDeflectAmp, tracker.prevDeflectJitterDeg,
+                        0.0F, tracker.recoilVariant, tracker.recoilAmp
+                );
             }
             if (elapsed < holdEnd) {
-                float holdProg = (float) (elapsed - DEFLECT_SWING_MS) / Math.max(1L, holdMs);
+                float holdProg = (float) (elapsed - swingMs) / Math.max(1L, holdMs);
                 // 残心定势期间保留微弱的卸力舒展余韵
                 float settle = 1.0F - 0.05F * holdProg;
-                return new PoseSample(1.0F, settle, tracker.deflectPerfect, 0.0F);
+                return out.set(
+                        1.0F, settle, tracker.deflectVariant, tracker.deflectAmp, tracker.deflectJitterDeg,
+                        0.0F, 0, 1.0F, 0.0F,
+                        0.0F, tracker.recoilVariant, tracker.recoilAmp
+                );
             }
             if (elapsed < totalMs) {
-                float retProg = (float) (elapsed - holdEnd) / DEFLECT_RETURN_MS;
+                float retProg = (float) (elapsed - holdEnd) / Math.max(1L, returnMs);
                 float smooth = retProg * retProg * (3.0F - 2.0F * retProg);
+                if (tracker.deflectReturnToGuard) {
+                    // 按住右键持续续挡：弹开后平滑回正至横刀架势，待命迎接下一击
+                    float deflectW = 0.95F * (1.0F - smooth);
+                    return out.set(
+                            1.0F, deflectW, tracker.deflectVariant, tracker.deflectAmp, tracker.deflectJitterDeg,
+                            0.0F, 0, 1.0F, 0.0F,
+                            0.0F, tracker.recoilVariant, tracker.recoilAmp
+                    );
+                }
                 float activeW = 1.0F - smooth;
                 float deflectW = Mth.lerp(smooth, 0.95F, 0.40F);
-                return new PoseSample(activeW, deflectW, tracker.deflectPerfect, 0.0F);
+                return out.set(
+                        activeW, deflectW, tracker.deflectVariant, tracker.deflectAmp, tracker.deflectJitterDeg,
+                        0.0F, 0, 1.0F, 0.0F,
+                        0.0F, tracker.recoilVariant, tracker.recoilAmp
+                );
             }
 
             tracker.deflectActive = false;
+            tracker.deflectHoldAuto = false;
+            tracker.prevDeflectFrom = 0.0F;
+            if (tracker.deflectReturnToGuard) {
+                tracker.deflectReturnToGuard = false;
+                tracker.guarding = true;
+                tracker.startWeight = 1.0F;
+                tracker.transitionStartMs = nowMs - RAISE_DURATION_MS;
+                return out.set(
+                        1.0F, 0.0F, tracker.deflectVariant, tracker.deflectAmp, tracker.deflectJitterDeg,
+                        0.0F, 0, 1.0F, 0.0F,
+                        0.0F, tracker.recoilVariant, tracker.recoilAmp
+                );
+            }
             tracker.startWeight = 0.0F;
             if (allowPrune) {
                 ENTITY_STANCES.remove(entityId, tracker);
             }
-            return PoseSample.INACTIVE;
+            return out.setInactive();
         }
 
-        // 2. 常规举刀架势 / 主动收刀归鞘（含续防打断弹刀时的平滑回正）
+        // 2. 常规举刀架势 / 主动收刀归鞘（含续防或松手打断弹刀时的平滑回正）
         float weight = computeStanceWeight(tracker, nowMs);
         float blockRecoil = computeBlockRecoil(tracker, nowMs);
         float cancelDeflect = 0.0F;
@@ -598,9 +1025,13 @@ public final class IaijutsuPoseController {
             if (allowPrune) {
                 ENTITY_STANCES.remove(entityId, tracker);
             }
-            return PoseSample.INACTIVE;
+            return out.setInactive();
         }
-        return new PoseSample(weight, cancelDeflect, tracker.cancelDeflectPerfect, blockRecoil);
+        return out.set(
+                weight, cancelDeflect, tracker.cancelDeflectVariant, tracker.cancelDeflectAmp, tracker.cancelDeflectJitterDeg,
+                0.0F, 0, 1.0F, 0.0F,
+                blockRecoil, tracker.recoilVariant, tracker.recoilAmp
+        );
     }
 
     private static float computeStanceWeight(StanceTracker tracker, long nowMs) {

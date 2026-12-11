@@ -64,7 +64,6 @@ public final class IaijutsuHitlagManager {
     // 缓存 PostChain Uniform 句柄，避免每帧 HashMap 查找
     private static PostChain cachedImpactChain;
     private static Uniform uChromatic;
-    private static Uniform uContrast;
     private static Uniform uStrain;
 
     private IaijutsuHitlagManager() {
@@ -74,7 +73,7 @@ public final class IaijutsuHitlagManager {
         blitProbed = false;
         blitFallbackOnly = false;
         cachedImpactChain = null;
-        uChromatic = uContrast = uStrain = null;
+        uChromatic = uStrain = null;
     }
 
     public static void clear() {
@@ -88,7 +87,7 @@ public final class IaijutsuHitlagManager {
         strainDurationNanos = 0L;
         secondHeartbeatDelayTicks = 0;
         cachedImpactChain = null;
-        uChromatic = uContrast = uStrain = null;
+        uChromatic = uStrain = null;
         blitProbed = false;
         blitFallbackOnly = false;
         TextureTarget toDestroy = frozenTarget;
@@ -236,6 +235,9 @@ public final class IaijutsuHitlagManager {
             BondWillPostEffectCoordinator.prewarm(mc, BondWillPostEffectCoordinator.Effect.IAIJUTSU_IMPACT);
         }
 
+        if (chromaticDurationNanos == 0L && strainDurationNanos == 0L) {
+            return;
+        }
         long now = System.nanoTime();
         boolean hasChromatic = isChromaticActive(now);
         boolean hasStrain = isStrainActive(now);
@@ -508,18 +510,16 @@ public final class IaijutsuHitlagManager {
 
         if (cachedImpactChain != chain) {
             cachedImpactChain = chain;
-            uChromatic = uContrast = uStrain = null;
+            uChromatic = uStrain = null;
             List<PostPass> passes = ((PostChainAccessor) (Object) chain).goose_curios$getPasses();
             for (PostPass pass : passes) {
                 var eff = pass.getEffect();
                 Uniform u;
                 if ((u = eff.getUniform("ChromaticIntensity")) != null) uChromatic = u;
-                if ((u = eff.getUniform("ImpactContrast")) != null) uContrast = u;
                 if ((u = eff.getUniform("StrainIntensity")) != null) uStrain = u;
             }
         }
         if (uChromatic != null) uChromatic.set(caVal);
-        if (uContrast != null) uContrast.set(0.0F);
         if (uStrain != null) uStrain.set(strainVal);
     }
 

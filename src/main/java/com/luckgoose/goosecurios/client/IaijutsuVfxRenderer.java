@@ -4,16 +4,9 @@ import com.luckgoose.goosecurios.compat.slashblade.SlashBladeCompat;
 import com.luckgoose.goosecurios.config.GooseClientConfig;
 import com.luckgoose.goosecurios.init.ModSounds;
 import com.luckgoose.goosecurios.network.IaijutsuFxPacket;
-import com.mojang.blaze3d.systems.RenderSystem;
-import com.mojang.blaze3d.vertex.BufferBuilder;
-import com.mojang.blaze3d.vertex.DefaultVertexFormat;
 import com.mojang.blaze3d.vertex.PoseStack;
-import com.mojang.blaze3d.vertex.Tesselator;
-import com.mojang.blaze3d.vertex.VertexFormat;
 import net.minecraft.client.Camera;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.gui.GuiGraphics;
-import net.minecraft.client.renderer.GameRenderer;
 import net.minecraft.sounds.SoundEvent;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.util.Mth;
@@ -100,8 +93,10 @@ public final class IaijutsuVfxRenderer {
             boolean followUp = packet.isFollowUpAuto();
             boolean keepStance = packet.keepGuardStance();
 
-            if (!followUp) {
-                IaijutsuPoseController.triggerClashReaction(packet.actorEntityId(), perfect, precise, keepStance);
+            boolean holdAuto = followUp && keepStance && (perfect || precise);
+            if (!followUp || holdAuto) {
+                IaijutsuPoseController.triggerClashReaction(
+                        packet.actorEntityId(), perfect, precise, keepStance, holdAuto, packet.impactPower());
             }
 
             Entity actor = mc.level.getEntity(packet.actorEntityId());
@@ -114,13 +109,15 @@ public final class IaijutsuVfxRenderer {
                 }
                 if (!followUp) {
                     IaijutsuClientDisplay.notifyLocalGuardResult(perfect, precise, keepStance);
+                } else if (holdAuto) {
+                    IaijutsuClientDisplay.notifyLocalHoldAutoGuard(perfect);
                 }
                 boolean vfxEnabled = IaijutsuClientDisplay.isVfxEnabledForGrade(perfect, precise);
                 boolean simplified = IaijutsuClientDisplay.isSimplifiedVfxEnabled();
                 boolean soundEnabled = IaijutsuClientDisplay.isSoundEnabledForGrade(perfect, precise);
                 // 碰撞瞬间以分层响度零延迟播放对应刀鸣，并在刀锋接触点生成火花（供顿帧锁定碰撞闪光瞬间）
                 if (soundEnabled) {
-                    playLocalClashSound(mc, clashPos.x, clashPos.y, clashPos.z, perfect, precise, fullAzure);
+                    playLocalClashSound(mc, clashPos.x, clashPos.y, clashPos.z, perfect, precise, fullAzure, holdAuto);
                 }
                 if (vfxEnabled) {
                     IaijutsuParryParticleEngine.spawnClashBurst(
@@ -129,7 +126,7 @@ public final class IaijutsuVfxRenderer {
                     if (!followUp && (perfect || precise)) {
                         IaijutsuHitlagManager.triggerParryHitlag(perfect, precise, fullAzure, simplified);
                     }
-                    if (!followUp && keepStance) {
+                    if (!followUp && !perfect && !precise && keepStance) {
                         int hitsLeft = IaijutsuClientDisplay.getNormalBlockHitsRemaining();
                         triggerScreenPulse(
                                 hitsLeft <= 1 ? 10 : 7,
@@ -142,7 +139,7 @@ public final class IaijutsuVfxRenderer {
                 final double kickX = clashPos.x;
                 final double kickZ = clashPos.z;
                 IaijutsuHitlagManager.afterFreeze(() -> {
-                    if (vfxEnabled && (perfect || precise)) {
+                    if (vfxEnabled && (perfect || precise) && !holdAuto) {
                         IaijutsuHitlagManager.triggerImpactChromatic(perfect, precise, fullAzure, simplified);
                         if (BondWillPostEffectCoordinator.isExternalShaderModLoaded()) {
                             boolean azureEdge = !simplified && perfect && fullAzure;
@@ -155,8 +152,10 @@ public final class IaijutsuVfxRenderer {
                     }
                     IaijutsuCameraMotion.triggerClashKick(kickX, kickZ, perfect, precise, fullAzure);
                     triggerFovKick(
-                            perfect ? 7 : (precise ? 5 : 4),
-                            perfect ? (fullAzure ? -0.044F : -0.036F) : (precise ? -0.022F : -0.012F)
+                            holdAuto ? 4 : (perfect ? 7 : (precise ? 5 : 4)),
+                            holdAuto
+                                    ? (perfect ? -0.020F : -0.014F)
+                                    : (perfect ? (fullAzure ? -0.044F : -0.036F) : (precise ? -0.022F : -0.012F))
                     );
                 });
             } else {
@@ -238,16 +237,21 @@ public final class IaijutsuVfxRenderer {
     }
 
     private static void playLocalClashSound(Minecraft mc, double x, double y, double z,
-                                            boolean perfect, boolean precise, boolean fullAzure) {
+                                            boolean perfect, boolean precise, boolean fullAzure, boolean holdAuto) {
         if (mc.level == null) {
             return;
         }
         SoundEvent sound = perfect
                 ? ModSounds.IAIJUTSU_GUARD_PERFECT.get()
                 : (precise ? ModSounds.IAIJUTSU_GUARD_PRECISE.get() : ModSounds.IAIJUTSU_GUARD_NORMAL.get());
-        float volume = perfect ? (fullAzure ? 1.20F : 1.12F) : (precise ? 0.88F : 0.66F);
-        float basePitch = perfect ? (fullAzure ? 1.05F : 1.01F) : (precise ? 0.98F : 0.90F);
-        float pitch = basePitch + mc.level.random.nextFloat() * 0.06F;
+        float volume = holdAuto
+                ? (perfect ? 0.94F : 0.80F)
+                : (perfect ? (fullAzure ? 1.20F : 1.12F) : (precise ? 0.88F : 0.66F));
+        float basePitch = holdAuto
+                ? (perfect ? 0.98F : 0.95F)
+                : (perfect ? (fullAzure ? 1.05F : 1.01F) : (precise ? 0.98F : 0.90F));
+        float pitchRange = holdAuto ? 0.14F : 0.06F;
+        float pitch = basePitch + mc.level.random.nextFloat() * pitchRange;
         mc.level.playLocalSound(x, y, z, sound, SoundSource.PLAYERS, volume, pitch, false);
     }
 
@@ -317,48 +321,32 @@ public final class IaijutsuVfxRenderer {
         int b = vignetteRgb & 0xFF;
 
         Matrix4f pose = event.getGuiGraphics().pose().last().pose();
-        Tesselator tesselator = Tesselator.getInstance();
-        BufferBuilder buffer = tesselator.getBuilder();
-        RenderSystem.enableBlend();
-        RenderSystem.defaultBlendFunc();
-        RenderSystem.disableDepthTest();
-        RenderSystem.depthMask(false);
-        RenderSystem.setShader(GameRenderer::getPositionColorShader);
-        try {
-            buffer.begin(VertexFormat.Mode.QUADS, DefaultVertexFormat.POSITION_COLOR);
-            // Top band
-            buffer.vertex(pose, 0, bandH, 0.0F).color(r, g, b, 0).endVertex();
-            buffer.vertex(pose, width, bandH, 0.0F).color(r, g, b, 0).endVertex();
-            buffer.vertex(pose, width, 0, 0.0F).color(r, g, b, edgeAlpha).endVertex();
-            buffer.vertex(pose, 0, 0, 0.0F).color(r, g, b, edgeAlpha).endVertex();
-            // Bottom band
-            buffer.vertex(pose, 0, height, 0.0F).color(r, g, b, edgeAlpha).endVertex();
-            buffer.vertex(pose, width, height, 0.0F).color(r, g, b, edgeAlpha).endVertex();
-            buffer.vertex(pose, width, height - bandH, 0.0F).color(r, g, b, 0).endVertex();
-            buffer.vertex(pose, 0, height - bandH, 0.0F).color(r, g, b, 0).endVertex();
-            // Left band
-            buffer.vertex(pose, 0, height, 0.0F).color(r, g, b, edgeAlpha).endVertex();
-            buffer.vertex(pose, bandW, height, 0.0F).color(r, g, b, 0).endVertex();
-            buffer.vertex(pose, bandW, 0, 0.0F).color(r, g, b, 0).endVertex();
-            buffer.vertex(pose, 0, 0, 0.0F).color(r, g, b, edgeAlpha).endVertex();
-            // Right band
-            buffer.vertex(pose, width - bandW, height, 0.0F).color(r, g, b, 0).endVertex();
-            buffer.vertex(pose, width, height, 0.0F).color(r, g, b, edgeAlpha).endVertex();
-            buffer.vertex(pose, width, 0, 0.0F).color(r, g, b, edgeAlpha).endVertex();
-            buffer.vertex(pose, width - bandW, 0, 0.0F).color(r, g, b, 0).endVertex();
-            tesselator.end();
-        } finally {
-            if (buffer.building()) {
-                buffer.discard();
-            }
-            RenderSystem.depthMask(true);
-            RenderSystem.enableDepthTest();
-            RenderSystem.disableBlend();
-        }
+        com.mojang.blaze3d.vertex.VertexConsumer buffer = event.getGuiGraphics().bufferSource()
+                .getBuffer(net.minecraft.client.renderer.RenderType.gui());
+        // Top band
+        buffer.vertex(pose, 0, 0, 0.0F).color(r, g, b, edgeAlpha).endVertex();
+        buffer.vertex(pose, 0, bandH, 0.0F).color(r, g, b, 0).endVertex();
+        buffer.vertex(pose, width, bandH, 0.0F).color(r, g, b, 0).endVertex();
+        buffer.vertex(pose, width, 0, 0.0F).color(r, g, b, edgeAlpha).endVertex();
+        // Bottom band
+        buffer.vertex(pose, 0, height - bandH, 0.0F).color(r, g, b, 0).endVertex();
+        buffer.vertex(pose, 0, height, 0.0F).color(r, g, b, edgeAlpha).endVertex();
+        buffer.vertex(pose, width, height, 0.0F).color(r, g, b, edgeAlpha).endVertex();
+        buffer.vertex(pose, width, height - bandH, 0.0F).color(r, g, b, 0).endVertex();
+        // Left band
+        buffer.vertex(pose, 0, 0, 0.0F).color(r, g, b, edgeAlpha).endVertex();
+        buffer.vertex(pose, 0, height, 0.0F).color(r, g, b, edgeAlpha).endVertex();
+        buffer.vertex(pose, bandW, height, 0.0F).color(r, g, b, 0).endVertex();
+        buffer.vertex(pose, bandW, 0, 0.0F).color(r, g, b, 0).endVertex();
+        // Right band
+        buffer.vertex(pose, width - bandW, 0, 0.0F).color(r, g, b, 0).endVertex();
+        buffer.vertex(pose, width - bandW, height, 0.0F).color(r, g, b, 0).endVertex();
+        buffer.vertex(pose, width, height, 0.0F).color(r, g, b, edgeAlpha).endVertex();
+        buffer.vertex(pose, width, 0, 0.0F).color(r, g, b, edgeAlpha).endVertex();
     }
 
     public static void renderWorld(RenderLevelStageEvent event) {
-        if (event.getStage() != RenderLevelStageEvent.Stage.AFTER_PARTICLES) {
+        if (event.getStage() != RenderLevelStageEvent.Stage.AFTER_PARTICLES || IaijutsuParryParticleEngine.isEmpty()) {
             return;
         }
         Minecraft mc = Minecraft.getInstance();

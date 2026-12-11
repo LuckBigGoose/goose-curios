@@ -34,6 +34,7 @@ import net.minecraftforge.event.server.ServerStoppedEvent;
 import net.minecraftforge.eventbus.api.EventPriority;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 import net.minecraftforge.network.PacketDistributor;
+import org.jetbrains.annotations.Nullable;
 import top.theillusivec4.curios.api.CuriosApi;
 import top.theillusivec4.curios.api.event.CurioChangeEvent;
 
@@ -53,6 +54,7 @@ public class PlaybookEventHandler {
     private static final UUID VARIATION_SPEED_UUID = UUID.fromString("4e8a9c15-72b4-4d30-a916-c35f18e02b47");
     private static final String VARIATION_SPEED_NAME = "goose_curios:playbook_variation_speed";
     private static final int SYNC_INTERVAL_TICKS = 3;
+    private static final int SYNC_DRIFT_RESYNC_TICKS = 40;
     private static final long FINALE_DAMAGE_DELAY_TICKS = 1L;
     public static final int FINALE_MASK_COUNT = 8;
     public static final double FINALE_SLASHBLADE_INTENT_PER_MASK = 0.125D;
@@ -64,7 +66,12 @@ public class PlaybookEventHandler {
     private static final ThreadLocal<Boolean> IN_PLAYBOOK_BONUS_DAMAGE = ThreadLocal.withInitial(() -> Boolean.FALSE);
     private static final Queue<PendingSpotlightStrike> PENDING_STRIKES = new ConcurrentLinkedQueue<>();
     private static final Map<UUID, ActiveFinaleStage> ACTIVE_FINALES = new ConcurrentHashMap<>();
-    private static final Map<UUID, PlaybookSyncPacket> LAST_SENT_SYNC = new ConcurrentHashMap<>();
+    record SentSyncState(PlaybookSyncPacket packet, long sentTick) {
+    }
+
+    private static final Map<UUID, SentSyncState> LAST_SENT_SYNC = new ConcurrentHashMap<>();
+    /** 同 tick 内由 onLivingHurt 标记的待合批同步玩家集合，防止 AoE 命中 50 怪单 tick 狂发 50 个同步包。 */
+    private static final java.util.Set<UUID> DIRTY_HURT_SYNC = ConcurrentHashMap.newKeySet();
 
     private record PendingSpotlightStrike(
             UUID attackerUuid,
@@ -130,7 +137,12 @@ public class PlaybookEventHandler {
         if (event.getEntity() instanceof ServerPlayer viewer
                 && event.getTarget() instanceof ServerPlayer target) {
             UUID targetUuid = target.getUUID();
-            boolean targetEquipped = PlaybookState.isServerEquipped(targetUuid) || isPlaybookEquipped(target);
+            boolean targetEquipped = PlaybookState.isServerEquipped(targetUuid);
+            if (!targetEquipped && !Boolean.FALSE.equals(
+                    com.luckgoose.goosecurios.util.CurioPresenceIndex.getCachedServerPlayerBit(
+                            targetUuid, com.luckgoose.goosecurios.util.CurioPresenceIndex.BIT_PLAYBOOK))) {
+                targetEquipped = isPlaybookEquipped(target);
+            }
             PlaybookState.PlayerData data = PlaybookState.getIfPresent(targetUuid);
             int styleOrd = (targetEquipped && data != null) ? data.wornMaskStyleOrdinal() : -1;
             int settingsMask = targetEquipped
@@ -208,6 +220,7 @@ public class PlaybookEventHandler {
         PlaybookStyleResolver.clearPlayerModState(uuid);
         PlaybookQuickSwapHooks.clearServerPlayer(uuid);
         LAST_SENT_SYNC.remove(uuid);
+        DIRTY_HURT_SYNC.remove(uuid);
     }
 
     @SubscribeEvent
@@ -215,6 +228,7 @@ public class PlaybookEventHandler {
         PENDING_STRIKES.clear();
         ACTIVE_FINALES.clear();
         LAST_SENT_SYNC.clear();
+        DIRTY_HURT_SYNC.clear();
         IN_PLAYBOOK_BONUS_DAMAGE.set(Boolean.FALSE);
         PlaybookState.clearAll();
         PlaybookStyleResolver.clearAllModState();
@@ -235,6 +249,25 @@ public class PlaybookEventHandler {
     public void onServerTick(TickEvent.ServerTickEvent event) {
         if (event.phase != TickEvent.Phase.END) {
             return;
+        }
+        if (!DIRTY_HURT_SYNC.isEmpty() && event.getServer() != null) {
+            PlaybookState.Params params = currentParams();
+            Iterator<UUID> syncIt = DIRTY_HURT_SYNC.iterator();
+            while (syncIt.hasNext()) {
+                UUID playerId = syncIt.next();
+                syncIt.remove();
+                if (!PlaybookState.isServerEquipped(playerId)) {
+                    continue;
+                }
+                ServerPlayer player = event.getServer().getPlayerList().getPlayer(playerId);
+                if (player == null) {
+                    continue;
+                }
+                PlaybookState.PlayerData data = PlaybookState.getIfPresent(playerId);
+                if (data != null) {
+                    syncToClient(player, data, player.level().getGameTime(), params, false);
+                }
+            }
         }
         if (!PENDING_STRIKES.isEmpty()) {
             Iterator<PendingSpotlightStrike> it = PENDING_STRIKES.iterator();
@@ -392,6 +425,9 @@ public class PlaybookEventHandler {
      */
     @SubscribeEvent(priority = EventPriority.LOWEST, receiveCanceled = false)
     public void onLivingAttack(LivingAttackEvent event) {
+        if (!PlaybookState.hasAnyServerEquipped()) {
+            return;
+        }
         LivingEntity target = event.getEntity();
         if (target.level().isClientSide() || isInPlaybookBonusDamage() || event.getAmount() <= 0.0F) {
             return;
@@ -423,6 +459,9 @@ public class PlaybookEventHandler {
      */
     @SubscribeEvent(priority = EventPriority.LOW)
     public void onLivingHurt(LivingHurtEvent event) {
+        if (!PlaybookState.hasAnyServerEquipped()) {
+            return;
+        }
         LivingEntity target = event.getEntity();
         if (target.level().isClientSide() || isInPlaybookBonusDamage() || event.getAmount() <= 0.0F) {
             return;
@@ -517,7 +556,7 @@ public class PlaybookEventHandler {
             }
         }
 
-        syncToClient(player, data, nowTick, params, true);
+        DIRTY_HURT_SYNC.add(player.getUUID());
     }
 
     /**
@@ -525,6 +564,9 @@ public class PlaybookEventHandler {
      */
     @SubscribeEvent(priority = EventPriority.LOWEST)
     public void onLivingDamage(LivingDamageEvent event) {
+        if (!PlaybookState.hasAnyServerEquipped()) {
+            return;
+        }
         LivingEntity target = event.getEntity();
         if (target.level().isClientSide() || isInPlaybookBonusDamage() || event.getAmount() < 0.0F) {
             return;
@@ -831,7 +873,7 @@ public class PlaybookEventHandler {
             }
             removeVariationSpeedModifier(player);
             PlaybookStyleResolver.clearPlayerModState(uuid);
-            sendSyncIfChanged(player, PlaybookSyncPacket.empty(), true);
+            sendSyncIfChanged(player, PlaybookSyncPacket.empty(), player.level().getGameTime(), true);
             PlaybookMaskSyncPacket.Action action = (!silent && wasEquipped)
                     ? PlaybookMaskSyncPacket.Action.UNEQUIP
                     : PlaybookMaskSyncPacket.Action.SYNC;
@@ -995,19 +1037,58 @@ public class PlaybookEventHandler {
                 data.isQuickSwapReady(nowTick),
                 data.remainingQuickSwapTicks(nowTick)
         );
-        sendSyncIfChanged(player, packet, forceCheck);
+        sendSyncIfChanged(player, packet, nowTick, forceCheck);
     }
 
-    private static void sendSyncIfChanged(ServerPlayer player, PlaybookSyncPacket packet, boolean force) {
+    static boolean shouldSendPlaybookSync(@Nullable SentSyncState prev, PlaybookSyncPacket current,
+                                          long nowTick, boolean force) {
+        if (force || prev == null) {
+            return true;
+        }
+        PlaybookSyncPacket last = prev.packet();
+        if (current.equipped() != last.equipped()
+                || current.tierOrdinal() != last.tierOrdinal()
+                || current.currentStyleOrdinal() != last.currentStyleOrdinal()
+                || current.litCount() != last.litCount()
+                || current.packedLitStyles() != last.packedLitStyles()
+                || current.finaleRequiredStyles() != last.finaleRequiredStyles()
+                || current.sameStyleActs() != last.sameStyleActs()
+                || current.graceActs() != last.graceActs()
+                || current.maxPatienceTicks() != last.maxPatienceTicks()
+                || current.maxEncoreTicks() != last.maxEncoreTicks()
+                || Float.floatToIntBits(current.currentMultiplier()) != Float.floatToIntBits(last.currentMultiplier())
+                || current.settingsMask() != last.settingsMask()
+                || current.quickSwapReady() != last.quickSwapReady()) {
+            return true;
+        }
+        long elapsed = Math.max(0L, nowTick - prev.sentTick());
+        int predPatience = (int) Math.max(0L, last.patienceTicks() - elapsed);
+        int predEncore = (int) Math.max(0L, last.encoreTicks() - elapsed);
+        int predQuickSwap = last.quickSwapReady() ? (int) Math.max(0L, last.quickSwapTicks() - elapsed) : 0;
+        if ((current.patienceTicks() == 0) != (predPatience == 0)
+                || Math.abs(current.patienceTicks() - predPatience) >= 2
+                || (current.encoreTicks() == 0) != (predEncore == 0)
+                || Math.abs(current.encoreTicks() - predEncore) >= 2
+                || (current.quickSwapTicks() == 0) != (predQuickSwap == 0)
+                || Math.abs(current.quickSwapTicks() - predQuickSwap) >= 2) {
+            return true;
+        }
+        boolean anyActiveCountdown = current.patienceTicks() > 0
+                || current.encoreTicks() > 0
+                || current.quickSwapTicks() > 0;
+        return anyActiveCountdown && elapsed >= SYNC_DRIFT_RESYNC_TICKS;
+    }
+
+    private static void sendSyncIfChanged(ServerPlayer player, PlaybookSyncPacket packet, long nowTick, boolean force) {
         if (!ModNetwork.isRealClientPlayer(player)) {
             return;
         }
         UUID uuid = player.getUUID();
-        PlaybookSyncPacket prev = LAST_SENT_SYNC.get(uuid);
-        if (!force && packet.equals(prev)) {
+        SentSyncState prev = LAST_SENT_SYNC.get(uuid);
+        if (!shouldSendPlaybookSync(prev, packet, nowTick, force)) {
             return;
         }
-        LAST_SENT_SYNC.put(uuid, packet);
+        LAST_SENT_SYNC.put(uuid, new SentSyncState(packet, nowTick));
         ModNetwork.sendToPlayer(player, packet);
     }
 }

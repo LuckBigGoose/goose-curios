@@ -45,6 +45,11 @@ public final class ClientOnlyHooks {
         public boolean isIaijutsuEquipped() {
             return ClientOnlyHooks.isIaijutsuEquipped();
         }
+
+        @Override
+        public boolean isNineCalamitiesLocalMainHandStack(net.minecraft.world.item.ItemStack stack) {
+            return NineCalamitiesClientDisplay.isLocalMainHandStack(stack);
+        }
     };
 
     private ClientOnlyHooks() {

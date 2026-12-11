@@ -19,7 +19,11 @@ public final class BondWillTimeStopState {
     }
 
     public static boolean isTimeStopActive(UUID uuid) {
-        return REMAINING_TICKS.containsKey(uuid);
+        return !REMAINING_TICKS.isEmpty() && REMAINING_TICKS.containsKey(uuid);
+    }
+
+    public static boolean hasAnyTimeStopActive() {
+        return !REMAINING_TICKS.isEmpty();
     }
 
     /**

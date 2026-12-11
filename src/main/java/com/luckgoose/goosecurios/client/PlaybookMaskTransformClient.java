@@ -115,6 +115,10 @@ public final class PlaybookMaskTransformClient {
     private PlaybookMaskTransformClient() {
     }
 
+    public static boolean hasAnyState() {
+        return !STATES.isEmpty();
+    }
+
     public static boolean hasAnyActiveTransform() {
         return activeTransformCount > 0;
     }
@@ -125,6 +129,7 @@ public final class PlaybookMaskTransformClient {
 
     /** 客户端 tick 周期过期清理：防止视锥外远端玩家、关闭 VFX 或 F5 第三人称时活跃计数与 HUD 计时器长期滞留。 */
     public static void tick() {
+        PlaybookFxOverlay.tickIdleReclaim();
         if (!hasAnyHudEffect()) {
             return;
         }

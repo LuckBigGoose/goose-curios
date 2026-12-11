@@ -79,6 +79,18 @@ public class CurioEventTrigger implements CriterionTrigger<CurioEventTrigger.Ins
         return new Instance(player, GsonHelper.getAsString(json, "event"));
     }
 
+    public boolean hasListener(ServerPlayer player, String event) {
+        if (player == null || event == null || listenersByPlayer.isEmpty()) {
+            return false;
+        }
+        Map<String, List<Listener<Instance>>> byEvent = listenersByPlayer.get(player.getAdvancements());
+        if (byEvent == null) {
+            return false;
+        }
+        List<Listener<Instance>> matched = byEvent.get(event);
+        return matched != null && !matched.isEmpty();
+    }
+
     public void trigger(ServerPlayer player, String event) {
         if (player == null || event == null || listenersByPlayer.isEmpty()) {
             return;

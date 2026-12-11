@@ -121,6 +121,12 @@ public record CurioConfigSyncPacket(
         buf.writeVarInt(ip.staggerDurationTicks());
         buf.writeDouble(ip.staggerExtraDamage());
         buf.writeDouble(ip.unguardedExtraDamage());
+        buf.writeVarInt(ip.autoPressureMaxStacks());
+        buf.writeVarInt(ip.naturalPreciseWindowStepStacks());
+        buf.writeVarInt(ip.naturalPreciseWindowBonusTicks());
+        buf.writeVarInt(ip.extraPerfectWindowStepStacks());
+        buf.writeVarInt(ip.extraPerfectWindowBonusTicks());
+        buf.writeDouble(ip.unguardedPressureDamageReductionPerStack());
 
         PlaybookState.Params pp = packet.playbookParams != null
                 ? packet.playbookParams : PlaybookState.Params.defaults();
@@ -165,7 +171,7 @@ public record CurioConfigSyncPacket(
         buf.writeDouble(np.firstWandBonusPercent());
         buf.writeDouble(np.bonusDecayPerWandPercent());
         buf.writeDouble(np.minWandBonusPercent());
-        buf.writeDouble(np.castBonusPerWandPercent());
+        buf.writeDouble(np.castBonusPerLayerPercent());
         buf.writeVarInt(np.castBonusDurationTicks());
         buf.writeDouble(np.primaryDamageMultiplier());
         buf.writeDouble(np.secondaryDamageMultiplier());
@@ -231,6 +237,12 @@ public record CurioConfigSyncPacket(
                 buf.readVarInt(),
                 buf.readVarInt(),
                 buf.readDouble(),
+                buf.readDouble(),
+                buf.readVarInt(),
+                buf.readVarInt(),
+                buf.readVarInt(),
+                buf.readVarInt(),
+                buf.readVarInt(),
                 buf.readDouble()
         );
         PlaybookState.Params pp = new PlaybookState.Params(
@@ -273,7 +285,7 @@ public record CurioConfigSyncPacket(
         double firstWandBonus = buf.readDouble();
         double bonusDecay = buf.readDouble();
         double minWandBonus = buf.readDouble();
-        double castBonusPerWand = buf.readDouble();
+        double castBonusPerLayer = buf.readDouble();
         int castBonusDuration = buf.readVarInt();
         double primaryDmgMult = buf.readDouble();
         double secondaryDmgMult = buf.readDouble();
@@ -288,7 +300,7 @@ public record CurioConfigSyncPacket(
                 firstWandBonus,
                 bonusDecay,
                 minWandBonus,
-                castBonusPerWand,
+                castBonusPerLayer,
                 castBonusDuration,
                 primaryDmgMult,
                 secondaryDmgMult,

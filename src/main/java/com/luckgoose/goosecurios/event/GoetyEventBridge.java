@@ -28,10 +28,25 @@ public class GoetyEventBridge {
      * @param handler 九魔·九厄事件处理器
      */
     public static void register(NineCalamitiesEventHandler handler) {
-        // 瞬发法术：施法完成时触发
-        MinecraftForge.EVENT_BUS.addListener(EventPriority.NORMAL, false, CastMagicEvent.class, handler::handleCastMagic);
-        
-        // 持续施法：施法过程中每tick触发
-        MinecraftForge.EVENT_BUS.addListener(EventPriority.NORMAL, false, CastingMagicEvent.class, handler::handleCastingMagic);
+        MinecraftForge.EVENT_BUS.register(new GoetyAsmListener(handler));
+    }
+
+    /** ASM 生成事件监听器，替代 ConsumerEventHandler Lambda 分发以消除 EventBus.doCastFilter 强转开销。 */
+    public static final class GoetyAsmListener {
+        private final NineCalamitiesEventHandler handler;
+
+        private GoetyAsmListener(NineCalamitiesEventHandler handler) {
+            this.handler = handler;
+        }
+
+        @net.minecraftforge.eventbus.api.SubscribeEvent(priority = EventPriority.NORMAL)
+        public void onCastMagic(CastMagicEvent event) {
+            handler.handleCastMagic(event);
+        }
+
+        @net.minecraftforge.eventbus.api.SubscribeEvent(priority = EventPriority.NORMAL)
+        public void onCastingMagic(CastingMagicEvent event) {
+            handler.handleCastingMagic(event);
+        }
     }
 }

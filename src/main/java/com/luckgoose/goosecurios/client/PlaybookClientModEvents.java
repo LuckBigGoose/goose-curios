@@ -19,7 +19,13 @@ public final class PlaybookClientModEvents {
 
     @SubscribeEvent
     public static void onRegisterAdditionalModels(ModelEvent.RegisterAdditional event) {
+        PlaybookMaskModels.invalidateCache();
         PlaybookMaskModels.registerAdditional(event);
+    }
+
+    @SubscribeEvent
+    public static void onBakingCompleted(ModelEvent.BakingCompleted event) {
+        PlaybookMaskModels.invalidateCache();
     }
 
     @SubscribeEvent

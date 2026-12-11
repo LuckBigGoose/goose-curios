@@ -1061,16 +1061,14 @@ public final class PlaybookClientDisplay {
         if (width <= 0 || height <= 0) {
             return;
         }
-        if (width <= 2) {
-            g.fill(x, y, x + width, y + height, rightArgb);
-            return;
-        }
-        int step = Math.max(1, width / 16);
-        for (int dx = 0; dx < width; dx += step) {
-            int next = Math.min(width, dx + step);
-            float t = (dx + next) * 0.5F / width;
-            g.fill(x + dx, y, x + next, y + height, lerpColor(leftArgb, rightArgb, t));
-        }
+        org.joml.Matrix4f pose = g.pose().last().pose();
+        int aL = (leftArgb >>> 24) & 0xFF, rL = (leftArgb >>> 16) & 0xFF, gL = (leftArgb >>> 8) & 0xFF, bL = leftArgb & 0xFF;
+        int aR = (rightArgb >>> 24) & 0xFF, rR = (rightArgb >>> 16) & 0xFF, gR = (rightArgb >>> 8) & 0xFF, bR = rightArgb & 0xFF;
+        com.mojang.blaze3d.vertex.VertexConsumer vc = g.bufferSource().getBuffer(net.minecraft.client.renderer.RenderType.gui());
+        vc.vertex(pose, x, y, 0.0F).color(rL, gL, bL, aL).endVertex();
+        vc.vertex(pose, x, y + height, 0.0F).color(rL, gL, bL, aL).endVertex();
+        vc.vertex(pose, x + width, y + height, 0.0F).color(rR, gR, bR, aR).endVertex();
+        vc.vertex(pose, x + width, y, 0.0F).color(rR, gR, bR, aR).endVertex();
     }
 
     private static int colorForStyleOrdinal(int ordinal) {

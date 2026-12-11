@@ -1,6 +1,7 @@
 package com.luckgoose.goosecurios.compat.slashblade;
 
 import com.luckgoose.goosecurios.client.IaijutsuParryEchoRenderer;
+import com.luckgoose.goosecurios.config.IaijutsuIroncladConfig;
 import com.luckgoose.goosecurios.network.IaijutsuFxPacket;
 import io.netty.buffer.Unpooled;
 import net.minecraft.SharedConstants;
@@ -13,10 +14,13 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.players.PlayerList;
+import net.minecraft.tags.DamageTypeTags;
 import net.minecraft.world.Difficulty;
 import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.damagesource.DamageType;
 import net.minecraft.world.damagesource.DamageTypes;
+import net.minecraft.world.effect.MobEffectInstance;
+import net.minecraft.world.effect.MobEffects;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.Mob;
@@ -48,6 +52,7 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.UseAnim;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.Vec3;
 import net.minecraftforge.event.entity.EntityJoinLevelEvent;
 import net.minecraftforge.event.entity.living.LivingChangeTargetEvent;
 import net.minecraftforge.event.entity.living.LivingEntityUseItemEvent;
@@ -453,8 +458,10 @@ class IaijutsuAggroTest {
         when(bossSonicBoom.typeHolder()).thenReturn(sonicHolder);
         assertTrue(IaijutsuEventHandler.isBlockableDirectAttack(defender, bossSonicBoom));
 
-        // 超出 32 格上限的远距无实体伤害拒绝格挡
-        when(defender.distanceToSqr(boss)).thenReturn(40.0D * 40.0D);
+        // 96 格以内的超远 Boss 技能（如异界巨蛇激光 / 帝王云鲸坠石）允许格挡，超出 96 格上限仍拒绝格挡
+        when(defender.distanceToSqr(boss)).thenReturn(48.0D * 48.0D);
+        assertTrue(IaijutsuEventHandler.isBlockableDirectAttack(defender, bossSonicBoom));
+        when(defender.distanceToSqr(boss)).thenReturn(120.0D * 120.0D);
         assertFalse(IaijutsuEventHandler.isBlockableDirectAttack(defender, bossSonicBoom));
 
         // 雪球即使作为 DamageSource 直击也不可格挡，而敌对箭矢可格挡
@@ -594,5 +601,180 @@ class IaijutsuAggroTest {
         assertNotNull(sub);
         assertEquals(net.minecraftforge.eventbus.api.EventPriority.LOWEST, sub.priority());
         assertFalse(sub.receiveCanceled());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void cy3BossGuardCompatibilityFixesWorkWithoutBreakingAntiCheeseInvariants() {
+        // 1. 离散弹幕实体与伤害类型豁免（突变花孢子炸弹、帝王云鲸云球、天境云晶等），同时保留真实持续区域/吐息过滤
+        assertFalse(IaijutsuEventHandler.isContinuousHazardEntityId("spore_bomb"));
+        assertFalse(IaijutsuEventHandler.isContinuousHazardEntityId("cloud_shot"));
+        assertFalse(IaijutsuEventHandler.isContinuousHazardEntityId("cloud_crystal"));
+        assertFalse(IaijutsuEventHandler.isContinuousHazardEntityId("spore_ball"));
+        assertFalse(IaijutsuEventHandler.isContinuousHazardEntityId("spore_bottle"));
+        assertFalse(IaijutsuEventHandler.isContinuousHazardEntityId("spore_projectile"));
+        assertFalse(IaijutsuEventHandler.isContinuousHazardEntityId("dragons_breath_arrow"));
+        assertFalse(IaijutsuEventHandler.isDotDamageTypeId("cloud_crystal"));
+        assertFalse(IaijutsuEventHandler.isDotDamageTypeId("spore_bomb"));
+        assertFalse(IaijutsuEventHandler.isDotDamageTypeId("cloud_shot"));
+
+        assertTrue(IaijutsuEventHandler.isContinuousHazardEntityId("spore_cloud"));
+        assertTrue(IaijutsuEventHandler.isContinuousHazardEntityId("poison_aura"));
+        assertTrue(IaijutsuEventHandler.isContinuousHazardEntityId("vfx_purple_aura"));
+        assertTrue(IaijutsuEventHandler.isContinuousHazardEntityId("hail_cloud"));
+        assertTrue(IaijutsuEventHandler.isContinuousHazardEntityId("hell_cloud"));
+        assertTrue(IaijutsuEventHandler.isContinuousHazardEntityId("monsoon_cloud"));
+        assertTrue(IaijutsuEventHandler.isContinuousHazardEntityId("acid_pool"));
+        assertTrue(IaijutsuEventHandler.isContinuousHazardEntityId("fire_breath_projectile"));
+        assertTrue(IaijutsuEventHandler.isContinuousHazardEntityId("dragon_breath_projectile"));
+        assertTrue(IaijutsuEventHandler.isContinuousHazardEntityId("poison_breath_projectile"));
+        assertTrue(IaijutsuEventHandler.isContinuousHazardEntityId("ashen_breath"));
+        assertTrue(IaijutsuEventHandler.isDotDamageTypeId("bleeding"));
+        assertTrue(IaijutsuEventHandler.isDotDamageTypeId("void_spore"));
+        assertTrue(IaijutsuEventHandler.isDotDamageTypeId("dragon_breath"));
+        assertTrue(IaijutsuEventHandler.isDotDamageTypeId("poison_cloud"));
+        assertTrue(IaijutsuEventHandler.isDotDamageTypeId("abyssal_burn"));
+
+        // 2. CY3 MCreator 1 参无归属战斗伤害（化石鱼、死亡到临者、巨型迷离眼、死骸船长）可格挡且可正确通过角度判定
+        Player defender = mock(Player.class);
+        UUID defenderUuid = UUID.randomUUID();
+        when(defender.getUUID()).thenReturn(defenderUuid);
+        when(defender.getX()).thenReturn(0.0D);
+        when(defender.getY()).thenReturn(0.0D);
+        when(defender.getZ()).thenReturn(0.0D);
+        when(defender.getBbHeight()).thenReturn(1.8F);
+        when(defender.getBoundingBox()).thenReturn(new AABB(-0.3D, 0.0D, -0.3D, 0.3D, 1.8D, 0.3D));
+        when(defender.getEyePosition()).thenReturn(new Vec3(0.0D, 1.62D, 0.0D));
+        when(defender.getLookAngle()).thenReturn(new Vec3(0.0D, 0.0D, 1.0D));
+        defender.tickCount = 200;
+
+        Holder<DamageType> mobAtkHolder = mock(Holder.class);
+        when(mobAtkHolder.unwrapKey()).thenReturn(Optional.of(DamageTypes.MOB_ATTACK));
+        DamageSource oneArgMobAttack = mock(DamageSource.class);
+        when(oneArgMobAttack.is(DamageTypes.MOB_ATTACK)).thenReturn(true);
+        when(oneArgMobAttack.typeHolder()).thenReturn(mobAtkHolder);
+        assertTrue(IaijutsuEventHandler.isBlockableDirectAttack(defender, oneArgMobAttack));
+        assertTrue(IaijutsuEventHandler.isInFrontGuardArc(defender, oneArgMobAttack, 180.0D));
+
+        Holder<DamageType> explosionHolder = mock(Holder.class);
+        when(explosionHolder.unwrapKey()).thenReturn(Optional.of(DamageTypes.EXPLOSION));
+        DamageSource oneArgExplosion = mock(DamageSource.class);
+        when(oneArgExplosion.is(DamageTypeTags.IS_EXPLOSION)).thenReturn(true);
+        when(oneArgExplosion.typeHolder()).thenReturn(explosionHolder);
+        assertTrue(IaijutsuEventHandler.isBlockableDirectAttack(defender, oneArgExplosion));
+        assertTrue(IaijutsuEventHandler.isInFrontGuardArc(defender, oneArgExplosion, 180.0D));
+
+        // 3. 柯尼利亚船长同 tick setLastHurtByMob + 无归属 MAGIC 放行，但过时/无归属 MAGIC（中毒/虚空化）仍拒绝
+        Holder<DamageType> magicHolder = mock(Holder.class);
+        when(magicHolder.unwrapKey()).thenReturn(Optional.of(DamageTypes.MAGIC));
+        DamageSource unattributedMagic = mock(DamageSource.class);
+        when(unattributedMagic.is(DamageTypes.MAGIC)).thenReturn(true);
+        when(unattributedMagic.typeHolder()).thenReturn(magicHolder);
+        assertFalse(IaijutsuEventHandler.isBlockableDirectAttack(defender, unattributedMagic));
+
+        Monster cornelia = mock(Monster.class);
+        when(cornelia.isAlive()).thenReturn(true);
+        when(cornelia.getBoundingBox()).thenReturn(new AABB(-0.4D, 0.0D, 2.5D, 0.4D, 2.0D, 3.3D));
+        when(defender.distanceToSqr(cornelia)).thenReturn(9.0D);
+        when(defender.getLastHurtByMob()).thenReturn(cornelia);
+        when(defender.getLastHurtByMobTimestamp()).thenReturn(200);
+        assertTrue(IaijutsuEventHandler.isBlockableDirectAttack(defender, unattributedMagic));
+        assertTrue(IaijutsuEventHandler.isInFrontGuardArc(defender, unattributedMagic, 180.0D));
+
+        // 柯尼利亚在正背后时仍判为背刺
+        when(cornelia.getBoundingBox()).thenReturn(new AABB(-0.4D, 0.0D, -3.3D, 0.4D, 2.0D, -2.5D));
+        assertFalse(IaijutsuEventHandler.isInFrontGuardArc(defender, unattributedMagic, 180.0D));
+
+        // 时间戳滞后 1 tick（如后续 tick 的中毒/虚空化 DoT）立即拒绝
+        when(defender.getLastHurtByMobTimestamp()).thenReturn(199);
+        assertFalse(IaijutsuEventHandler.isBlockableDirectAttack(defender, unattributedMagic));
+        when(defender.getLastHurtByMob()).thenReturn(null);
+
+        // 4. 无归属 GENERIC：隔离环境拒绝，存在近身交战敌对目标时放行
+        Holder<DamageType> genericHolder = mock(Holder.class);
+        when(genericHolder.unwrapKey()).thenReturn(Optional.of(DamageTypes.GENERIC));
+        DamageSource unattributedGeneric = mock(DamageSource.class);
+        when(unattributedGeneric.is(DamageTypes.GENERIC)).thenReturn(true);
+        when(unattributedGeneric.typeHolder()).thenReturn(genericHolder);
+        assertFalse(IaijutsuEventHandler.isBlockableDirectAttack(defender, unattributedGeneric));
+
+        ServerLevel level = mockServerLevel(500L, Difficulty.HARD);
+        when(defender.level()).thenReturn(level);
+        Monster nearbyMob = mock(Monster.class);
+        when(nearbyMob.isAlive()).thenReturn(true);
+        when(nearbyMob.getTarget()).thenReturn(defender);
+        when(nearbyMob.getBoundingBox()).thenReturn(new AABB(-0.4D, 0.0D, 1.5D, 0.4D, 2.0D, 2.3D));
+        when(defender.distanceToSqr(nearbyMob)).thenReturn(4.0D);
+        when(level.getEntitiesOfClass(eq(LivingEntity.class), any(AABB.class), any())).thenReturn(List.of(nearbyMob));
+        assertTrue(IaijutsuEventHandler.isBlockableDirectAttack(defender, unattributedGeneric));
+        assertTrue(IaijutsuEventHandler.isInFrontGuardArc(defender, oneArgMobAttack, 180.0D));
+
+        // 若场上唯一敌对目标完全位于正后方，1 参无归属 MOB_ATTACK 仍严格判定为背刺
+        when(nearbyMob.getBoundingBox()).thenReturn(new AABB(-0.4D, 0.0D, -2.5D, 0.4D, 2.0D, -1.7D));
+        assertFalse(IaijutsuEventHandler.isInFrontGuardArc(defender, oneArgMobAttack, 180.0D));
+
+        // 5. 角度几何修复：头顶坠石（云鲸）、脚下引爆（巨蛇）、高大贴脸重叠（渊眼苍龙），且真背刺绝不误放行
+        Monster aerwhaleBehind = mock(Monster.class);
+        when(aerwhaleBehind.getBoundingBox()).thenReturn(new AABB(-2.0D, 4.0D, -12.0D, 2.0D, 8.0D, -8.0D));
+        DamageSource fallingRock = mock(DamageSource.class);
+        when(fallingRock.is(DamageTypes.FALLING_BLOCK)).thenReturn(true);
+        when(fallingRock.getDirectEntity()).thenReturn(aerwhaleBehind);
+        when(fallingRock.getEntity()).thenReturn(aerwhaleBehind);
+        assertTrue(IaijutsuEventHandler.isInFrontGuardArc(defender, fallingRock, 180.0D));
+
+        DamageSource footExplosion = mock(DamageSource.class);
+        when(footExplosion.is(DamageTypeTags.IS_EXPLOSION)).thenReturn(true);
+        when(footExplosion.getSourcePosition()).thenReturn(new Vec3(0.0D, 0.0D, 0.0D));
+        assertTrue(IaijutsuEventHandler.isInFrontGuardArc(defender, footExplosion, 180.0D));
+
+        DamageSource rearExplosion = mock(DamageSource.class);
+        when(rearExplosion.is(DamageTypeTags.IS_EXPLOSION)).thenReturn(true);
+        when(rearExplosion.getSourcePosition()).thenReturn(new Vec3(0.0D, 0.5D, -3.5D));
+        assertFalse(IaijutsuEventHandler.isInFrontGuardArc(defender, rearExplosion, 180.0D));
+
+        // 渊眼苍龙（1.0 x 7.6 狭长高大碰撞箱）贴脸冲刺半身滑过眼位，或玩家微俯视时仍判正面可挡
+        Monster jabberwock = mock(Monster.class);
+        when(jabberwock.getBoundingBox()).thenReturn(new AABB(-0.5D, 0.0D, -0.7D, 0.5D, 7.6D, 0.3D));
+        DamageSource jabberHit = mock(DamageSource.class);
+        when(jabberHit.getDirectEntity()).thenReturn(jabberwock);
+        when(jabberHit.getEntity()).thenReturn(jabberwock);
+        assertTrue(IaijutsuEventHandler.isInFrontGuardArc(defender, jabberHit, 180.0D));
+
+        when(defender.getLookAngle()).thenReturn(new Vec3(0.0D, -0.34D, 0.94D));
+        when(jabberwock.getBoundingBox()).thenReturn(new AABB(-0.5D, 0.0D, 0.1D, 0.5D, 7.6D, 1.1D));
+        assertTrue(IaijutsuEventHandler.isInFrontGuardArc(defender, jabberHit, 180.0D));
+
+        // 真背刺：高大 Boss 完全站在身后 2 格时，即便玩家抬头 45° 仍必须判为背刺
+        when(defender.getLookAngle()).thenReturn(new Vec3(0.0D, 0.707D, 0.707D));
+        when(jabberwock.getBoundingBox()).thenReturn(new AABB(-0.5D, 0.0D, -2.5D, 0.5D, 8.0D, -1.5D));
+        assertFalse(IaijutsuEventHandler.isInFrontGuardArc(defender, jabberHit, 180.0D));
+
+        // 6. 精准/完美格挡同 tick 受击负面状态护盾与击退护盾（精确单 tick 生效、不拦截增益/中性效果、未格挡立即清除）
+        assertTrue(Boolean.TRUE.equals(IaijutsuIroncladConfig.PRECISE_GUARD_BLOCKS_ON_HIT_HARMFUL_EFFECTS.getDefault()));
+        try {
+            IaijutsuEventHandler.armGuardDebuffShield(defenderUuid, 500L);
+            IaijutsuEventHandler.armGuardKnockbackShield(defenderUuid, 500L);
+
+            assertTrue(IaijutsuEventHandler.shouldDenyGuardedHarmfulEffect(
+                    defender, new MobEffectInstance(MobEffects.POISON, 100, 1), 500L));
+            assertTrue(IaijutsuEventHandler.shouldDenyGuardedHarmfulEffect(
+                    defender, new MobEffectInstance(MobEffects.MOVEMENT_SLOWDOWN, 60, 0), 500L));
+            assertFalse(IaijutsuEventHandler.shouldDenyGuardedHarmfulEffect(
+                    defender, new MobEffectInstance(MobEffects.REGENERATION, 100, 0), 500L));
+            assertFalse(IaijutsuEventHandler.shouldDenyGuardedHarmfulEffect(
+                    defender, new MobEffectInstance(MobEffects.GLOWING, 100, 0), 500L));
+            assertFalse(IaijutsuEventHandler.shouldDenyGuardedHarmfulEffect(
+                    defender, new MobEffectInstance(MobEffects.POISON, 100, 1), 501L));
+
+            assertTrue(IaijutsuEventHandler.shouldCancelGuardedKnockback(defender, 500L));
+            assertFalse(IaijutsuEventHandler.shouldCancelGuardedKnockback(defender, 501L));
+
+            IaijutsuEventHandler.clearGuardHitShields(defenderUuid);
+            assertFalse(IaijutsuEventHandler.shouldDenyGuardedHarmfulEffect(
+                    defender, new MobEffectInstance(MobEffects.POISON, 100, 1), 500L));
+            assertFalse(IaijutsuEventHandler.shouldCancelGuardedKnockback(defender, 500L));
+        } finally {
+            IaijutsuEventHandler.clearGuardHitShields(defenderUuid);
+        }
     }
 }

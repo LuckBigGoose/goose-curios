@@ -21,7 +21,7 @@ import java.util.Optional;
  */
 public class ModNetwork {
 
-    private static final String PROTOCOL_VERSION = "31";
+    private static final String PROTOCOL_VERSION = "34";
     private static final Logger LOGGER = LoggerFactory.getLogger(ModNetwork.class);
 
     public static final SimpleChannel CHANNEL = NetworkRegistry.newSimpleChannel(
@@ -96,21 +96,7 @@ public class ModNetwork {
             CHANNEL.registerMessage(id++, BookburnerFxPacket.class,
                     BookburnerFxPacket::encode, BookburnerFxPacket::decode,
                     BookburnerFxPacket::handle, Optional.of(NetworkDirection.PLAY_TO_CLIENT));
-            CHANNEL.registerMessage(id++, UndertakerSyncPacket.class,
-                    UndertakerSyncPacket::encode, UndertakerSyncPacket::decode,
-                    UndertakerSyncPacket::handle, Optional.of(NetworkDirection.PLAY_TO_CLIENT));
-            CHANNEL.registerMessage(id++, UndertakerFxPacket.class,
-                    UndertakerFxPacket::encode, UndertakerFxPacket::decode,
-                    UndertakerFxPacket::handle, Optional.of(NetworkDirection.PLAY_TO_CLIENT));
-            CHANNEL.registerMessage(id++, UndertakerSweepPacket.class,
-                    UndertakerSweepPacket::encode, UndertakerSweepPacket::decode,
-                    UndertakerSweepPacket::handle, Optional.of(NetworkDirection.PLAY_TO_SERVER));
-            CHANNEL.registerMessage(id++, ReceiverSyncPacket.class,
-                    ReceiverSyncPacket::encode, ReceiverSyncPacket::decode,
-                    ReceiverSyncPacket::handle, Optional.of(NetworkDirection.PLAY_TO_CLIENT));
-            CHANNEL.registerMessage(id++, ReceiverFxPacket.class,
-                    ReceiverFxPacket::encode, ReceiverFxPacket::decode,
-                    ReceiverFxPacket::handle, Optional.of(NetworkDirection.PLAY_TO_CLIENT));
+            // 葬仪师的提灯（Undertaker*）与枪巫的机匣（Receiver*）为停用 WIP 占位，停止注册空包通道
             CHANNEL.registerMessage(id++, PlaybookSyncPacket.class,
                     PlaybookSyncPacket::encode, PlaybookSyncPacket::decode,
                     PlaybookSyncPacket::handle, Optional.of(NetworkDirection.PLAY_TO_CLIENT));

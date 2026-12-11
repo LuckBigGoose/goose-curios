@@ -212,7 +212,7 @@ public final class NineCalamitiesFormationMath {
                 ClipContext.Fluid.NONE,
                 null
         ));
-        if (hit.getType() == HitResult.Type.MISS) {
+        if (hit == null || hit.getType() == HitResult.Type.MISS) {
             return desiredTip;
         }
         Vec3 toHit = hit.getLocation().subtract(eyePos);

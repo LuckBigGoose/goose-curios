@@ -3,7 +3,10 @@ package com.luckgoose.goosecurios.client;
 import com.luckgoose.goosecurios.compat.slashblade.IaijutsuIroncladState;
 import com.luckgoose.goosecurios.compat.slashblade.IaijutsuSettings;
 import com.luckgoose.goosecurios.network.IaijutsuSyncPacket;
+import net.minecraft.SharedConstants;
+import net.minecraft.server.Bootstrap;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -11,6 +14,12 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 
 class IaijutsuClientInputBufferTest {
+
+    @BeforeAll
+    static void bootstrap() {
+        SharedConstants.tryDetectVersion();
+        Bootstrap.bootStrap();
+    }
 
     @AfterEach
     void cleanupClientState() {
@@ -226,6 +235,11 @@ class IaijutsuClientInputBufferTest {
                 true, IaijutsuIroncladState.Phase.GUARDING, false, true, false, 0));
         assertFalse(IaijutsuClientDisplay.shouldSendDesyncGuardUp(
                 true, IaijutsuIroncladState.Phase.GUARDING, false, false, true, 0));
+        // 按住续挡态服务端滞留而客户端未按右键时同样自愈补发 GUARD_UP
+        assertTrue(IaijutsuClientDisplay.shouldSendDesyncGuardUp(
+                true, IaijutsuIroncladState.Phase.COUNTER_READY, false, true, false, false, false, 0));
+        assertFalse(IaijutsuClientDisplay.shouldSendDesyncGuardUp(
+                true, IaijutsuIroncladState.Phase.COUNTER_READY, false, true, true, true, false, 0));
 
         // 4. 客户端保鲜时长读取服务端同步的 getClientParams() 而非本地配置
         IaijutsuIroncladState.Params d = IaijutsuIroncladState.Params.defaults();
@@ -279,5 +293,38 @@ class IaijutsuClientInputBufferTest {
                 "Chained perfect counter bar should visually brighten");
         assertTrue(((preciseCounterGrad[0] >>> 16) & 0xFF) > (preciseCounterGrad[0] & 0xFF),
                 "Precise counter bar must be gold-dominant");
+    }
+
+    @Test
+    void settingsMenuCleanupAndSyncPacketDynamicGuardWindowsMatchSpec() {
+        // 1. 设置界面已彻底清理废弃雷达开关，Audio & HUD 分页仅保留 5 项、总计 11 项
+        List<IaijutsuSettingsScreen.SettingOption> audioHudTab = IaijutsuSettingsScreen.optionsForTab(2);
+        assertEquals(5, audioHudTab.size());
+        assertEquals(11, IaijutsuSettings.ORDERED_KEYS.size());
+
+        // 2. IaijutsuSyncPacket 根据当前自然/额外剑势层数同步实时生效的完美与精准窗口
+        IaijutsuIroncladState.Params params = IaijutsuIroncladState.Params.defaults();
+        IaijutsuIroncladState.PlayerData data = new IaijutsuIroncladState.PlayerData();
+
+        IaijutsuSyncPacket p0 = IaijutsuSyncPacket.fromState(true, true, data, params);
+        assertEquals(6, p0.perfectWindowTicks());
+        assertEquals(11, p0.preciseWindowTicks());
+
+        // 纳刀 3 秒蓄满自然上限 3 层（每层精准窗 +0.1s = +2t -> 11 + 6 = 17t）
+        for (int i = 0; i < 60; i++) {
+            IaijutsuIroncladState.tick(data, true, params);
+        }
+        IaijutsuSyncPacket p3 = IaijutsuSyncPacket.fromState(true, true, data, params);
+        assertEquals(6, p3.perfectWindowTicks());
+        assertEquals(17, p3.preciseWindowTicks());
+
+        // 两次弹反获得 +2 层额外剑势（总 5 层满势：完美窗 +0.2s = 10t，精准窗顺延至 21t）
+        assertTrue(IaijutsuIroncladState.tryStartGuard(data, 1L, params));
+        IaijutsuIroncladState.evaluateIncomingHit(data, true, true, params);
+        assertTrue(IaijutsuIroncladState.tryStartGuard(data, 2L, params));
+        IaijutsuIroncladState.evaluateIncomingHit(data, true, true, params);
+        IaijutsuSyncPacket p5 = IaijutsuSyncPacket.fromState(true, true, data, params);
+        assertEquals(10, p5.perfectWindowTicks());
+        assertEquals(21, p5.preciseWindowTicks());
     }
 }

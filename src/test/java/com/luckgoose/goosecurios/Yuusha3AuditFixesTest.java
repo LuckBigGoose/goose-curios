@@ -80,6 +80,39 @@ class Yuusha3AuditFixesTest {
 
         String punchFsh = Files.readString(progDir.resolve("bond_will_punch.fsh"));
         assertTrue(punchFsh.contains("clamp("), "UV clamp guard missing in punch shader");
+
+        // 所有 post/*.json 声明的自定义 uniform 必须同时存在于对应 program/*.json 与 .fsh 且在 main() 中实际被引用，
+        // 避免被 GLSL 编译器裁掉导致 PostChain 构造抛出 "Uniform '...' does not exist" 失效
+        String[] allPosts = {"bond_will_timestop_gray", "bond_will_punch", "iaijutsu_impact", "playbook_finale"};
+        for (String postName : allPosts) {
+            JsonObject postJson = GsonHelper.parse(Files.readString(postDir.resolve(postName + ".json")));
+            for (var passElem : postJson.getAsJsonArray("passes")) {
+                JsonObject passObj = passElem.getAsJsonObject();
+                String passProg = passObj.get("name").getAsString();
+                if (!passProg.startsWith("goose_curios:") || !passObj.has("uniforms")) {
+                    continue;
+                }
+                String progName = passProg.substring("goose_curios:".length());
+                JsonObject progJson = GsonHelper.parse(Files.readString(progDir.resolve(progName + ".json")));
+                String fsh = Files.readString(progDir.resolve(progName + ".fsh"));
+                int mainIdx = fsh.indexOf("void main");
+                assertTrue(mainIdx >= 0, "Missing main() in " + progName + ".fsh");
+                String mainBody = fsh.substring(mainIdx);
+
+                java.util.Set<String> progUniforms = new java.util.HashSet<>();
+                for (var u : progJson.getAsJsonArray("uniforms")) {
+                    progUniforms.add(u.getAsJsonObject().get("name").getAsString());
+                }
+                for (var u : passObj.getAsJsonArray("uniforms")) {
+                    String uName = u.getAsJsonObject().get("name").getAsString();
+                    assertTrue(progUniforms.contains(uName),
+                            postName + ".json uniform '" + uName + "' missing from program/" + progName + ".json");
+                    assertTrue(java.util.regex.Pattern.compile("\\b" + java.util.regex.Pattern.quote(uName) + "\\b")
+                                    .matcher(mainBody).find(),
+                            postName + ".json uniform '" + uName + "' is unused in " + progName + ".fsh main() and will be stripped by GLSL");
+                }
+            }
+        }
     }
 
     @Test
@@ -126,8 +159,8 @@ class Yuusha3AuditFixesTest {
     @Test
     void newCurioDefaultsRemainUntouchedForModpackAuthors() {
         var iai = IaijutsuIroncladState.Params.defaults();
-        assertEquals(7, iai.perfectWindowTicks());
-        assertEquals(12, iai.preciseWindowTicks());
+        assertEquals(6, iai.perfectWindowTicks());
+        assertEquals(11, iai.preciseWindowTicks());
         assertEquals(8, iai.sameSourceParryMinIntervalTicks());
 
         var book = BookburnerState.Params.defaults();

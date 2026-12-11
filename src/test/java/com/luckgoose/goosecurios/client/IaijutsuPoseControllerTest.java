@@ -97,6 +97,71 @@ class IaijutsuPoseControllerTest {
     }
 
     @Test
+    void consecutiveParriesUseVariedDirectionsAndHoldAutoGuardReturnsToGuardUntilReleased() {
+        LivingEntity entity = mock(LivingEntity.class);
+        when(entity.getId()).thenReturn(99);
+        ItemStack blade = mock(ItemStack.class);
+
+        IaijutsuPoseController.beginBladeLayerRenderContext(entity, true);
+        PoseStack baseStack = new PoseStack();
+        IaijutsuPoseController.captureChestSpaceAfterSetUserPose(baseStack);
+
+        int prevVariant = -1;
+        java.util.Set<Integer> seenVariants = new java.util.HashSet<>();
+        java.util.List<Matrix4f> peakPoses = new java.util.ArrayList<>();
+        long t = 10_000L;
+
+        // 连续 6 次按住续挡弹刀：相邻两次绝不重复同一方向变体，且实测峰值姿态矩阵各不相同
+        for (int i = 0; i < 6; i++) {
+            long hitTime = t + i * 320L;
+            IaijutsuPoseController.triggerClashReactionAt(99, true, false, true, i > 0, 6.0F + i * 3.0F, hitTime);
+            if (i == 0) {
+                IaijutsuPoseController.captureChestSpaceAfterSetUserPose(baseStack);
+            }
+            int curVariant = IaijutsuPoseController.getLastDeflectVariantForTest(99);
+            assertTrue(curVariant >= 0 && curVariant < 5);
+            if (prevVariant >= 0) {
+                assertNotEquals(prevVariant, curVariant, "Consecutive parries must not repeat identical clash variant");
+            }
+            prevVariant = curVariant;
+            seenVariants.add(curVariant);
+
+            PoseStack sampleStack = new PoseStack();
+            assertTrue(IaijutsuPoseController.pushGuardBladeTransformAt(blade, "blade", sampleStack, hitTime + 80L));
+            peakPoses.add(new Matrix4f(sampleStack.last().pose()));
+            IaijutsuPoseController.popGuardBladeTransform(sampleStack);
+        }
+        assertTrue(seenVariants.size() >= 3, "Multiple parries should cover varied sword deflection angles");
+        for (int i = 1; i < peakPoses.size(); i++) {
+            assertNotEquals(peakPoses.get(i - 1), peakPoses.get(i),
+                    "Consecutive peak deflect matrices must visually differ");
+        }
+
+        // 按住右键续挡（keepStance=true）：弹刀结束后应回到横刀架势（activeWeight=1, deflectFactor=0），不会直接归鞘
+        long lastHit = t + 5 * 320L;
+        assertEquals(1.0F, IaijutsuPoseController.getActiveWeightAtForTest(99, lastHit + 400L), 1.0E-3F);
+        assertEquals(0.0F, IaijutsuPoseController.getDeflectFactorAtForTest(99, lastHit + 400L), 1.0E-3F);
+
+        // 松开右键或反击窗到期（setEntityGuarding false）：从横刀架势平滑归鞘至 0
+        IaijutsuPoseController.setEntityGuardingAt(99, false, lastHit + 450L);
+        assertEquals(0.0F, IaijutsuPoseController.getActiveWeightAtForTest(99, lastHit + 800L), 1.0E-3F);
+
+        // 普通格挡连续受击同样在 3 套沉刀受震变体间不重复切换
+        int prevRecoil = -1;
+        for (int i = 0; i < 4; i++) {
+            IaijutsuPoseController.triggerClashReactionAt(99, false, false, true, false, 5.0F + i * 4.0F, 20_000L + i * 250L);
+            int curRecoil = IaijutsuPoseController.getLastRecoilVariantForTest(99);
+            assertTrue(curRecoil >= 0 && curRecoil < 3);
+            if (prevRecoil >= 0) {
+                assertNotEquals(prevRecoil, curRecoil, "Consecutive normal blocks must vary recoil direction");
+            }
+            prevRecoil = curRecoil;
+        }
+
+        IaijutsuPoseController.endBladeLayerRender();
+    }
+
+    @Test
     void mixinsConfigRegistersSlashBladeAndBelatedGiftGuardMixins() throws Exception {
         try (InputStream in = getClass().getClassLoader().getResourceAsStream("goose_curios.mixins.json")) {
             assertNotNull(in, "goose_curios.mixins.json must exist on test classpath");

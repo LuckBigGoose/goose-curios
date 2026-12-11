@@ -87,7 +87,7 @@ public class CyberPsychosisTaczEvents {
      */
     @SubscribeEvent(priority = EventPriority.LOWEST)
     public void onGunHurt(EntityHurtByGunEvent.Pre event) {
-        if (!(event.getAttacker() instanceof ServerPlayer player)) {
+        if (!CyberPsychosisState.hasAnyEquipped() || !(event.getAttacker() instanceof ServerPlayer player)) {
             return;
         }
 
@@ -133,6 +133,9 @@ public class CyberPsychosisTaczEvents {
         if (context.atCap()) {
             GooseAdvancements.trigger(player, GooseAdvancements.CYBER_PEAK_PARANOIA);
         }
+        if (!GooseAdvancements.hasPendingListener(player, GooseAdvancements.CYBER_FOOT_HEADSHOT)) {
+            return;
+        }
         Entity target = event.getHurtEntity();
         Entity bullet = event.getBullet();
         if (target == null || bullet == null) {
@@ -149,9 +152,9 @@ public class CyberPsychosisTaczEvents {
     }
 
     /** 首次有效伤害结算本次射击；多段命中只提交一次。 */
-    @SubscribeEvent(priority = EventPriority.LOWEST, receiveCanceled = true)
+    @SubscribeEvent(priority = EventPriority.LOWEST)
     public void onLivingDamage(LivingDamageEvent event) {
-        if (event.isCanceled() || event.getAmount() <= 0.0F) {
+        if (!CyberPsychosisState.hasAnyEquipped() || event.getAmount() <= 0.0F) {
             return;
         }
 

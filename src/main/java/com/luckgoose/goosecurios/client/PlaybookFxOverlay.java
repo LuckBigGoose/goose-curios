@@ -52,6 +52,9 @@ public final class PlaybookFxOverlay {
     private static VertexSorting worldSorting;
     private static final int[] PROTECTED_IDS = new int[8];
     private static int protectedCount;
+    private static double maxProtectedCamDistSq;
+    private static long lastUsedMs;
+    private static final long IDLE_FBO_RECLAIM_MS = 10_000L;
     private static boolean masking;
     private static boolean worldDepthBlitProbed;
     private static boolean worldDepthBlitSupported = true;
@@ -98,6 +101,32 @@ public final class PlaybookFxOverlay {
             }
         }
         PROTECTED_IDS[protectedCount++] = id;
+        Minecraft mc = Minecraft.getInstance();
+        if (mc != null && mc.gameRenderer != null) {
+            Vec3 eye = mc.gameRenderer.getMainCamera().getPosition();
+            double dSq = entity.distanceToSqr(eye);
+            if (dSq > maxProtectedCamDistSq) {
+                maxProtectedCamDistSq = dSq;
+            }
+        }
+    }
+
+    /** 空闲超过 10 秒后自动释放离屏全分辨率 FBO，归还 59-132MB 闲置显存。 */
+    public static void tickIdleReclaim() {
+        if (target == null || pending || inWorld || !DEFERRED.isEmpty()) {
+            return;
+        }
+        if (lastUsedMs > 0L && (System.currentTimeMillis() - lastUsedMs) >= IDLE_FBO_RECLAIM_MS) {
+            lastUsedMs = 0L;
+            RenderTarget toDestroy = target;
+            target = null;
+            if (RenderSystem.isOnRenderThread()) {
+                toDestroy.destroyBuffers();
+            } else {
+                RenderSystem.recordRenderCall(toDestroy::destroyBuffers);
+            }
+            PlaybookSliceTearRenderer.reclaimIdleScratch();
+        }
     }
 
     public static void onRenderStage(RenderLevelStageEvent event) {
@@ -118,6 +147,7 @@ public final class PlaybookFxOverlay {
         worldProj = null;
         worldSorting = null;
         protectedCount = 0;
+        maxProtectedCamDistSq = 0.0D;
         inWorld = false;
     }
 
@@ -173,6 +203,7 @@ public final class PlaybookFxOverlay {
 
         if (!pending) {
             pending = true;
+            lastUsedMs = System.currentTimeMillis();
             RenderSystem.colorMask(true, true, true, true);
             RenderSystem.disableScissor();
             GL11.glColorMask(true, true, true, true);
@@ -252,12 +283,20 @@ public final class PlaybookFxOverlay {
         Camera camera = mc.gameRenderer.getMainCamera();
         Vec3 eye = camera.getPosition();
         float pt = mc.getPartialTick();
+        // 仅遮罩确实位于相机前方且距离近于（或接近）被保护玩家的实体，跳过身后与玩家后方 90%+ 无关实体重绘
+        double maxDist = maxProtectedCamDistSq > 0.0D ? Math.min(24.0D, Math.sqrt(maxProtectedCamDistSq) + 2.5D) : 24.0D;
+        double maxDistSq = maxDist * maxDist;
+        org.joml.Vector3f lookVec = camera.getLookVector();
+        double fwdX = lookVec.x();
+        double fwdY = lookVec.y();
+        double fwdZ = lookVec.z();
+
         PoseStack pose = new PoseStack();
         pose.mulPose(Axis.XP.rotationDegrees(camera.getXRot()));
         pose.mulPose(Axis.YP.rotationDegrees(camera.getYRot() + 180.0F));
         AABB around = new AABB(
-                eye.x - 24.0D, eye.y - 16.0D, eye.z - 24.0D,
-                eye.x + 24.0D, eye.y + 16.0D, eye.z + 24.0D
+                eye.x - maxDist, eye.y - Math.min(16.0D, maxDist), eye.z - maxDist,
+                eye.x + maxDist, eye.y + Math.min(16.0D, maxDist), eye.z + maxDist
         );
         GL20.glDrawBuffers(GL11.GL_NONE);
         GL11.glDepthRange(0.0D, 0.0D);
@@ -268,22 +307,30 @@ public final class PlaybookFxOverlay {
         EntityRenderDispatcher dispatcher = mc.getEntityRenderDispatcher();
         int drawn = 0;
         try {
-            for (Entity e : mc.level.getEntities((Entity) null, around, ent -> true)) {
+            for (Entity e : mc.level.getEntities((Entity) null, around, ent ->
+                    ent instanceof LivingEntity
+                            && (ent != camera.getEntity() || camera.isDetached())
+                            && !isProtected(ent))) {
                 if (drawn >= 16) {
                     break;
                 }
-                if (e instanceof LivingEntity && (e != camera.getEntity() || camera.isDetached()) && !isProtected(e)) {
-                    double x = Mth.lerp(pt, e.xOld, e.getX()) - eye.x;
-                    double y = Mth.lerp(pt, e.yOld, e.getY()) - eye.y;
-                    double z = Mth.lerp(pt, e.zOld, e.getZ()) - eye.z;
-                    PoseStack entityPose = new PoseStack();
-                    entityPose.last().pose().set(pose.last().pose());
-                    entityPose.last().normal().set(pose.last().normal());
-                    try {
-                        dispatcher.render(e, x, y, z, e.getViewYRot(pt), pt, entityPose, src, 15728880);
-                        drawn++;
-                    } catch (Exception ignored) {
-                    }
+                double rx = Mth.lerp(pt, e.xOld, e.getX()) - eye.x;
+                double ry = Mth.lerp(pt, e.yOld, e.getY()) - eye.y;
+                double rz = Mth.lerp(pt, e.zOld, e.getZ()) - eye.z;
+                if (rx * rx + ry * ry + rz * rz > maxDistSq) {
+                    continue;
+                }
+                // 相机后方实体不可能遮挡画面前景
+                if (rx * fwdX + (ry + e.getBbHeight() * 0.5D) * fwdY + rz * fwdZ <= -1.0D) {
+                    continue;
+                }
+                pose.pushPose();
+                try {
+                    dispatcher.render(e, rx, ry, rz, e.getViewYRot(pt), pt, pose, src, 15728880);
+                    drawn++;
+                } catch (Exception ignored) {
+                } finally {
+                    pose.popPose();
                 }
             }
         } finally {
@@ -332,7 +379,7 @@ public final class PlaybookFxOverlay {
             return;
         }
         if (!worldDepthBlitProbed) {
-            while (GL11.glGetError() != GL11.GL_NO_ERROR) {
+            for (int i = 0; i < 16 && GL11.glGetError() != GL11.GL_NO_ERROR; i++) {
                 // drain once during initial probe
             }
             GlStateManager._glBindFramebuffer(36008, savedFbo);
@@ -341,7 +388,7 @@ public final class PlaybookFxOverlay {
             worldDepthBlitProbed = true;
             if (GL11.glGetError() != GL11.GL_NO_ERROR) {
                 worldDepthBlitSupported = false;
-                while (GL11.glGetError() != GL11.GL_NO_ERROR) {
+                for (int i = 0; i < 16 && GL11.glGetError() != GL11.GL_NO_ERROR; i++) {
                     // drain
                 }
             }

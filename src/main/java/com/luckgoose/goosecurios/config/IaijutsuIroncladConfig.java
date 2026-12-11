@@ -17,8 +17,14 @@ public class IaijutsuIroncladConfig extends BaseGooseConfig {
     public static final ForgeConfigSpec SPEC;
 
     public static final ForgeConfigSpec.DoubleValue PRESSURE_PER_SECOND;
+    public static final ForgeConfigSpec.IntValue AUTO_PRESSURE_MAX_STACKS;
     public static final ForgeConfigSpec.IntValue GUARD_PRESSURE_GAIN;
     public static final ForgeConfigSpec.IntValue MAX_PRESSURE_STACKS;
+    public static final ForgeConfigSpec.IntValue NATURAL_PRECISE_WINDOW_STEP_STACKS;
+    public static final ForgeConfigSpec.IntValue NATURAL_PRECISE_WINDOW_BONUS_TICKS;
+    public static final ForgeConfigSpec.IntValue EXTRA_PERFECT_WINDOW_STEP_STACKS;
+    public static final ForgeConfigSpec.IntValue EXTRA_PERFECT_WINDOW_BONUS_TICKS;
+    public static final ForgeConfigSpec.DoubleValue UNGUARDED_PRESSURE_DAMAGE_REDUCTION_PER_STACK;
     public static final ForgeConfigSpec.DoubleValue SHEATHED_SPEED_PER_STACK;
 
     public static final ForgeConfigSpec.IntValue RANK_POINTS_PER_SECOND;
@@ -33,6 +39,8 @@ public class IaijutsuIroncladConfig extends BaseGooseConfig {
     public static final ForgeConfigSpec.DoubleValue GUARD_FACING_ANGLE_DEGREES;
     public static final ForgeConfigSpec.IntValue PERFECT_WINDOW_TICKS;
     public static final ForgeConfigSpec.IntValue PRECISE_WINDOW_TICKS;
+    public static final ForgeConfigSpec.BooleanValue PERFECT_GUARD_CLEARS_HARMFUL_EFFECTS;
+    public static final ForgeConfigSpec.BooleanValue PRECISE_GUARD_BLOCKS_ON_HIT_HARMFUL_EFFECTS;
     public static final ForgeConfigSpec.IntValue FOLLOW_UP_SAFETY_TICKS;
     public static final ForgeConfigSpec.IntValue EMPTY_RELEASE_COOLDOWN_TICKS;
     public static final ForgeConfigSpec.IntValue PERFECT_PARRY_STUN_TICKS;
@@ -92,17 +100,43 @@ public class IaijutsuIroncladConfig extends BaseGooseConfig {
         PRESSURE_PER_SECOND = builder.defineInRange("pressurePerSecond", 1.0D, 0.0D, 20.0D);
 
         addComment(builder,
-                "达成完美或精准格挡时额外获得的剑势层数，范围：0-10，推荐：2");
-        GUARD_PRESSURE_GAIN = builder.defineInRange("guardPressureGain", 2, 0, 10);
+                "纳刀自动回复剑势的自然上限层数（超出部分仅可通过完美/精准格挡叠加至 maxPressureStacks），范围：0-30，推荐：3");
+        AUTO_PRESSURE_MAX_STACKS = builder.defineInRange("autoPressureMaxStacks", 3, 0, 30);
 
         addComment(builder,
-                "剑势最大层数上限，范围：1-30，推荐：10");
-        MAX_PRESSURE_STACKS = builder.defineInRange("maxPressureStacks", 10, 1, 30);
+                "达成完美或精准格挡时额外获得的剑势层数，范围：0-10，推荐：1");
+        GUARD_PRESSURE_GAIN = builder.defineInRange("guardPressureGain", 1, 0, 10);
 
         addComment(builder,
-                "每层剑势提供的纳刀移动速度加成比例，范围：0.0-2.0，推荐：0.05",
-                "0.05 表示每层剑势提高 5% 移速");
-        SHEATHED_SPEED_PER_STACK = builder.defineInRange("sheathedSpeedPerStack", 0.05D, 0.0D, 2.0D);
+                "剑势最大层数上限（自然上限 + 额外上限），范围：1-30，推荐：5（自然 3 层 + 额外 2 层）");
+        MAX_PRESSURE_STACKS = builder.defineInRange("maxPressureStacks", 5, 1, 30);
+
+        addComment(builder,
+                "自然剑势（纳刀自动回复段，默认 1~3 层）每累计多少层延长一次【精准格挡】判定窗口，范围：1-30，推荐：1");
+        NATURAL_PRECISE_WINDOW_STEP_STACKS = builder.defineInRange("naturalPreciseWindowStepStacks", 1, 1, 30);
+
+        addComment(builder,
+                "自然剑势每达标一次延长的【精准格挡】判定窗口时长（tick），范围：0-20，推荐：2（0.10 秒；设为 0 关闭）",
+                "例如默认基础 0.30s/0.55s、每 1 层 +2 tick 时：1/2/3 层精准段分别延长至 0.65s / 0.75s / 0.85s");
+        NATURAL_PRECISE_WINDOW_BONUS_TICKS = builder.defineInRange("naturalPreciseWindowBonusTicks", 2, 0, 20);
+
+        addComment(builder,
+                "额外剑势（格挡超充段，默认超出自然上限的 2 层）每累计多少层延长一次【完美格挡】判定窗口，范围：1-30，推荐：1");
+        EXTRA_PERFECT_WINDOW_STEP_STACKS = builder.defineInRange("extraPerfectWindowStepStacks", 1, 1, 30);
+
+        addComment(builder,
+                "额外剑势每达标一次延长的【完美格挡】判定窗口时长（tick，精准窗整体顺延），范围：0-20，推荐：2（0.10 秒；设为 0 关闭）",
+                "例如默认基础 0.30s、每 1 层额外剑势 +2 tick 时：4 层完美 0.40s，5 层满势完美 0.50s");
+        EXTRA_PERFECT_WINDOW_BONUS_TICKS = builder.defineInRange("extraPerfectWindowBonusTicks", 2, 0, 20);
+
+        addComment(builder,
+                "持刀未格挡或架刀遭背袭受击清空全部剑势时，每层剑势使本次所受伤害独立降低的比例，范围：0.0-0.50，推荐：0.10（每层 10%；设为 0.0 关闭减伤）",
+                "按独立乘区结算：最终倍率 = (1 + unguardedExtraDamage) * (1 - 层数 * 每层减伤)，默认 3 层约 1.05x、5 层约 0.75x");
+        UNGUARDED_PRESSURE_DAMAGE_REDUCTION_PER_STACK = builder.defineInRange("unguardedPressureDamageReductionPerStack", 0.10D, 0.0D, 0.50D);
+
+        addComment(builder,
+                "每层剑势提供的纳刀移动速度加成比例（默认关闭），范围：0.0-2.0，默认：0.0");
+        SHEATHED_SPEED_PER_STACK = builder.defineInRange("sheathedSpeedPerStack", 0.0D, 0.0D, 2.0D);
 
         addComment(builder,
                 "纳刀期间每秒自动提升的拔刀剑连击评分点数，范围：0-3000，推荐：150",
@@ -145,14 +179,22 @@ public class IaijutsuIroncladConfig extends BaseGooseConfig {
         GUARD_FACING_ANGLE_DEGREES = builder.defineInRange("guardFacingAngleDegrees", 180.0D, 60.0D, 360.0D);
 
         addComment(builder,
-                "【完美格挡】判定窗口（前 X 秒对应的 tick 数），范围：1-40，推荐：7",
-                "7 表示举刀前 0.35 秒内为完美格挡（免除伤害、弹反投射物、左键释放完美 SA）");
-        PERFECT_WINDOW_TICKS = builder.defineInRange("perfectWindowTicks", 7, 1, 40);
+                "【完美格挡】基础判定窗口（前 X 秒对应的 tick 数），范围：1-40，推荐：6",
+                "6 表示基础举刀前 0.30 秒内为完美格挡（随额外剑势延长；免除伤害、弹反投射物、左键释放完美 SA）");
+        PERFECT_WINDOW_TICKS = builder.defineInRange("perfectWindowTicks", 6, 1, 40);
 
         addComment(builder,
-                "【精准格挡】结束时间（Y 秒对应的 tick 数，需大于 perfectWindowTicks），范围：2-80，推荐：12",
-                "12 表示 0.35 ~ 0.6 秒为精准格挡（减免 80% 伤害、左键释放 SA），0.6 秒后转为普通格挡");
-        PRECISE_WINDOW_TICKS = builder.defineInRange("preciseWindowTicks", 12, 2, 80);
+                "【精准格挡】基础结束时间（Y 秒对应的 tick 数，需大于 perfectWindowTicks），范围：2-80，推荐：11",
+                "11 表示基础 0.30 ~ 0.55 秒为精准格挡（随自然剑势延长；减免 80% 伤害、左键释放 SA），结束后转为普通格挡");
+        PRECISE_WINDOW_TICKS = builder.defineInRange("preciseWindowTicks", 11, 2, 80);
+
+        addComment(builder,
+                "达成【完美格挡】时是否立即清除自身所有负面状态效果（MobEffectCategory.HARMFUL），推荐：true");
+        PERFECT_GUARD_CLEARS_HARMFUL_EFFECTS = builder.define("perfectGuardClearsHarmfulEffects", true);
+
+        addComment(builder,
+                "达成【精准格挡】时是否拦截本次受击同步附加的负面状态（例如整合包受击虚空化/流血/迟缓；不清除既有负面状态），推荐：true");
+        PRECISE_GUARD_BLOCKS_ON_HIT_HARMFUL_EFFECTS = builder.define("preciseGuardBlocksOnHitHarmfulEffects", true);
 
         addComment(builder,
                 "完美或精准格挡成功后的多段连击自动招架保护时长（tick），范围：0-40，推荐：5");
@@ -202,14 +244,14 @@ public class IaijutsuIroncladConfig extends BaseGooseConfig {
         COUNTER_LEFT_CLICK_WINDOW_TICKS = builder.defineInRange("counterLeftClickWindowTicks", 60, 10, 200);
 
         addComment(builder,
-                "完美格挡反击时，每层剑势提高的本次伤害比例，范围：0.0-20.0，推荐：1.00",
-                "1.00 表示每层剑势使伤害提高 100%（例如 5 层为 1 + 5 * 100% = 6.0 倍）");
-        PERFECT_DAMAGE_BONUS_PER_STACK = builder.defineInRange("perfectDamageBonusPerStack", 1.00D, 0.0D, 20.0D);
+                "完美格挡反击时，每层剑势提高的本次伤害比例，范围：0.0-20.0，推荐：2.00",
+                "2.00 表示每层剑势使伤害提高 200%（例如 5 层为 1 + 5 * 200% = 11.0 倍）");
+        PERFECT_DAMAGE_BONUS_PER_STACK = builder.defineInRange("perfectDamageBonusPerStack", 2.00D, 0.0D, 20.0D);
 
         addComment(builder,
-                "精准格挡反击时，每层剑势提高的本次伤害比例，范围：0.0-20.0，推荐：0.50",
-                "0.50 表示每层剑势使伤害提高 50%（例如 5 层为 1 + 5 * 50% = 3.5 倍）");
-        PRECISE_DAMAGE_BONUS_PER_STACK = builder.defineInRange("preciseDamageBonusPerStack", 0.50D, 0.0D, 20.0D);
+                "精准格挡反击时，每层剑势提高的本次伤害比例，范围：0.0-20.0，推荐：1.00",
+                "1.00 表示每层剑势使伤害提高 100%（例如 5 层为 1 + 5 * 100% = 6.0 倍）");
+        PRECISE_DAMAGE_BONUS_PER_STACK = builder.defineInRange("preciseDamageBonusPerStack", 1.00D, 0.0D, 20.0D);
 
         addComment(builder,
                 "完美格挡反击 SA 的释放速度提升比例，范围：0.0-1.0，推荐：0.60",
@@ -222,9 +264,9 @@ public class IaijutsuIroncladConfig extends BaseGooseConfig {
         PRECISE_COUNTER_SA_SPEED_BONUS = builder.defineInRange("preciseCounterSaSpeedBonus", 0.40D, 0.0D, 1.0D);
 
         addComment(builder,
-                "反击有效期内再次右键达成完美或精准格挡时，每次使下次反击伤害提高的独立乘区比例，范围：0.0-10.0，推荐：1.20",
-                "1.20 表示每次续防成功独立提高 120%（续防 1 次 ×2.2，续防 2 次 ×3.4……失手或落入普通格挡则清空）");
-        CHAIN_DAMAGE_BONUS_PER_SUCCESS = builder.defineInRange("chainDamageBonusPerSuccess", 1.20D, 0.0D, 10.0D);
+                "反击有效期内再次右键达成完美或精准格挡时，每次使下次反击伤害提高的独立乘区比例，范围：0.0-10.0，推荐：1.50",
+                "1.50 表示每次续防成功独立提高 150%（续防 1 次 ×2.5，续防 2 次 ×4.0……失手或落入普通格挡则清空）");
+        CHAIN_DAMAGE_BONUS_PER_SUCCESS = builder.defineInRange("chainDamageBonusPerSuccess", 1.50D, 0.0D, 10.0D);
 
         addComment(builder,
                 "连续续防加成的最大叠加次数上限，范围：0-20，推荐：10");
@@ -428,9 +470,43 @@ public class IaijutsuIroncladConfig extends BaseGooseConfig {
 
     @Nullable
     private static volatile CompiledEntityRuleSet cachedAggroBlacklist;
+    @Nullable
+    private static volatile Boolean cachedPerfectGuardClearsHarmful;
+    @Nullable
+    private static volatile Boolean cachedPreciseGuardBlocksHarmful;
 
     public static void invalidateConfigCache() {
         cachedAggroBlacklist = null;
+        cachedPerfectGuardClearsHarmful = null;
+        cachedPreciseGuardBlocksHarmful = null;
+    }
+
+    public static boolean perfectGuardClearsHarmfulEffects() {
+        Boolean cached = cachedPerfectGuardClearsHarmful;
+        if (cached != null) {
+            return cached;
+        }
+        try {
+            boolean val = PERFECT_GUARD_CLEARS_HARMFUL_EFFECTS.get();
+            cachedPerfectGuardClearsHarmful = val;
+            return val;
+        } catch (IllegalStateException ignored) {
+            return true;
+        }
+    }
+
+    public static boolean preciseGuardBlocksOnHitHarmfulEffects() {
+        Boolean cached = cachedPreciseGuardBlocksHarmful;
+        if (cached != null) {
+            return cached;
+        }
+        try {
+            boolean val = PRECISE_GUARD_BLOCKS_ON_HIT_HARMFUL_EFFECTS.get();
+            cachedPreciseGuardBlocksHarmful = val;
+            return val;
+        } catch (IllegalStateException ignored) {
+            return true;
+        }
     }
 
     public static boolean isAggroBlacklisted(@Nullable ResourceLocation entityTypeId) {

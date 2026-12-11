@@ -33,9 +33,9 @@ import java.util.List;
  * 
  * 2. 施法加成（动态）：
  *    - 使用魔杖施法时，如果魔杖流派与法术流派匹配，获得额外加成
- *    - 每种流派首次匹配时，添加一层施法加成（+魔杖数量 × 5%）
- *    - 施法加成持续8秒，期间可叠加不同流派的加成
- *    - 例如：拥有3种魔杖，先后使用魔法和虚空流派法术，获得 2 × (3 × 5%) = 30% 加成
+ *    - 每种流派首次匹配时，添加一层施法加成（默认 +5% / 层）
+ *    - 施法加成持续期间可叠加不同流派的加成
+ *    - 例如：先后使用2种不同流派法术，获得 2 × 5% = 10% 加成
  * 
  * 【流派系统】
  * Goety mod定义了多种魔杖流派（SpellType）：
@@ -57,7 +57,7 @@ import java.util.List;
  * 【配置项】
  * - FIRST_WAND_BONUS_PERCENT: 第一种魔杖的加成
  * - BONUS_DECAY_PER_WAND_PERCENT: 每增加一种魔杖的衰减
- * - CAST_BONUS_PER_WAND_PERCENT: 每种魔杖提供的施法加成
+ * - CAST_BONUS_PER_LAYER_PERCENT: 每层流派提供的施法共振加成
  * - CAST_BONUS_DURATION_TICKS: 施法加成持续时间
  * - MAX_WANDS: 最多计算的魔杖种类数
  * 
@@ -85,9 +85,24 @@ public class NineDemonsNineCalamitiesRingItem extends Item implements ICurioItem
 
     @Override
     public void onEquip(SlotContext slotContext, ItemStack prevStack, ItemStack stack) {
-        // 成就：血誓（仅服务端玩家，trigger 内部过滤）
-        if (!slotContext.entity().level().isClientSide) {
-            GooseAdvancements.trigger(slotContext.entity(), GooseAdvancements.NINE_BLOOD_OATH);
+        net.minecraft.world.entity.LivingEntity entity = slotContext.entity();
+        if (entity != null && !slotContext.cosmetic() && !entity.level().isClientSide) {
+            if (entity instanceof net.minecraft.server.level.ServerPlayer sp) {
+                com.luckgoose.goosecurios.util.CurioPresenceIndex.refreshServerPlayer(sp);
+            }
+            // 成就：血誓（仅服务端玩家，trigger 内部过滤）
+            GooseAdvancements.trigger(entity, GooseAdvancements.NINE_BLOOD_OATH);
+        }
+    }
+
+    @Override
+    public void onUnequip(SlotContext slotContext, ItemStack newStack, ItemStack stack) {
+        net.minecraft.world.entity.LivingEntity entity = slotContext.entity();
+        if (entity != null && !slotContext.cosmetic() && !entity.level().isClientSide && !newStack.is(this)) {
+            if (entity instanceof net.minecraft.server.level.ServerPlayer sp) {
+                com.luckgoose.goosecurios.util.CurioPresenceIndex.refreshServerPlayerExcluding(
+                        sp, slotContext.identifier(), slotContext.index());
+            }
         }
     }
 
@@ -157,7 +172,7 @@ public class NineDemonsNineCalamitiesRingItem extends Item implements ICurioItem
                 ComponentUtils.seconds(params.castBonusDurationTicks())));
         tooltip.add(Component.translatable("tooltip.goose_curios.nine_calamities.ability.2.detail2"));
         tooltip.add(Component.translatable("tooltip.goose_curios.nine_calamities.ability.2.detail3",
-                percentPoint(params.castBonusPerWandPercent())));
+                percentPoint(params.castBonusPerLayerPercent())));
         tooltip.add(Component.empty());
 
         // 能力3：浮杖共释

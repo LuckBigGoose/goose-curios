@@ -30,8 +30,13 @@ public final class IaijutsuCameraMotion {
     private static long shakeStartNanos;
     private static long shakeDurationNanos;
     private static float shakeStrength;
+    private static boolean active;
 
     private IaijutsuCameraMotion() {
+    }
+
+    public static boolean isActive() {
+        return active;
     }
 
     public static void reset() {
@@ -42,6 +47,7 @@ public final class IaijutsuCameraMotion {
         shakeStartNanos = 0L;
         shakeDurationNanos = 0L;
         shakeStrength = 0.0F;
+        active = false;
     }
 
     public static void triggerClashKick(double sparkX, double sparkZ, boolean preciseOrPerfect, boolean perfect) {
@@ -76,6 +82,7 @@ public final class IaijutsuCameraMotion {
         }
 
         float scale = (float) userScale;
+        active = true;
         long now = System.nanoTime();
         if (lastNanoTime == 0L) {
             lastNanoTime = now;
@@ -109,6 +116,7 @@ public final class IaijutsuCameraMotion {
             return;
         }
         long now = System.nanoTime();
+        active = true;
         if (lastNanoTime == 0L) {
             lastNanoTime = now;
         }
@@ -138,10 +146,14 @@ public final class IaijutsuCameraMotion {
     }
 
     public static void apply(ViewportEvent.ComputeCameraAngles event) {
+        if (!active) {
+            return;
+        }
         if (pitchOffset == 0.0F && yawOffset == 0.0F && rollOffset == 0.0F
                 && pitchVel == 0.0F && yawVel == 0.0F && rollVel == 0.0F
                 && shakeDurationNanos == 0L) {
             lastNanoTime = 0L;
+            active = false;
             return;
         }
         Minecraft mc = Minecraft.getInstance();

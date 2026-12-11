@@ -22,6 +22,7 @@ public final class ClientUtils {
         default int getLovinsWrathWrath() { return 0; }
         default int getLovinsWrathCompleted() { return 0; }
         default boolean isIaijutsuEquipped() { return false; }
+        default boolean isNineCalamitiesLocalMainHandStack(net.minecraft.world.item.ItemStack stack) { return false; }
     }
 
     private static final ClientBridge NOOP = new ClientBridge() {};
@@ -79,5 +80,9 @@ public final class ClientUtils {
 
     public static boolean isIaijutsuEquipped() {
         return bridge().isIaijutsuEquipped();
+    }
+
+    public static boolean isNineCalamitiesLocalMainHandStack(net.minecraft.world.item.ItemStack stack) {
+        return bridge().isNineCalamitiesLocalMainHandStack(stack);
     }
 }

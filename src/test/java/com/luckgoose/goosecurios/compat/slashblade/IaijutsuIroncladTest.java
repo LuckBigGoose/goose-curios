@@ -9,6 +9,7 @@ import com.luckgoose.goosecurios.compat.slashblade.IaijutsuIroncladState.PlayerD
 import com.luckgoose.goosecurios.network.IaijutsuFxPacket;
 import com.luckgoose.goosecurios.network.IaijutsuGuardInputPacket;
 import com.luckgoose.goosecurios.network.IaijutsuSettingsUpdatePacket;
+import com.luckgoose.goosecurios.network.CurioConfigSyncPacket;
 import com.luckgoose.goosecurios.network.IaijutsuSyncPacket;
 import io.netty.buffer.Unpooled;
 import mods.flammpfeil.slashblade.capability.concentrationrank.ConcentrationRank;
@@ -29,11 +30,13 @@ import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.damagesource.DamageTypes;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.timers.TimerQueue;
 import net.minecraftforge.eventbus.api.EventPriority;
 import net.minecraftforge.eventbus.api.IEventBus;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 
@@ -55,6 +58,12 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class IaijutsuIroncladTest {
 
+    @BeforeAll
+    static void bootstrapMinecraft() {
+        net.minecraft.SharedConstants.tryDetectVersion();
+        net.minecraft.server.Bootstrap.bootStrap();
+    }
+
     private final Params params = Params.defaults();
 
     @AfterEach
@@ -63,36 +72,63 @@ class IaijutsuIroncladTest {
     }
 
     @Test
-    void sheathedStateGrants5PercentSpeedPerStackUpTo10StacksAndRaisesRankContinuously() {
+    void sheathedAutoPressureCapsAt6WithoutSpeedBonusWhileParryOverchargesTo10AndRaisesRankContinuously() {
         PlayerData data = new PlayerData();
         assertEquals(0.0D, IaijutsuIroncladState.computeSheathedSpeedBonus(data, params), 1.0E-6D);
+        assertEquals(6, params.computeEffectivePerfectWindowTicks(0));
+        assertEquals(11, params.computeEffectivePreciseWindowTicks(0));
 
+        // 纳刀 10 秒（200 tick）：自然回复封顶 3 层，移速加成为 0，精准格挡窗口延长至 17 tick，评分持续上涨
         int rankIn10s = 0;
         for (int t = 0; t < 200; t++) {
             rankIn10s += IaijutsuIroncladState.tick(data, true, params).rankPointsToGrant();
         }
-        assertEquals(10, data.stacks(params.maxPressureStacks()));
-        assertEquals(0.50D, IaijutsuIroncladState.computeSheathedSpeedBonus(data, params), 1.0E-6D);
+        assertEquals(3, data.stacks(params.maxPressureStacks()));
+        assertEquals(3.0D, data.pressure(), 1.0E-6D);
+        assertEquals(0.0D, IaijutsuIroncladState.computeSheathedSpeedBonus(data, params), 1.0E-6D);
+        assertEquals(6, params.computeEffectivePerfectWindowTicks(data.stacks(params.maxPressureStacks())));
+        assertEquals(17, params.computeEffectivePreciseWindowTicks(data.stacks(params.maxPressureStacks())));
         assertEquals(10 * params.rankPointsPerSecond(), rankIn10s);
 
-        // Rank continues climbing even after max 10 pressure stacks
+        // 达到 3 层自然上限后评分仍持续攀升，剑势不再自然增长
         int extraRank = 0;
         for (int t = 0; t < 40; t++) {
             extraRank += IaijutsuIroncladState.tick(data, true, params).rankPointsToGrant();
         }
+        assertEquals(3, data.stacks(params.maxPressureStacks()));
         assertEquals(2 * params.rankPointsPerSecond(), extraRank);
+
+        // 额外 2 层（4~5 层）需通过完美/精准格挡叠加（3 -> 4 -> 5），且纳刀保留已获取的额外层数不回退
+        assertTrue(IaijutsuIroncladState.tryStartGuard(data, 1L, params));
+        IaijutsuIroncladState.evaluateIncomingHit(data, true, true, params);
+        assertEquals(4, data.stacks(params.maxPressureStacks()));
+        assertEquals(8, params.computeEffectivePerfectWindowTicks(4));
+        assertEquals(19, params.computeEffectivePreciseWindowTicks(4));
+
+        // 3 秒反击窗过期回到 IDLE 后，继续纳刀 2 秒仍保持 4 层不掉层也不自动涨到 5 层
+        for (int t = 0; t < params.counterLeftClickWindowTicks() + 40; t++) {
+            IaijutsuIroncladState.tick(data, true, params);
+        }
+        assertEquals(Phase.IDLE, data.phase());
+        assertEquals(4, data.stacks(params.maxPressureStacks()));
+
+        assertTrue(IaijutsuIroncladState.tryStartGuard(data, 2L, params));
+        IaijutsuIroncladState.evaluateIncomingHit(data, true, true, params);
+        assertEquals(5, data.stacks(params.maxPressureStacks()));
+        assertEquals(10, params.computeEffectivePerfectWindowTicks(5));
+        assertEquals(21, params.computeEffectivePreciseWindowTicks(5));
     }
 
     @Test
     void threeTierGuardGrantsPressureAndRankAndScalesPerfectAndPreciseLeftClickSa() {
-        // 1) Perfect Guard (0 ~ 0.35s = 7t): 0 stacks -> gains +2 stacks & SSS 3s hold, 100% immunity; Left-Click -> 3.0x Perfect SA +60% speed
+        // 1) Perfect Guard (0 ~ 0.30s = 6t): 0 stacks -> gains +1 stack & SSS 3s hold, 100% immunity; Left-Click -> 3.0x Perfect SA +60% speed
         PlayerData perfData = new PlayerData();
         assertTrue(IaijutsuIroncladState.tryStartGuard(perfData, 1L, params));
-        IaijutsuIroncladState.tick(perfData, true, params); // elapsed = 1 < 7
+        IaijutsuIroncladState.tick(perfData, true, params); // elapsed = 1 < 6
         var perfOut = IaijutsuIroncladState.evaluateIncomingHit(perfData, true, true, params);
         assertEquals(GuardGrade.PERFECT_GUARD, perfOut.grade());
         assertEquals(0.0D, perfOut.incomingDamageMultiplier(), 1.0E-6D);
-        assertEquals(2, perfData.stacks(params.maxPressureStacks()));
+        assertEquals(1, perfData.stacks(params.maxPressureStacks()));
         assertEquals(params.perfectGuardRankHoldTicks(), perfOut.rankHoldTicksGranted());
         assertEquals(params.perfectGuardRankHoldTicks(), perfData.rankHoldTicksRemaining());
         assertEquals(Phase.COUNTER_READY, perfData.phase());
@@ -105,7 +141,7 @@ class IaijutsuIroncladTest {
         assertEquals(0.60D, perfLeft.saSpeedBonus(), 1.0E-6D);
         assertEquals(0.0D, perfData.pressure(), 1.0E-6D);
 
-        // 2) Precise Guard (0.35 ~ 0.60s = [7, 12)): 2 stacks -> gains +2 stacks (4) & SS 3s hold, 80% reduction (0.20x); Left-Click -> 3.0x SA +40% speed
+        // 2) Precise Guard (0.30 ~ 0.55s + bonus): 2 stacks -> gains +1 stack (3) & SS 3s hold, 80% reduction (0.20x); Left-Click -> 4.0x SA +40% speed
         PlayerData precData = new PlayerData();
         for (int t = 0; t < 40; t++) {
             IaijutsuIroncladState.tick(precData, true, params);
@@ -113,12 +149,12 @@ class IaijutsuIroncladTest {
         assertEquals(2, precData.stacks(params.maxPressureStacks()));
         assertTrue(IaijutsuIroncladState.tryStartGuard(precData, 2L, params));
         for (int t = 0; t < params.perfectWindowTicks(); t++) {
-            IaijutsuIroncladState.tick(precData, true, params); // elapsed = 7, in [7, 12)
+            IaijutsuIroncladState.tick(precData, true, params); // elapsed = 6, in [6, effectivePrecise)
         }
         var precOut = IaijutsuIroncladState.evaluateIncomingHit(precData, true, true, params);
         assertEquals(GuardGrade.PRECISE_GUARD, precOut.grade());
         assertEquals(0.20D, precOut.incomingDamageMultiplier(), 1.0E-6D);
-        assertEquals(4, precData.stacks(params.maxPressureStacks()));
+        assertEquals(3, precData.stacks(params.maxPressureStacks()));
         assertEquals(params.preciseGuardRankHoldTicks(), precOut.rankHoldTicksGranted());
         assertEquals(params.preciseGuardRankHoldTicks(), precData.rankHoldTicksRemaining());
         assertTrue(precData.hurtSoundMuteTicks() > 0);
@@ -126,7 +162,7 @@ class IaijutsuIroncladTest {
         var precLeft = IaijutsuIroncladState.triggerLeftClickCounter(precData, params);
         assertTrue(precLeft.triggered());
         assertFalse(precLeft.perfectSaFreeAndCrit());
-        assertEquals(3.0D, precLeft.multiplier(), 1.0E-6D);
+        assertEquals(4.0D, precLeft.multiplier(), 1.0E-6D);
         assertEquals(0.40D, precLeft.saSpeedBonus(), 1.0E-6D);
         assertEquals(0.0D, precData.pressure(), 1.0E-6D);
 
@@ -151,24 +187,28 @@ class IaijutsuIroncladTest {
         for (int t = 0; t < 200; t++) {
             IaijutsuIroncladState.tick(data, true, params);
         }
-        assertEquals(10, data.stacks(params.maxPressureStacks()));
+        assertEquals(3, data.stacks(params.maxPressureStacks()));
 
-        // 1st Perfect Guard -> 11.0x (chain = 0)
+        // 1st Perfect Guard: 3 -> 4 stacks, chain = 0 -> 1 + 4*2.0 = 9.0x
         assertTrue(IaijutsuIroncladState.tryStartGuard(data, 1L, params));
-        IaijutsuIroncladState.evaluateIncomingHit(data, true, true, params);
+        var firstOut = IaijutsuIroncladState.evaluateIncomingHit(data, true, true, params);
+        assertEquals(4, data.stacks(params.maxPressureStacks()));
         assertEquals(0, data.activeChainBonusCount());
+        assertEquals(9.0D, firstOut.previewCounterMultiplier(), 1.0E-6D);
 
-        // Re-guard consumes current counter chance -> 2nd Perfect Guard -> chain = 1 (+120% -> x2.2): 11.0 * 2.2 = 24.2x
+        // Re-guard consumes current counter chance -> 2nd Perfect Guard: 4 -> 5 stacks, chain = 1 (+150% -> x2.5): 11.0 * 2.5 = 27.5x
         assertTrue(IaijutsuIroncladState.tryStartGuard(data, 2L, params));
         assertEquals(0, data.counterWindowTicksRemaining());
         assertEquals(1, data.pendingChainBonusCount());
         var secondOut = IaijutsuIroncladState.evaluateIncomingHit(data, true, true, params);
+        assertEquals(5, data.stacks(params.maxPressureStacks()));
         assertEquals(1, data.activeChainBonusCount());
-        assertEquals(24.2D, secondOut.previewCounterMultiplier(), 1.0E-6D);
+        assertEquals(27.5D, secondOut.previewCounterMultiplier(), 1.0E-6D);
 
-        // Re-guard again -> 3rd Precise Guard -> chain = 2 (+240% -> x3.4): (1 + 10*0.5) * (1 + 2*1.2) = 6.0 * 3.4 = 20.4x
+        // Re-guard again -> 3rd Precise Guard -> chain = 2 (+300% -> x4.0): (1 + 5*1.0) * (1 + 2*1.5) = 6.0 * 4.0 = 24.0x
         assertTrue(IaijutsuIroncladState.tryStartGuard(data, 3L, params));
-        for (int t = 0; t < params.perfectWindowTicks(); t++) {
+        int effPerfectAt5 = params.computeEffectivePerfectWindowTicks(data.stacks(params.maxPressureStacks()));
+        for (int t = 0; t < effPerfectAt5; t++) {
             IaijutsuIroncladState.tick(data, true, params);
         }
         IaijutsuIroncladState.evaluateIncomingHit(data, true, true, params);
@@ -176,15 +216,16 @@ class IaijutsuIroncladTest {
 
         var cashIn = IaijutsuIroncladState.triggerLeftClickCounter(data, params);
         assertTrue(cashIn.triggered());
-        assertEquals(20.4D, cashIn.multiplier(), 1.0E-6D);
+        assertEquals(24.0D, cashIn.multiplier(), 1.0E-6D);
         assertEquals(0.0D, data.pressure(), 1.0E-6D);
 
-        // Falling into Normal Guard (after Y seconds) clears stacked chain bonus
+        // Falling into Normal Guard (after effective precise window) clears stacked chain bonus
         assertTrue(IaijutsuIroncladState.tryStartGuard(data, 4L, params));
         IaijutsuIroncladState.evaluateIncomingHit(data, true, true, params); // Perfect #1
         assertTrue(IaijutsuIroncladState.tryStartGuard(data, 5L, params)); // stakes pendingChain = 1
-        for (int t = 0; t < params.preciseWindowTicks(); t++) {
-            IaijutsuIroncladState.tick(data, true, params); // hold past Y into Normal Guard
+        int effPreciseAfter1 = params.computeEffectivePreciseWindowTicks(data.stacks(params.maxPressureStacks()));
+        for (int t = 0; t < effPreciseAfter1; t++) {
+            IaijutsuIroncladState.tick(data, true, params); // hold past effective Y into Normal Guard
         }
         IaijutsuIroncladState.evaluateIncomingHit(data, true, true, params);
         assertEquals(0, data.activeChainBonusCount());
@@ -197,11 +238,12 @@ class IaijutsuIroncladTest {
         for (int t = 0; t < 80; t++) {
             IaijutsuIroncladState.tick(data, true, params);
         }
-        assertEquals(4, data.stacks(params.maxPressureStacks()));
+        assertEquals(3, data.stacks(params.maxPressureStacks()));
 
         // Hold into Normal Guard and take N-1 (1) hit -> release & re-guard refreshes hit counter!
         assertTrue(IaijutsuIroncladState.tryStartGuard(data, 1L, params));
-        for (int t = 0; t < params.preciseWindowTicks(); t++) {
+        int effPreciseAt3 = params.computeEffectivePreciseWindowTicks(data.stacks(params.maxPressureStacks()));
+        for (int t = 0; t < effPreciseAt3; t++) {
             IaijutsuIroncladState.tick(data, true, params);
         }
         assertFalse(IaijutsuIroncladState.evaluateIncomingHit(data, true, true, params).brokeIntoStagger());
@@ -211,14 +253,14 @@ class IaijutsuIroncladTest {
         IaijutsuIroncladState.releaseGuard(data, params);
         assertEquals(Phase.IDLE, data.phase());
         assertEquals(0, data.normalBlockHitsThisStance());
-        assertEquals(4, data.stacks(params.maxPressureStacks()), "Releasing guard does not penalize pressure");
+        assertEquals(3, data.stacks(params.maxPressureStacks()), "Releasing guard does not penalize pressure");
         for (int t = 0; t < params.emptyReleaseCooldownTicks(); t++) {
             IaijutsuIroncladState.tick(data, true, params);
         }
 
         // Now hold Normal Guard for all N = 2 hits without releasing -> breaks into 2.0s (40t) Stagger & clears pressure!
         assertTrue(IaijutsuIroncladState.tryStartGuard(data, 2L, params));
-        for (int t = 0; t < params.preciseWindowTicks(); t++) {
+        for (int t = 0; t < effPreciseAt3; t++) {
             IaijutsuIroncladState.tick(data, true, params);
         }
         assertFalse(IaijutsuIroncladState.evaluateIncomingHit(data, true, true, params).brokeIntoStagger()); // hit 1
@@ -328,7 +370,7 @@ class IaijutsuIroncladTest {
         var hit1 = IaijutsuIroncladState.evaluateIncomingHit(data, true, true, voidBlossom, 100L, stream1, params);
         assertEquals(GuardGrade.PERFECT_GUARD, hit1.grade());
         assertFalse(hit1.followUpAutoParry());
-        assertEquals(2, data.stacks(params.maxPressureStacks()));
+        assertEquals(1, data.stacks(params.maxPressureStacks()));
         assertEquals(0, data.activeChainBonusCount());
 
         // t=101 玩家试图立刻狂点右键刷连完美：进入架刀但不会抹除 0.25s 保护，也不会让同源极速连击白嫖完美
@@ -342,7 +384,7 @@ class IaijutsuIroncladTest {
         var hit2 = IaijutsuIroncladState.evaluateIncomingHit(data, true, true, voidBlossom, 102L, stream2, params);
         assertTrue(hit2.followUpAutoParry());
         assertEquals(0, hit2.newlyGainedStacks());
-        assertEquals(2, data.stacks(params.maxPressureStacks()), "Same-source rapid hit must not farm pressure");
+        assertEquals(1, data.stacks(params.maxPressureStacks()), "Same-source rapid hit must not farm pressure");
         assertEquals(0, data.activeChainBonusCount(), "Same-source rapid hit must not farm chain bonus");
 
         // t=104 同源第 3 击（18t 内达到 3 个不同 tick）：激活高频持续流压制！此时仍在最后 1t 逃脱保护内
@@ -352,7 +394,7 @@ class IaijutsuIroncladTest {
         assertTrue(stream3, "3 distinct hit ticks within 18 ticks must flag continuous stream");
         var hit3 = IaijutsuIroncladState.evaluateIncomingHit(data, true, true, voidBlossom, 104L, stream3, params);
         assertTrue(hit3.followUpAutoParry());
-        assertEquals(2, data.stacks(params.maxPressureStacks()));
+        assertEquals(1, data.stacks(params.maxPressureStacks()));
 
         // t=106 保护期归零，玩家仍站在持续伤害里硬架：强制降级为普通格挡，连吃 2 下破防失衡！
         IaijutsuIroncladState.tick(data, true, params); // followUp 1 -> 0
@@ -439,7 +481,7 @@ class IaijutsuIroncladTest {
         }
         assertTrue(IaijutsuIroncladState.tryStartGuard(data, 10L, params));
         IaijutsuIroncladState.evaluateIncomingHit(data, true, true, params);
-        assertEquals(6, data.stacks(params.maxPressureStacks()));
+        assertEquals(4, data.stacks(params.maxPressureStacks()));
         assertEquals(Phase.COUNTER_READY, data.phase());
 
         var snap = IaijutsuIroncladState.snapshotCounter(data);
@@ -450,7 +492,7 @@ class IaijutsuIroncladTest {
 
         IaijutsuIroncladState.rollbackTriggeredSa(data, snap);
         assertEquals(Phase.COUNTER_READY, data.phase());
-        assertEquals(6, data.stacks(params.maxPressureStacks()));
+        assertEquals(4, data.stacks(params.maxPressureStacks()));
         assertEquals(GuardGrade.PERFECT_GUARD, data.primedCounterGrade());
         assertEquals(11L, data.activeInputId(), "Rollback must keep monotonic activeInputId so client sync does not drop later expiry packets");
         assertFalse(data.isExecutingSaAuthorized());
@@ -965,6 +1007,17 @@ class IaijutsuIroncladTest {
             return null;
         }).when(mockBus).addListener(
                 Mockito.any(EventPriority.class), Mockito.anyBoolean(), Mockito.any(Class.class), Mockito.any(Consumer.class));
+        Mockito.doAnswer(inv -> {
+            Object target = inv.getArgument(0);
+            Class<?> cls = target instanceof Class<?> c ? c : target.getClass();
+            for (Method m : cls.getDeclaredMethods()) {
+                if (m.isAnnotationPresent(net.minecraftforge.eventbus.api.SubscribeEvent.class)
+                        && m.getParameterCount() == 1) {
+                    registeredEventTypes.add(m.getParameterTypes()[0].getName());
+                }
+            }
+            return null;
+        }).when(mockBus).register(Mockito.any());
 
         Method registerEvents = bridgeCls.getDeclaredMethod("registerEvents", IEventBus.class);
         registerEvents.setAccessible(true);
@@ -1321,5 +1374,398 @@ class IaijutsuIroncladTest {
         } finally {
             SlashBladeIaijutsuBridge.clearAll();
         }
+    }
+
+    @Test
+    void holdAutoGuardPreservesGradeResetsCounterWindowWithoutStackOrChainAndExpiresWithCounter() {
+        String beamSource = "mob:laser-boss";
+
+        // 1. 完美格挡按住右键持续自动续挡：保持完美等级（0 伤 + 弹反投射物）、重置 3s 反击时间、不加剑势、不提倍率、免疫高频流降级
+        PlayerData perfectData = new PlayerData();
+        assertTrue(IaijutsuIroncladState.tryStartGuard(perfectData, 1L, params));
+        var firstPerfect = IaijutsuIroncladState.evaluateIncomingHit(
+                perfectData, true, true, beamSource, 100L, false, AutoGuardMode.NONE, true, params);
+        assertEquals(GuardGrade.PERFECT_GUARD, firstPerfect.grade());
+        assertFalse(firstPerfect.holdAutoGuard());
+        assertEquals(params.guardPressureGain(), firstPerfect.newlyGainedStacks());
+        assertTrue(perfectData.isHoldAutoGuardActive());
+        assertTrue(perfectData.isInGuardStance());
+        int stacksAfterFirst = perfectData.stacks(params.maxPressureStacks());
+
+        for (int t = 0; t < 30; t++) {
+            IaijutsuIroncladState.tick(perfectData, true, params);
+        }
+        assertEquals(params.counterLeftClickWindowTicks() - 30, perfectData.counterWindowTicksRemaining());
+        assertTrue(perfectData.isHoldAutoGuardActive());
+        // 即使处于同源高频持续流压制下，按住续挡仍保持完美格挡与投射物弹反
+        assertTrue(IaijutsuIroncladState.willReflectIncomingProjectile(
+                perfectData, true, true, beamSource, 130L, true, AutoGuardMode.NONE, params));
+        var holdPerfect = IaijutsuIroncladState.evaluateIncomingHit(
+                perfectData, true, true, beamSource, 130L, true, AutoGuardMode.NONE, true, params);
+        assertEquals(GuardGrade.PERFECT_GUARD, holdPerfect.grade());
+        assertTrue(holdPerfect.holdAutoGuard());
+        assertTrue(holdPerfect.followUpAutoParry());
+        assertEquals(0, holdPerfect.newlyGainedStacks(), "Hold auto-guard must not grant extra +2 stacks");
+        assertEquals(stacksAfterFirst, perfectData.stacks(params.maxPressureStacks()));
+        assertEquals(0, holdPerfect.chainBonusCount(), "Hold auto-guard must not increment chain multiplier");
+        assertEquals(0, perfectData.activeChainBonusCount());
+        assertEquals(0.0D, holdPerfect.incomingDamageMultiplier(), 1.0E-6D);
+        assertEquals(params.counterLeftClickWindowTicks(), perfectData.counterWindowTicksRemaining(),
+                "Hold auto-guard must reset counter window ticks to full");
+
+        // 反击时间自然耗尽后自动续挡同步终止（防止长时间按住右键无限无敌）
+        for (int t = 0; t < params.counterLeftClickWindowTicks(); t++) {
+            IaijutsuIroncladState.tick(perfectData, true, params);
+        }
+        assertEquals(Phase.IDLE, perfectData.phase());
+        assertFalse(perfectData.guardInputHeld());
+        assertFalse(perfectData.isHoldAutoGuardActive());
+        assertFalse(perfectData.isInGuardStance());
+
+        // 2. 精准格挡按住右键持续自动续挡：保持精准等级（80% 减伤、不弹反投射物、静音受击）、重置反击时间、不加剑势/倍率、免疫高频流降级
+        PlayerData preciseData = new PlayerData();
+        assertTrue(IaijutsuIroncladState.tryStartGuard(preciseData, 2L, params));
+        for (int t = 0; t < params.perfectWindowTicks(); t++) {
+            IaijutsuIroncladState.tick(preciseData, true, params);
+        }
+        var firstPrecise = IaijutsuIroncladState.evaluateIncomingHit(
+                preciseData, true, true, beamSource, 200L, false, AutoGuardMode.NONE, true, params);
+        assertEquals(GuardGrade.PRECISE_GUARD, firstPrecise.grade());
+        assertTrue(preciseData.isHoldAutoGuardActive());
+        assertFalse(IaijutsuIroncladState.willReflectIncomingProjectile(
+                preciseData, true, true, beamSource, 201L, false, AutoGuardMode.NONE, params),
+                "Precise hold auto-guard must never reflect projectiles even inside follow-up safety window");
+
+        for (int t = 0; t < 25; t++) {
+            IaijutsuIroncladState.tick(preciseData, true, params);
+        }
+        var holdPrecise = IaijutsuIroncladState.evaluateIncomingHit(
+                preciseData, true, true, beamSource, 225L, true, AutoGuardMode.NONE, true, params);
+        assertEquals(GuardGrade.PRECISE_GUARD, holdPrecise.grade());
+        assertTrue(holdPrecise.holdAutoGuard());
+        assertTrue(holdPrecise.followUpAutoParry());
+        assertEquals(0, holdPrecise.newlyGainedStacks());
+        assertEquals(0, holdPrecise.chainBonusCount());
+        assertEquals(1.0D - params.preciseDamageReduction(), holdPrecise.incomingDamageMultiplier(), 1.0E-6D);
+        assertEquals(params.counterLeftClickWindowTicks(), preciseData.counterWindowTicksRemaining());
+        assertEquals(3, preciseData.hurtSoundMuteTicks());
+
+        // 3. 松开右键退出持续续挡：保留剩余反击窗口、无空架冷却，之后再次按右键可正常叠续防倍率
+        IaijutsuIroncladState.releaseGuard(preciseData, 3L, params);
+        assertFalse(preciseData.guardInputHeld());
+        assertFalse(preciseData.isHoldAutoGuardActive());
+        assertFalse(preciseData.isInGuardStance());
+        assertEquals(Phase.COUNTER_READY, preciseData.phase());
+        assertEquals(params.counterLeftClickWindowTicks(), preciseData.counterWindowTicksRemaining());
+        assertEquals(0, preciseData.guardCooldownTicks());
+
+        assertTrue(IaijutsuIroncladState.tryStartGuard(preciseData, 4L, params));
+        var chained = IaijutsuIroncladState.evaluateIncomingHit(
+                preciseData, true, true, "mob:other", 260L, false, AutoGuardMode.NONE, true, params);
+        assertEquals(GuardGrade.PERFECT_GUARD, chained.grade());
+        assertEquals(1, chained.chainBonusCount(), "Releasing and re-guarding must still build chain multiplier");
+
+        // 4. 按住续挡期间被背击：打破续挡与反击窗，承受 +50% 未格挡伤害并清空全部剑势（每层减免 5%）
+        int stacksBeforeBackHit = preciseData.stacks(params.maxPressureStacks());
+        var backHit = IaijutsuIroncladState.evaluateIncomingHit(
+                preciseData, true, false, "mob:flanker", 270L, false, AutoGuardMode.NONE, true, params);
+        assertEquals(GuardGrade.NONE, backHit.grade());
+        assertEquals(stacksBeforeBackHit, backHit.clearedPressureStacks());
+        assertEquals(0.0D, preciseData.pressure(), 1.0E-6D);
+        assertEquals(IaijutsuIroncladState.computeUnguardedIncomingMultiplier(stacksBeforeBackHit, params),
+                backHit.incomingDamageMultiplier(), 1.0E-6D);
+        assertEquals(Phase.IDLE, preciseData.phase());
+        assertFalse(preciseData.isInGuardStance());
+
+        // 5. 按住续挡期间直接左键反击：立刻退出架势并发动反击 SA
+        PlayerData counterData = new PlayerData();
+        assertTrue(IaijutsuIroncladState.tryStartGuard(counterData, 5L, params));
+        IaijutsuIroncladState.evaluateIncomingHit(
+                counterData, true, true, "mob:a", 300L, false, AutoGuardMode.NONE, true, params);
+        assertTrue(counterData.isHoldAutoGuardActive());
+        IaijutsuSyncPacket encoded = IaijutsuSyncPacket.fromState(true, true, counterData, params);
+        assertTrue(encoded.holdAutoGuard());
+        FriendlyByteBuf buf = new FriendlyByteBuf(Unpooled.buffer());
+        IaijutsuSyncPacket.encode(encoded, buf);
+        IaijutsuSyncPacket decoded = IaijutsuSyncPacket.decode(buf);
+        assertTrue(decoded.holdAutoGuard());
+
+        var counterOut = IaijutsuIroncladState.triggerLeftClickCounter(counterData, 6L, params);
+        assertTrue(counterOut.triggered());
+        assertFalse(counterData.guardInputHeld());
+        assertFalse(counterData.isInGuardStance());
+
+        // 6. 外部 AI（如女仆，allowHoldAutoGuard = false）：弹反成功后维持默认松手行为
+        PlayerData maidData = new PlayerData();
+        assertTrue(IaijutsuIroncladState.tryStartGuard(maidData, 7L, params));
+        var maidParry = IaijutsuIroncladState.evaluateIncomingHit(
+                maidData, true, true, "mob:a", 400L, false, AutoGuardMode.NONE, false, params);
+        assertEquals(GuardGrade.PERFECT_GUARD, maidParry.grade());
+        assertFalse(maidData.guardInputHeld());
+        assertFalse(maidData.isHoldAutoGuardActive());
+        assertFalse(maidData.isInGuardStance());
+    }
+
+    @Test
+    void tieredGuardWindowsClearPressureMitigationConfigSyncAndTooltipsMatchSpec() {
+        Params d = Params.defaults();
+
+        // 1. 默认初始窗口：完美 0.30s (6t)、精准 0.30~0.55s (11t)；自然上限 3 层，额外上限 2 层（总上限 5 层）
+        assertEquals(6, d.perfectWindowTicks());
+        assertEquals(11, d.preciseWindowTicks());
+        assertEquals(3, d.effectiveAutoPressureCap());
+        assertEquals(2, d.effectiveExtraPressureCap());
+        assertEquals(5, d.maxPressureStacks());
+        assertEquals(1, d.guardPressureGain());
+        assertEquals(2.00D, d.perfectDamageBonusPerStack(), 1.0E-6D);
+        assertEquals(1.00D, d.preciseDamageBonusPerStack(), 1.0E-6D);
+        assertEquals(1.50D, d.chainDamageBonusPerSuccess(), 1.0E-6D);
+        assertEquals(0.10D, d.unguardedPressureDamageReductionPerStack(), 1.0E-6D);
+
+        // 2. 分段延长公式：自然剑势每 1 层只加精准窗 +2t (0.10s)，额外剑势每 1 层加完美窗 +2t (0.10s，精准窗顺延不被挤占)
+        assertEquals(6, d.computeEffectivePerfectWindowTicks(0));
+        assertEquals(11, d.computeEffectivePreciseWindowTicks(0));
+        // 自然 1 层：精准延至 13t (0.65s)
+        assertEquals(6, d.computeEffectivePerfectWindowTicks(1));
+        assertEquals(13, d.computeEffectivePreciseWindowTicks(1));
+        // 自然满 3 层：完美仍为 6t (0.30s)，精准延长至 17t (0.85s)
+        assertEquals(6, d.computeEffectivePerfectWindowTicks(3));
+        assertEquals(17, d.computeEffectivePreciseWindowTicks(3));
+        // 额外 1 层（总 4 层）：完美延长至 8t (0.40s)，精准顺延至 19t (0.95s)
+        assertEquals(8, d.computeEffectivePerfectWindowTicks(4));
+        assertEquals(19, d.computeEffectivePreciseWindowTicks(4));
+        // 额外满 2 层（总 5 层）：完美延长至 10t (0.50s)，精准顺延至 21t (1.05s)
+        assertEquals(10, d.computeEffectivePerfectWindowTicks(5));
+        assertEquals(21, d.computeEffectivePreciseWindowTicks(5));
+
+        // 3. 实战受击窗口边界校验（3 层自然满时第 6 tick 为精准而非完美，第 16 tick 仍为精准；5 层满势时第 9 tick 为完美，第 20 tick 为精准，第 21 tick 为普通）
+        PlayerData p3 = new PlayerData();
+        p3.pressure = 3.0D;
+        assertTrue(IaijutsuIroncladState.tryStartGuard(p3, 1L, d));
+        for (int i = 0; i < 6; i++) IaijutsuIroncladState.tick(p3, true, d);
+        var hitAt6 = IaijutsuIroncladState.evaluateIncomingHit(p3, true, true, "mob:1", 10L, false, d);
+        assertEquals(GuardGrade.PRECISE_GUARD, hitAt6.grade());
+
+        PlayerData p3Late = new PlayerData();
+        p3Late.pressure = 3.0D;
+        assertTrue(IaijutsuIroncladState.tryStartGuard(p3Late, 2L, d));
+        for (int i = 0; i < 16; i++) IaijutsuIroncladState.tick(p3Late, true, d);
+        var hitAt16 = IaijutsuIroncladState.evaluateIncomingHit(p3Late, true, true, "mob:1", 20L, false, d);
+        assertEquals(GuardGrade.PRECISE_GUARD, hitAt16.grade());
+
+        PlayerData p5 = new PlayerData();
+        p5.pressure = 5.0D;
+        assertTrue(IaijutsuIroncladState.tryStartGuard(p5, 3L, d));
+        for (int i = 0; i < 9; i++) IaijutsuIroncladState.tick(p5, true, d);
+        var hit5Perf = IaijutsuIroncladState.evaluateIncomingHit(p5, true, true, "mob:1", 30L, false, d);
+        assertEquals(GuardGrade.PERFECT_GUARD, hit5Perf.grade());
+
+        PlayerData p5Prec = new PlayerData();
+        p5Prec.pressure = 5.0D;
+        assertTrue(IaijutsuIroncladState.tryStartGuard(p5Prec, 4L, d));
+        for (int i = 0; i < 20; i++) IaijutsuIroncladState.tick(p5Prec, true, d);
+        var hit5Prec = IaijutsuIroncladState.evaluateIncomingHit(p5Prec, true, true, "mob:1", 40L, false, d);
+        assertEquals(GuardGrade.PRECISE_GUARD, hit5Prec.grade());
+
+        PlayerData p5Norm = new PlayerData();
+        p5Norm.pressure = 5.0D;
+        assertTrue(IaijutsuIroncladState.tryStartGuard(p5Norm, 5L, d));
+        for (int i = 0; i < 21; i++) IaijutsuIroncladState.tick(p5Norm, true, d);
+        var hit5Norm = IaijutsuIroncladState.evaluateIncomingHit(p5Norm, true, true, "mob:1", 50L, false, d);
+        assertEquals(GuardGrade.NORMAL_GUARD, hit5Norm.grade());
+
+        // 4. 持刀未格挡 / 架刀遭背袭：清空全部剑势并按层独立减伤（每层 10%）
+        PlayerData unguarded0 = new PlayerData();
+        var ug0 = IaijutsuIroncladState.evaluateIncomingHit(unguarded0, true, true, "mob:2", 60L, false, d);
+        assertEquals(GuardGrade.NONE, ug0.grade());
+        assertEquals(0, ug0.clearedPressureStacks());
+        assertEquals(1.50D, ug0.incomingDamageMultiplier(), 1.0E-4D);
+
+        PlayerData unguarded3 = new PlayerData();
+        unguarded3.pressure = 3.4D;
+        var ug3 = IaijutsuIroncladState.evaluateIncomingHit(unguarded3, true, true, "mob:2", 70L, false, d);
+        assertEquals(3, ug3.clearedPressureStacks());
+        assertEquals(0.0D, unguarded3.pressure(), 1.0E-6D);
+        assertEquals(1.50D * 0.70D, ug3.incomingDamageMultiplier(), 1.0E-4D);
+
+        PlayerData backHit5 = new PlayerData();
+        backHit5.pressure = 5.0D;
+        assertTrue(IaijutsuIroncladState.tryStartGuard(backHit5, 6L, d));
+        var bh5 = IaijutsuIroncladState.evaluateIncomingHit(backHit5, true, false, "mob:2", 80L, false, d);
+        assertEquals(GuardGrade.NONE, bh5.grade());
+        assertEquals(5, bh5.clearedPressureStacks());
+        assertEquals(0.0D, backHit5.pressure(), 1.0E-6D);
+        assertEquals(1.50D * 0.50D, bh5.incomingDamageMultiplier(), 1.0E-4D);
+
+        // 5. CurioConfigSyncPacket 完整同步全部可配置窗口与清势减伤参数
+        Params custom = new Params(
+                d.pressurePerSecond(), d.guardPressureGain(), d.maxPressureStacks(), d.sheathedSpeedPerStack(),
+                d.rankPointsPerSecond(), d.perfectGuardRankHoldTicks(), d.preciseGuardRankHoldTicks(),
+                d.aggroRadius(), d.aggroIntervalTicks(), d.guardMoveSpeedMultiplier(), d.guardFacingAngleDegrees(),
+                d.perfectWindowTicks(), d.preciseWindowTicks(), d.followUpSafetyTicks(),
+                d.emptyReleaseCooldownTicks(), d.perfectParryStunTicks(), d.preciseParryStunTicks(),
+                d.sameSourceParryMinIntervalTicks(), d.continuousStreamSuppressTicks(),
+                d.preciseDamageReduction(), d.normalDamageReduction(), d.normalGuardMaxHits(),
+                d.counterLeftClickWindowTicks(), d.perfectDamageBonusPerStack(), d.preciseDamageBonusPerStack(),
+                d.perfectCounterSaSpeedBonus(), d.preciseCounterSaSpeedBonus(),
+                d.chainDamageBonusPerSuccess(), d.maxChainBonusCount(), d.counterSaBuffTicks(),
+                d.staggerDurationTicks(), d.staggerExtraDamage(), d.unguardedExtraDamage(),
+                5, 3, 2, 1, 2, 0.08D);
+        FriendlyByteBuf cfgBuf = new FriendlyByteBuf(Unpooled.buffer());
+        CurioConfigSyncPacket.encode(new CurioConfigSyncPacket(custom, com.luckgoose.goosecurios.compat.playbook.PlaybookState.Params.defaults()), cfgBuf);
+        CurioConfigSyncPacket cfgDecoded = CurioConfigSyncPacket.decode(cfgBuf);
+        Params synced = cfgDecoded.iaijutsuParams();
+        assertEquals(5, synced.autoPressureMaxStacks());
+        assertEquals(3, synced.naturalPreciseWindowStepStacks());
+        assertEquals(2, synced.naturalPreciseWindowBonusTicks());
+        assertEquals(1, synced.extraPerfectWindowStepStacks());
+        assertEquals(2, synced.extraPerfectWindowBonusTicks());
+        assertEquals(0.08D, synced.unguardedPressureDamageReductionPerStack(), 1.0E-6D);
+
+        // 6. 物品详情提示：展示额外上限、分段拓窗说明与清势减伤子行；配置关闭时优雅切换/隐藏
+        List<Component> linesOn = new ArrayList<>();
+        com.luckgoose.goosecurios.item.IaijutsuIroncladItem.addDetailedTooltip(linesOn, d);
+        assertTrue(linesOn.stream().anyMatch(c -> c.getContents() instanceof net.minecraft.network.chat.contents.TranslatableContents tc
+                && "tooltip.goose_curios.iaijutsu_ironclad.ability.1.detail2".equals(tc.getKey())));
+        assertTrue(linesOn.stream().anyMatch(c -> c.getContents() instanceof net.minecraft.network.chat.contents.TranslatableContents tc
+                && "tooltip.goose_curios.iaijutsu_ironclad.ability.4.detail2_sub".equals(tc.getKey())));
+
+        Params bonusesOff = new Params(
+                d.pressurePerSecond(), d.guardPressureGain(), d.maxPressureStacks(), d.sheathedSpeedPerStack(),
+                d.rankPointsPerSecond(), d.perfectGuardRankHoldTicks(), d.preciseGuardRankHoldTicks(),
+                d.aggroRadius(), d.aggroIntervalTicks(), d.guardMoveSpeedMultiplier(), d.guardFacingAngleDegrees(),
+                d.perfectWindowTicks(), d.preciseWindowTicks(), d.followUpSafetyTicks(),
+                d.emptyReleaseCooldownTicks(), d.perfectParryStunTicks(), d.preciseParryStunTicks(),
+                d.sameSourceParryMinIntervalTicks(), d.continuousStreamSuppressTicks(),
+                d.preciseDamageReduction(), d.normalDamageReduction(), d.normalGuardMaxHits(),
+                d.counterLeftClickWindowTicks(), d.perfectDamageBonusPerStack(), d.preciseDamageBonusPerStack(),
+                d.perfectCounterSaSpeedBonus(), d.preciseCounterSaSpeedBonus(),
+                d.chainDamageBonusPerSuccess(), d.maxChainBonusCount(), d.counterSaBuffTicks(),
+                d.staggerDurationTicks(), d.staggerExtraDamage(), d.unguardedExtraDamage(),
+                6, 2, 0, 2, 0, 0.0D);
+        List<Component> linesOff = new ArrayList<>();
+        com.luckgoose.goosecurios.item.IaijutsuIroncladItem.addDetailedTooltip(linesOff, bonusesOff);
+        assertFalse(linesOff.stream().anyMatch(c -> c.getContents() instanceof net.minecraft.network.chat.contents.TranslatableContents tc
+                && "tooltip.goose_curios.iaijutsu_ironclad.ability.1.detail2".equals(tc.getKey())));
+        assertTrue(linesOff.stream().anyMatch(c -> c.getContents() instanceof net.minecraft.network.chat.contents.TranslatableContents tc
+                && "tooltip.goose_curios.iaijutsu_ironclad.ability.4.detail2_sub_clear_only".equals(tc.getKey())));
+
+        // 7. 对外活体快照（供 TLM 女仆等外部 AI 使用）同样上报分段动态生效格挡窗口与自然上限
+        assertEquals(5, IaijutsuLivingApi.StateSnapshot.INACTIVE.maxStacks());
+        assertEquals(6, IaijutsuLivingApi.StateSnapshot.INACTIVE.perfectWindowTicks());
+        assertEquals(11, IaijutsuLivingApi.StateSnapshot.INACTIVE.preciseWindowTicks());
+        assertEquals(3, IaijutsuLivingApi.getEffectiveAutoPressureCap());
+        IaijutsuPenetrationHandler.PenetrationPolicy defaultPolicy = IaijutsuPenetrationHandler.PenetrationPolicy.defaults();
+        PlayerData maidData = new PlayerData();
+        maidData.pressure = 0.0D;
+        IaijutsuLivingApi.StateSnapshot snap0 = IaijutsuLivingApi.buildStateSnapshot(maidData, d, defaultPolicy);
+        assertEquals(6, snap0.perfectWindowTicks());
+        assertEquals(11, snap0.preciseWindowTicks());
+
+        maidData.pressure = 3.0D;
+        IaijutsuLivingApi.StateSnapshot snap3 = IaijutsuLivingApi.buildStateSnapshot(maidData, d, defaultPolicy);
+        assertEquals(6, snap3.perfectWindowTicks());
+        assertEquals(17, snap3.preciseWindowTicks());
+
+        maidData.pressure = 5.0D;
+        IaijutsuLivingApi.StateSnapshot snap5 = IaijutsuLivingApi.buildStateSnapshot(maidData, d, defaultPolicy);
+        assertEquals(10, snap5.perfectWindowTicks());
+        assertEquals(21, snap5.preciseWindowTicks());
+
+        // 8. 投射物弹反预判同步遵循额外剑势延长后的完美格挡窗口
+        PlayerData projData = new PlayerData();
+        projData.pressure = 5.0D;
+        assertTrue(IaijutsuIroncladState.tryStartGuard(projData, 50L, d));
+        for (int t = 0; t < 9; t++) {
+            IaijutsuIroncladState.tick(projData, true, true, d);
+        }
+        assertEquals(9, projData.guardElapsedTicks());
+        assertTrue(IaijutsuIroncladState.willReflectIncomingProjectile(
+                projData, true, true, "arrow", 509L, false, AutoGuardMode.NONE, d));
+        projData.pressure = 3.0D;
+        assertFalse(IaijutsuIroncladState.willReflectIncomingProjectile(
+                projData, true, true, "arrow", 509L, false, AutoGuardMode.NONE, d));
+
+        // 9. 完美格挡清除所有负面 Buff（仅移除 HARMFUL，保留增益与中性效果），默认配置开启
+        assertTrue(Boolean.TRUE.equals(
+                com.luckgoose.goosecurios.config.IaijutsuIroncladConfig.PERFECT_GUARD_CLEARS_HARMFUL_EFFECTS.getDefault()));
+        List<net.minecraft.world.effect.MobEffectInstance> mixedEffects = List.of(
+                new net.minecraft.world.effect.MobEffectInstance(net.minecraft.world.effect.MobEffects.POISON, 200, 1),
+                new net.minecraft.world.effect.MobEffectInstance(net.minecraft.world.effect.MobEffects.WITHER, 120, 0),
+                new net.minecraft.world.effect.MobEffectInstance(net.minecraft.world.effect.MobEffects.MOVEMENT_SLOWDOWN, 100, 2),
+                new net.minecraft.world.effect.MobEffectInstance(net.minecraft.world.effect.MobEffects.WEAKNESS, 100, 0),
+                new net.minecraft.world.effect.MobEffectInstance(net.minecraft.world.effect.MobEffects.DARKNESS, 80, 0),
+                new net.minecraft.world.effect.MobEffectInstance(net.minecraft.world.effect.MobEffects.REGENERATION, 200, 1),
+                new net.minecraft.world.effect.MobEffectInstance(net.minecraft.world.effect.MobEffects.DAMAGE_BOOST, 200, 1),
+                new net.minecraft.world.effect.MobEffectInstance(net.minecraft.world.effect.MobEffects.GLOWING, 100, 0),
+                new net.minecraft.world.effect.MobEffectInstance(net.minecraft.world.effect.MobEffects.BAD_OMEN, 600, 0)
+        );
+        List<net.minecraft.world.effect.MobEffect> toClear = IaijutsuEventHandler.collectHarmfulEffects(mixedEffects);
+        assertEquals(5, toClear.size());
+        assertTrue(toClear.contains(net.minecraft.world.effect.MobEffects.POISON));
+        assertTrue(toClear.contains(net.minecraft.world.effect.MobEffects.WITHER));
+        assertTrue(toClear.contains(net.minecraft.world.effect.MobEffects.MOVEMENT_SLOWDOWN));
+        assertTrue(toClear.contains(net.minecraft.world.effect.MobEffects.WEAKNESS));
+        assertTrue(toClear.contains(net.minecraft.world.effect.MobEffects.DARKNESS));
+        assertFalse(toClear.contains(net.minecraft.world.effect.MobEffects.REGENERATION));
+        assertFalse(toClear.contains(net.minecraft.world.effect.MobEffects.DAMAGE_BOOST));
+        assertFalse(toClear.contains(net.minecraft.world.effect.MobEffects.GLOWING));
+        assertFalse(toClear.contains(net.minecraft.world.effect.MobEffects.BAD_OMEN));
+    }
+
+    @Test
+    void slashBladeCritRandomBoundClampAndDamageSafetyPreventBoundMustBePositiveAndOverflow() throws Exception {
+        // 1. 校验 EntityDrive 与 EntityAbstractSummonedSword Mixin 的暴击随机上界钳位：
+        //    负数（如附属扣减导致）与 int 溢出（Mth.ceil(> 2^31) == Integer.MIN_VALUE -> -1073741822）均钳位至 1（nextInt(1) 恒为 0）
+        Class<?> driveMixin = Class.forName("com.luckgoose.goosecurios.mixin.slashblade.SlashBladeDrivePenetrationMixin");
+        Method driveClamp = driveMixin.getDeclaredMethod("goose_curios$clampDriveCriticalRandomBound", int.class);
+        driveClamp.setAccessible(true);
+        Object driveInstance = Mockito.mock(driveMixin, Mockito.CALLS_REAL_METHODS);
+        assertEquals(1, driveClamp.invoke(driveInstance, 0));
+        assertEquals(1, driveClamp.invoke(driveInstance, -1));
+        assertEquals(1, driveClamp.invoke(driveInstance, -1073741822));
+        assertEquals(1, driveClamp.invoke(driveInstance, Integer.MIN_VALUE));
+        assertEquals(1, driveClamp.invoke(driveInstance, 1));
+        assertEquals(52, driveClamp.invoke(driveInstance, 52));
+        assertEquals(Integer.MAX_VALUE, driveClamp.invoke(driveInstance, Integer.MAX_VALUE));
+
+        Class<?> swordMixin = Class.forName("com.luckgoose.goosecurios.mixin.slashblade.SlashBladeSummonedSwordPenetrationMixin");
+        Method swordClamp = swordMixin.getDeclaredMethod("goose_curios$clampSummonedSwordCriticalRandomBound", int.class);
+        swordClamp.setAccessible(true);
+        Object swordInstance = Mockito.mock(swordMixin, Mockito.CALLS_REAL_METHODS);
+        assertEquals(1, swordClamp.invoke(swordInstance, 0));
+        assertEquals(1, swordClamp.invoke(swordInstance, -4));
+        assertEquals(1, swordClamp.invoke(swordInstance, -1073741822));
+        assertEquals(Integer.MAX_VALUE, swordClamp.invoke(swordInstance, Integer.MAX_VALUE));
+
+        // 2. 校验 SlashBladeIaijutsuBridge 原生必暴安全门槛：正常正伤开启原生暴击，负伤/非有限/超 1e9 跳过原生 setIsCritical
+        assertTrue(SlashBladeIaijutsuBridge.isSafeForNativeSummonedSwordCrit(0.0D));
+        assertTrue(SlashBladeIaijutsuBridge.isSafeForNativeSummonedSwordCrit(1.5D));
+        assertTrue(SlashBladeIaijutsuBridge.isSafeForNativeSummonedSwordCrit(999_999_999.0D));
+        assertFalse(SlashBladeIaijutsuBridge.isSafeForNativeSummonedSwordCrit(-0.01D));
+        assertFalse(SlashBladeIaijutsuBridge.isSafeForNativeSummonedSwordCrit(-10.0D));
+        assertFalse(SlashBladeIaijutsuBridge.isSafeForNativeSummonedSwordCrit(Double.NaN));
+        assertFalse(SlashBladeIaijutsuBridge.isSafeForNativeSummonedSwordCrit(Double.POSITIVE_INFINITY));
+        assertFalse(SlashBladeIaijutsuBridge.isSafeForNativeSummonedSwordCrit(Double.NEGATIVE_INFINITY));
+        assertFalse(SlashBladeIaijutsuBridge.isSafeForNativeSummonedSwordCrit(SlashBladeIaijutsuBridge.MAX_SAFE_NATIVE_CRIT_DAMAGE));
+        assertFalse(SlashBladeIaijutsuBridge.isSafeForNativeSummonedSwordCrit(3.0E9D));
+
+        // 3. 校验 IaijutsuEventHandler.scaleDamageSafely：高倍率不溢出为 +Infinity，不放大负伤或 NaN
+        assertEquals(25.0F, IaijutsuEventHandler.scaleDamageSafely(10.0F, 2.5D), 1.0E-4F);
+        assertEquals(0.0F, IaijutsuEventHandler.scaleDamageSafely(10.0F, 0.0D), 1.0E-4F);
+        assertEquals(Float.MAX_VALUE, IaijutsuEventHandler.scaleDamageSafely(Float.MAX_VALUE * 0.8F, 2.5D));
+        assertEquals(-5.0F, IaijutsuEventHandler.scaleDamageSafely(-5.0F, 3.0D), 1.0E-4F);
+        assertTrue(Float.isNaN(IaijutsuEventHandler.scaleDamageSafely(Float.NaN, 2.0D)));
+        assertEquals(12.0F, IaijutsuEventHandler.scaleDamageSafely(12.0F, Double.NaN), 1.0E-4F);
+
+        // 4. 校验 IaijutsuPenetrationHandler 拒绝 NaN/Infinity 防止异常血量污染
+        LivingEntity dummyTarget = Mockito.mock(LivingEntity.class);
+        DamageSource dummySource = Mockito.mock(DamageSource.class);
+        Mockito.when(dummyTarget.isAlive()).thenReturn(true);
+        Mockito.when(dummyTarget.getHealth()).thenReturn(100.0F);
+        assertFalse(IaijutsuPenetrationHandler.applyResidualHealthDelta(dummyTarget, dummySource, 100.0F, Float.NaN, true, false));
+        assertFalse(IaijutsuPenetrationHandler.applyResidualHealthDelta(dummyTarget, dummySource, 100.0F, Float.POSITIVE_INFINITY, true, false));
+        assertFalse(IaijutsuPenetrationHandler.applyResidualHealthDelta(dummyTarget, dummySource, Float.NaN, 10.0F, true, false));
+        Mockito.verify(dummyTarget, Mockito.never()).setHealth(Mockito.anyFloat());
     }
 }

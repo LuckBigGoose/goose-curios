@@ -1,5 +1,6 @@
 package com.luckgoose.goosecurios.compat.irons;
 
+import com.luckgoose.goosecurios.util.GooseEntityExt;
 import io.redspace.ironsspellbooks.api.events.SpellDamageEvent;
 import io.redspace.ironsspellbooks.api.events.SpellOnCastEvent;
 import io.redspace.ironsspellbooks.api.magic.MagicData;
@@ -65,7 +66,7 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 /**
  * 铁之咒语与魔法隔离桥接类（仅在检测到 {@code irons_spellbooks} 加载时被加载）。
  */
-final class IronsBookburnerBridge {
+public final class IronsBookburnerBridge {
 
     private static final long TRACKED_ENTITY_TTL_TICKS = 2400L;
     private static final int MAX_ORIGIN_ENTRIES = 4096;
@@ -76,14 +77,16 @@ final class IronsBookburnerBridge {
     private record OnCastScope(UUID casterId, String spellId, int spellLevel, double castTimeReduction) {
     }
 
-    private record EntityOriginSnapshot(String spellId, int spellLevel, double castTimeReduction) {
+    private record EntityOriginSnapshot(String spellId, int spellLevel, double castTimeReduction, int generation) {
     }
 
     private record HandledDamageEntry(int targetId, long gameTime) {
     }
 
     private static final ConcurrentLinkedQueue<TrackedSpellEntity> TRACKED_ENTITIES = new ConcurrentLinkedQueue<>();
+    /** 仅无 Mixin 单测回退；实机法术实体来源信息直接附着于 GooseEntityExt 侵入式字段（O(1) 零装箱零 Map 竞争）。 */
     private static final Map<Integer, EntityOriginSnapshot> ENTITY_ORIGIN_SPELL = new ConcurrentHashMap<>();
+    private static volatile int originSpellGeneration = 1;
     private static final Map<AbstractSpell, Boolean> MOBILITY_SPELL_CACHE = new ConcurrentHashMap<>();
     private static final Map<net.minecraft.world.entity.EntityType<?>, EntityTypeSpellMeta> ENTITY_TYPE_META_CACHE =
             new ConcurrentHashMap<>();
@@ -120,33 +123,34 @@ final class IronsBookburnerBridge {
             MethodHandle posMh = null;
             MethodHandle centerMh = null;
             MethodHandle targetsMh = null;
-            try {
-                Method m = cls.getMethod("getTarget", ServerLevel.class);
-                if (LivingEntity.class.isAssignableFrom(m.getReturnType())) {
-                    targetMh = lookup.unreflect(m).asType(MethodType.methodType(LivingEntity.class, Object.class, ServerLevel.class));
+            // 单次扫描 getMethods()，彻底消除每次新 ICastData 子类初始化时 4 次 NoSuchMethodException 堆栈构造
+            for (Method m : cls.getMethods()) {
+                int pc = m.getParameterCount();
+                String name = m.getName();
+                try {
+                    if (pc == 1 && m.getParameterTypes()[0] == ServerLevel.class) {
+                        if (targetMh == null && "getTarget".equals(name)
+                                && LivingEntity.class.isAssignableFrom(m.getReturnType())) {
+                            targetMh = lookup.unreflect(m)
+                                    .asType(MethodType.methodType(LivingEntity.class, Object.class, ServerLevel.class));
+                        } else if (posMh == null && "getTargetPosition".equals(name)
+                                && Vec3.class.isAssignableFrom(m.getReturnType())) {
+                            posMh = lookup.unreflect(m)
+                                    .asType(MethodType.methodType(Vec3.class, Object.class, ServerLevel.class));
+                        }
+                    } else if (pc == 0) {
+                        if (centerMh == null && "getCenter".equals(name)
+                                && Vec3.class.isAssignableFrom(m.getReturnType())) {
+                            centerMh = lookup.unreflect(m)
+                                    .asType(MethodType.methodType(Vec3.class, Object.class));
+                        } else if (targetsMh == null && "getTargets".equals(name)
+                                && Collection.class.isAssignableFrom(m.getReturnType())) {
+                            targetsMh = lookup.unreflect(m)
+                                    .asType(MethodType.methodType(Collection.class, Object.class));
+                        }
+                    }
+                } catch (Throwable ignored) {
                 }
-            } catch (Throwable ignored) {
-            }
-            try {
-                Method m = cls.getMethod("getTargetPosition", ServerLevel.class);
-                if (Vec3.class.isAssignableFrom(m.getReturnType())) {
-                    posMh = lookup.unreflect(m).asType(MethodType.methodType(Vec3.class, Object.class, ServerLevel.class));
-                }
-            } catch (Throwable ignored) {
-            }
-            try {
-                Method m = cls.getMethod("getCenter");
-                if (Vec3.class.isAssignableFrom(m.getReturnType())) {
-                    centerMh = lookup.unreflect(m).asType(MethodType.methodType(Vec3.class, Object.class));
-                }
-            } catch (Throwable ignored) {
-            }
-            try {
-                Method m = cls.getMethod("getTargets");
-                if (Collection.class.isAssignableFrom(m.getReturnType())) {
-                    targetsMh = lookup.unreflect(m).asType(MethodType.methodType(Collection.class, Object.class));
-                }
-            } catch (Throwable ignored) {
             }
             return new CastDataAccessors(targetMh, posMh, centerMh, targetsMh);
         }
@@ -165,16 +169,63 @@ final class IronsBookburnerBridge {
                     || simple.contains("TargetedArea")
                     || simple.contains("Portal");
             MethodHandle ownerMethodMh = null;
-            try {
-                Method m = cls.getMethod("getOwner");
-                if (Entity.class.isAssignableFrom(m.getReturnType())) {
-                    ownerMethodMh = MethodHandles.publicLookup().unreflect(m)
-                            .asType(MethodType.methodType(Entity.class, Object.class));
+            for (Method m : cls.getMethods()) {
+                if (m.getParameterCount() == 0 && "getOwner".equals(m.getName())
+                        && Entity.class.isAssignableFrom(m.getReturnType())) {
+                    try {
+                        ownerMethodMh = MethodHandles.publicLookup().unreflect(m)
+                                .asType(MethodType.methodType(Entity.class, Object.class));
+                    } catch (Throwable ignored) {
+                    }
+                    break;
                 }
-            } catch (Throwable ignored) {
             }
-            MethodHandle ownerFieldMh = unreflectFieldGetter(findOwnerEntityField(cls), Entity.class);
-            MethodHandle ownerUuidFieldMh = unreflectFieldGetter(findOwnerUuidField(cls), UUID.class);
+            // 单次沿继承链遍历 getDeclaredFields()，彻底消除每类每层级 5 次 NoSuchFieldException 堆栈风暴
+            Field ownerEntityField = null;
+            Field ownerUuidField = null;
+            for (Class<?> cur = cls;
+                 cur != null && cur != Entity.class && cur != Object.class
+                         && (ownerEntityField == null || ownerUuidField == null);
+                 cur = cur.getSuperclass()) {
+                Field bestEnt = null;
+                int bestEntPrio = Integer.MAX_VALUE;
+                Field bestUuid = null;
+                int bestUuidPrio = Integer.MAX_VALUE;
+                for (Field f : cur.getDeclaredFields()) {
+                    String name = f.getName();
+                    if (ownerEntityField == null && Entity.class.isAssignableFrom(f.getType())) {
+                        int prio = "cachedOwner".equals(name) ? 0
+                                : ("owner".equals(name) ? 1 : ("summoner".equals(name) ? 2 : Integer.MAX_VALUE));
+                        if (prio < bestEntPrio) {
+                            bestEntPrio = prio;
+                            bestEnt = f;
+                        }
+                    } else if (ownerUuidField == null && UUID.class.isAssignableFrom(f.getType())) {
+                        int prio = "ownerUUID".equals(name) ? 0
+                                : ("summonerUUID".equals(name) ? 1 : Integer.MAX_VALUE);
+                        if (prio < bestUuidPrio) {
+                            bestUuidPrio = prio;
+                            bestUuid = f;
+                        }
+                    }
+                }
+                if (ownerEntityField == null && bestEnt != null) {
+                    try {
+                        bestEnt.setAccessible(true);
+                        ownerEntityField = bestEnt;
+                    } catch (Throwable ignored) {
+                    }
+                }
+                if (ownerUuidField == null && bestUuid != null) {
+                    try {
+                        bestUuid.setAccessible(true);
+                        ownerUuidField = bestUuid;
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+            MethodHandle ownerFieldMh = unreflectFieldGetter(ownerEntityField, Entity.class);
+            MethodHandle ownerUuidFieldMh = unreflectFieldGetter(ownerUuidField, UUID.class);
             return new EntityClassMeta(ironsByCls, nonDissipatingByCls, ownerMethodMh, ownerFieldMh, ownerUuidFieldMh);
         }
     };
@@ -232,20 +283,45 @@ final class IronsBookburnerBridge {
     }
 
     static void registerEvents() {
-        MinecraftForge.EVENT_BUS.addListener(EventPriority.NORMAL, false,
-                SpellOnCastEvent.class, IronsBookburnerBridge::onSpellOnCast);
-        MinecraftForge.EVENT_BUS.addListener(EventPriority.HIGH, false,
-                SpellDamageEvent.class, IronsBookburnerBridge::onSpellDamage);
-        MinecraftForge.EVENT_BUS.addListener(EventPriority.HIGH, false,
-                LivingHurtEvent.class, IronsBookburnerBridge::onLivingHurt);
-        MinecraftForge.EVENT_BUS.addListener(EventPriority.NORMAL, false,
-                EntityJoinLevelEvent.class, IronsBookburnerBridge::onEntityJoinLevel);
-        MinecraftForge.EVENT_BUS.addListener(EventPriority.NORMAL, false,
-                EntityLeaveLevelEvent.class, IronsBookburnerBridge::onEntityLeaveLevel);
-        MinecraftForge.EVENT_BUS.addListener(EventPriority.NORMAL, false,
-                TickEvent.PlayerTickEvent.class, IronsBookburnerBridge::onPlayerTick);
-        MinecraftForge.EVENT_BUS.addListener(EventPriority.NORMAL, false,
-                TickEvent.ServerTickEvent.class, IronsBookburnerBridge::onServerTick);
+        MinecraftForge.EVENT_BUS.register(new IronsAsmListener());
+    }
+
+    /** ASM 生成事件监听器，替代 7 个 ConsumerEventHandler Lambda（Spark 实测热点）消除 EventBus.doCastFilter 强转。 */
+    public static final class IronsAsmListener {
+        @net.minecraftforge.eventbus.api.SubscribeEvent(priority = EventPriority.NORMAL)
+        public void handleSpellOnCast(SpellOnCastEvent event) {
+            onSpellOnCast(event);
+        }
+
+        @net.minecraftforge.eventbus.api.SubscribeEvent(priority = EventPriority.HIGH)
+        public void handleSpellDamage(SpellDamageEvent event) {
+            onSpellDamage(event);
+        }
+
+        @net.minecraftforge.eventbus.api.SubscribeEvent(priority = EventPriority.HIGH)
+        public void handleLivingHurt(LivingHurtEvent event) {
+            onLivingHurt(event);
+        }
+
+        @net.minecraftforge.eventbus.api.SubscribeEvent(priority = EventPriority.NORMAL)
+        public void handleEntityJoinLevel(EntityJoinLevelEvent event) {
+            onEntityJoinLevel(event);
+        }
+
+        @net.minecraftforge.eventbus.api.SubscribeEvent(priority = EventPriority.NORMAL)
+        public void handleEntityLeaveLevel(EntityLeaveLevelEvent event) {
+            onEntityLeaveLevel(event);
+        }
+
+        @net.minecraftforge.eventbus.api.SubscribeEvent(priority = EventPriority.NORMAL)
+        public void handlePlayerTick(TickEvent.PlayerTickEvent event) {
+            onPlayerTick(event);
+        }
+
+        @net.minecraftforge.eventbus.api.SubscribeEvent(priority = EventPriority.NORMAL)
+        public void handleServerTick(TickEvent.ServerTickEvent event) {
+            onServerTick(event);
+        }
     }
 
     static boolean enterOnCastScope(Object spellObj, int spellLevel, LivingEntity entity) {
@@ -267,14 +343,8 @@ final class IronsBookburnerBridge {
 
     static void exitOnCastScope() {
         Deque<OnCastScope> stack = ON_CAST_SCOPES.get();
-        if (stack == null) {
-            return;
-        }
-        if (!stack.isEmpty()) {
+        if (stack != null && !stack.isEmpty()) {
             stack.pop();
-        }
-        if (stack.isEmpty()) {
-            ON_CAST_SCOPES.remove();
         }
     }
 
@@ -310,9 +380,51 @@ final class IronsBookburnerBridge {
         TRACKED_ENTITIES.removeIf(t -> uuid.equals(t.ownerId()));
     }
 
+    private static void setEntityOriginSpell(Entity entity, EntityOriginSnapshot snap) {
+        if (entity instanceof GooseEntityExt ext) {
+            ext.goose_curios$setEntityOriginSpell(snap);
+            return;
+        }
+        if (ENTITY_ORIGIN_SPELL.size() >= MAX_ORIGIN_ENTRIES) {
+            Iterator<Integer> it = ENTITY_ORIGIN_SPELL.keySet().iterator();
+            int removed = 0;
+            while (it.hasNext() && removed < 512) {
+                it.next();
+                it.remove();
+                removed++;
+            }
+        }
+        ENTITY_ORIGIN_SPELL.put(entity.getId(), snap);
+    }
+
+    private static EntityOriginSnapshot getEntityOriginSpell(Entity entity) {
+        if (entity == null) {
+            return null;
+        }
+        if (entity instanceof GooseEntityExt ext) {
+            EntityOriginSnapshot snap = (EntityOriginSnapshot) ext.goose_curios$getEntityOriginSpell();
+            return (snap != null && snap.generation() == originSpellGeneration) ? snap : null;
+        }
+        return ENTITY_ORIGIN_SPELL.isEmpty() ? null : ENTITY_ORIGIN_SPELL.get(entity.getId());
+    }
+
+    private static void clearEntityOriginSpell(Entity entity) {
+        if (entity instanceof GooseEntityExt ext) {
+            ext.goose_curios$setEntityOriginSpell(null);
+            if (!ENTITY_ORIGIN_SPELL.isEmpty()) {
+                ENTITY_ORIGIN_SPELL.remove(entity.getId());
+            }
+            return;
+        }
+        if (entity != null && !ENTITY_ORIGIN_SPELL.isEmpty()) {
+            ENTITY_ORIGIN_SPELL.remove(entity.getId());
+        }
+    }
+
     static void clearAllRuntimeState() {
         TRACKED_ENTITIES.clear();
         ENTITY_ORIGIN_SPELL.clear();
+        originSpellGeneration++;
         ON_CAST_SCOPES.remove();
         HANDLED_SPELL_DAMAGES.remove();
         lastClientRejectSoundTick = Long.MIN_VALUE;
@@ -679,14 +791,14 @@ final class IronsBookburnerBridge {
         }
         Entity direct = source.getDirectEntity();
         if (direct != null) {
-            EntityOriginSnapshot snap = ENTITY_ORIGIN_SPELL.get(direct.getId());
+            EntityOriginSnapshot snap = getEntityOriginSpell(direct);
             if (snap != null) {
                 return snap;
             }
         }
         Entity causing = source.getEntity();
         if (causing != null && !(causing instanceof Player)) {
-            return ENTITY_ORIGIN_SPELL.get(causing.getId());
+            return getEntityOriginSpell(causing);
         }
         return null;
     }
@@ -803,7 +915,7 @@ final class IronsBookburnerBridge {
      */
     private static void onLivingHurt(LivingHurtEvent event) {
         LivingEntity target = event.getEntity();
-        if (target == null || target.level().isClientSide()) {
+        if (target == null || target.level().isClientSide() || !BookburnerState.hasAnyServerEquipped()) {
             return;
         }
         long now = target.level().getGameTime();
@@ -817,10 +929,6 @@ final class IronsBookburnerBridge {
                 return;
             }
             pruneStaleHandledEntries(handledMap, now);
-        }
-
-        if (!BookburnerState.hasAnyServerEquipped()) {
-            return;
         }
 
         ServerPlayer caster = resolveIronsDamageCaster(source);
@@ -928,17 +1036,8 @@ final class IronsBookburnerBridge {
         }
 
         if (originSpellId != null && !originSpellId.isEmpty()) {
-            if (ENTITY_ORIGIN_SPELL.size() >= MAX_ORIGIN_ENTRIES) {
-                Iterator<Integer> it = ENTITY_ORIGIN_SPELL.keySet().iterator();
-                int removed = 0;
-                while (it.hasNext() && removed < 512) {
-                    it.next();
-                    it.remove();
-                    removed++;
-                }
-            }
-            ENTITY_ORIGIN_SPELL.put(entity.getId(),
-                    new EntityOriginSnapshot(originSpellId, originSpellLevel, originCastTimeReduction));
+            setEntityOriginSpell(entity,
+                    new EntityOriginSnapshot(originSpellId, originSpellLevel, originCastTimeReduction, originSpellGeneration));
         }
 
         // 召唤随从/坐骑与纯视觉光效/传送门实体不作为弹体销毁（随从超距伤害在 onLivingHurt 中统一拦截）
@@ -949,7 +1048,7 @@ final class IronsBookburnerBridge {
         double dist = computeSpellEntityRangeDistance(caster, entity);
         BookburnerState.Params params = BookburnerState.Params.fromConfig();
         if (dist > params.maxEffectiveRangeBlocks()) {
-            ENTITY_ORIGIN_SPELL.remove(entity.getId());
+            clearEntityOriginSpell(entity);
             BookburnerEventHandler.dissipateSpellAt(caster, level, entity.position());
             event.setCanceled(true);
             return;
@@ -960,8 +1059,8 @@ final class IronsBookburnerBridge {
     }
 
     private static void onEntityLeaveLevel(EntityLeaveLevelEvent event) {
-        if (!ENTITY_ORIGIN_SPELL.isEmpty() && !event.getLevel().isClientSide()) {
-            ENTITY_ORIGIN_SPELL.remove(event.getEntity().getId());
+        if (!event.getLevel().isClientSide()) {
+            clearEntityOriginSpell(event.getEntity());
         }
     }
 
@@ -1020,7 +1119,7 @@ final class IronsBookburnerBridge {
             }
             if (computeSpellEntityRangeDistance(caster, ent) > maxRange) {
                 BookburnerEventHandler.dissipateSpellAt(caster, level, ent.position());
-                ENTITY_ORIGIN_SPELL.remove(tracked.entityId());
+                clearEntityOriginSpell(ent);
                 ent.discard();
                 it.remove();
             }
@@ -1137,38 +1236,6 @@ final class IronsBookburnerBridge {
         return null;
     }
 
-    private static Field findOwnerEntityField(Class<?> cls) {
-        for (Class<?> cur = cls; cur != null && cur != Entity.class && cur != Object.class; cur = cur.getSuperclass()) {
-            for (String fieldName : new String[]{"cachedOwner", "owner", "summoner"}) {
-                try {
-                    Field f = cur.getDeclaredField(fieldName);
-                    if (Entity.class.isAssignableFrom(f.getType())) {
-                        f.setAccessible(true);
-                        return f;
-                    }
-                } catch (ReflectiveOperationException ignored) {
-                }
-            }
-        }
-        return null;
-    }
-
-    private static Field findOwnerUuidField(Class<?> cls) {
-        for (Class<?> cur = cls; cur != null && cur != Entity.class && cur != Object.class; cur = cur.getSuperclass()) {
-            for (String fieldName : new String[]{"ownerUUID", "summonerUUID"}) {
-                try {
-                    Field f = cur.getDeclaredField(fieldName);
-                    if (UUID.class.isAssignableFrom(f.getType())) {
-                        f.setAccessible(true);
-                        return f;
-                    }
-                } catch (ReflectiveOperationException ignored) {
-                }
-            }
-        }
-        return null;
-    }
-
     /** 供外部模组兼容判断伤害是否属于 Iron's Spells（覆盖 refined_mod / ias_spellbooks 等附属 SpellDamageSource）。 */
     static boolean isIronsSpellDamage(DamageSource source) {
         return source != null && isIronsSpellOrSummonDamage(source);
@@ -1182,11 +1249,11 @@ final class IronsBookburnerBridge {
             return true;
         }
         Entity direct = source.getDirectEntity();
-        if (direct != null && ENTITY_ORIGIN_SPELL.containsKey(direct.getId())) {
+        if (direct != null && getEntityOriginSpell(direct) != null) {
             return true;
         }
         Entity causing = source.getEntity();
-        if (causing != null && !(causing instanceof Player) && ENTITY_ORIGIN_SPELL.containsKey(causing.getId())) {
+        if (causing != null && !(causing instanceof Player) && getEntityOriginSpell(causing) != null) {
             return true;
         }
         ResourceLocation dmgKey = source.typeHolder().unwrapKey().map(k -> k.location()).orElse(null);
@@ -1202,7 +1269,7 @@ final class IronsBookburnerBridge {
         }
         Entity direct = source.getDirectEntity();
         if (direct != null) {
-            EntityOriginSnapshot tracked = ENTITY_ORIGIN_SPELL.get(direct.getId());
+            EntityOriginSnapshot tracked = getEntityOriginSpell(direct);
             String trackedId = tracked != null ? tracked.spellId() : inferSpellIdFromEntity(direct);
             AbstractSpell spell = lookupValidSpell(trackedId);
             if (spell != null) {
@@ -1211,7 +1278,7 @@ final class IronsBookburnerBridge {
         }
         Entity causing = source.getEntity();
         if (causing != null && !(causing instanceof Player)) {
-            EntityOriginSnapshot tracked = ENTITY_ORIGIN_SPELL.get(causing.getId());
+            EntityOriginSnapshot tracked = getEntityOriginSpell(causing);
             String trackedId = tracked != null ? tracked.spellId() : inferSpellIdFromEntity(causing);
             AbstractSpell spell = lookupValidSpell(trackedId);
             if (spell != null) {

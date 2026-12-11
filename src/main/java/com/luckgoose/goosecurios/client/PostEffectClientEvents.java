@@ -40,11 +40,12 @@ public final class PostEffectClientEvents {
                 BondWillGrayPostEffect.resetUniformCache();
                 BondWillImpactEffects.resetUniformCache();
                 PlaybookFinaleFeedback.resetUniformCache();
-                IaijutsuParryParticleEngine.invalidateAtlas();
+                PlaybookMaskModels.invalidateCache();
                 PlaybookFxOverlay.resetBlitProbe();
                 PlaybookPlayerTransformRenderer.resetBlitProbe();
                 IaijutsuHitlagManager.resetBlitProbe();
             });
+            event.registerReloadListener(IaijutsuParryParticleEngine.createReloadListener());
         }
     }
 }

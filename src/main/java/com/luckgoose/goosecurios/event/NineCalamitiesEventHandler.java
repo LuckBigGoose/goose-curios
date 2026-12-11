@@ -19,12 +19,14 @@ import com.luckgoose.goosecurios.advancement.GooseAdvancements;
 import com.luckgoose.goosecurios.compat.irons.IronsCompat;
 import com.luckgoose.goosecurios.config.NineCalamitiesConfig;
 import com.luckgoose.goosecurios.init.ModItems;
+import com.luckgoose.goosecurios.mixin.LivingEntityLastHurtAccessor;
 import com.luckgoose.goosecurios.network.CurioConfigSyncPacket;
 import com.luckgoose.goosecurios.network.ModNetwork;
 import com.luckgoose.goosecurios.network.NineCalamitiesCastBonusSyncPacket;
 import com.luckgoose.goosecurios.network.ShortStatusMessagePacket;
 import com.luckgoose.goosecurios.util.CurioPresenceIndex;
 import com.luckgoose.goosecurios.util.EntityPersistentDataPeek;
+import com.luckgoose.goosecurios.util.GooseEntityExt;
 import net.minecraft.ChatFormatting;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.registries.Registries;
@@ -82,9 +84,9 @@ import java.util.concurrent.ConcurrentHashMap;
  * <p>加成计算公式：
  * <pre>
  * 总加成 = 基础加成 + 施法加成
- * 基础加成 = 魔杖流派数 × 单流派基础加成
- * 施法加成 = 魔杖流派数 × 单流派加成 × 施法层数
- * 施法层数 = 已施放的不同流派数量（最多等于魔杖流派数）
+ * 基础加成 = Σ 魔杖共鸣递减加成
+ * 施法加成 = 单层施法加成（默认 5%）× 施法层数
+ * 施法层数 = 已施放的不同流派数量
  * </pre>
  * 
  * <p>设计理念：
@@ -141,6 +143,12 @@ public class NineCalamitiesEventHandler {
     /** 受击音效防爆音最小间隔（tick）：同一目标在九魔·九厄高频命中下，4 tick（0.2s）内最多播放 1 次受击音效。 */
     static final long HURT_SOUND_THROTTLE_TICKS = 4L;
 
+    /** 原版受击无敌帧窗口（tick）：20 -> 10 共 10 tick（0.5 秒）。 */
+    static final long VANILLA_IFRAME_TICKS = 10L;
+
+    /** 主手魔杖回退无敌帧通道键（未注册/测试 Mock 魔杖使用）。 */
+    static final long MAIN_WAND_CHANNEL_KEY = 0L;
+
     /** Goety 召唤物伤害类型键（避免静态引用 ModDamageSource 触发其类初始化）。 */
     static final ResourceKey<DamageType> GOETY_SUMMON_DAMAGE_TYPE =
             ResourceKey.create(Registries.DAMAGE_TYPE, new ResourceLocation("goety", "summon"));
@@ -148,10 +156,15 @@ public class NineCalamitiesEventHandler {
     /** 仅追踪佩戴者生成的弹射物发射时是否为魔杖（内存态，离开世界/停服即清理）。 */
     private final Map<UUID, Boolean> trackedProjectiles = new ConcurrentHashMap<>();
 
-    /** 追踪副魔杖生成的实体（投射物、法术云、召唤物等）的伤害倍率与批次号。 */
+    /** 追踪副魔杖生成的实体（仅无 Mixin 注入的单测 Mock 回退；实机通过 GooseEntityExt 侵入式字段 O(1) 直读）。 */
     private final Map<UUID, SecondaryEntityTag> trackedSecondaryEntities = new ConcurrentHashMap<>();
+    private final java.util.concurrent.atomic.AtomicInteger activeSecondaryEntityCount = new java.util.concurrent.atomic.AtomicInteger();
 
-    /** 记录每个受害者在九魔·九厄全程破无敌帧命中下的受击音效节流状态，按 victimUuid 索引实现 O(1) 离场清理。 */
+    /** 按受害者索引的分魔杖 10-tick 无敌帧通道状态表（仅无 Mixin 单测回退；实机通过 GooseEntityExt 侵入式字段 O(1) 直读）。 */
+    private static final Map<UUID, VictimIFrameState> IFRAME_STATE_BY_VICTIM = new ConcurrentHashMap<>();
+    private static volatile int iframeGeneration = 1;
+
+    /** 记录每个受害者在九魔·九厄齐射命中下的受击音效节流状态，按 victimUuid 索引实现 O(1) 离场清理。 */
     private static final Map<UUID, VictimSoundThrottle> HURT_SOUND_THROTTLE_BY_VICTIM = new ConcurrentHashMap<>();
 
     /** 联合齐射中批处理施法共振同步的脏标记（防止一次齐射发多次同步包）。 */
@@ -166,13 +179,98 @@ public class NineCalamitiesEventHandler {
     record SecondaryEntityTag(UUID casterUuid, float damageScale, long castNonce) {
     }
 
+    /** 缓存魔杖 Item -> 稳定 64-bit 通道键，消除每次命中与副光束 tick 的注册表查询、toString 与 FNV-1a 重算。 */
+    private static final Map<net.minecraft.world.item.Item, Long> WAND_CHANNEL_KEY_CACHE = new ConcurrentHashMap<>();
+
+    /** 节流超阈值清理扫描，防止 >2048 目标时每次命中触发全表 removeIf 风暴。 */
+    private static volatile long lastIFrameSweepTick = Long.MIN_VALUE;
+    private static volatile long lastSoundSweepTick = Long.MIN_VALUE;
+
     private static final class VictimSoundThrottle {
         long lastPlayedTick = Long.MIN_VALUE;
         long armedTick = Long.MIN_VALUE;
         @Nullable
-        DamageSource armedSource;
+        java.lang.ref.WeakReference<DamageSource> armedSourceRef;
         @Nullable
         UUID armedAttackerUuid;
+    }
+
+    private static final class AttackerIFrameState {
+        long lastVolleyHitTick = Long.MIN_VALUE;
+        private long[] keys = new long[4];
+        private long[] lastTicks = new long[4];
+        private float[] lastAmounts = new float[4];
+        private int size;
+
+        synchronized int findIndex(long channelKey) {
+            for (int i = 0; i < size; i++) {
+                if (keys[i] == channelKey) {
+                    return i;
+                }
+            }
+            return -1;
+        }
+
+        synchronized void record(long channelKey, long hitTick, float amount) {
+            int idx = findIndex(channelKey);
+            if (idx >= 0) {
+                lastTicks[idx] = hitTick;
+                lastAmounts[idx] = amount;
+                return;
+            }
+            if (size == keys.length) {
+                int next = keys.length << 1;
+                keys = java.util.Arrays.copyOf(keys, next);
+                lastTicks = java.util.Arrays.copyOf(lastTicks, next);
+                lastAmounts = java.util.Arrays.copyOf(lastAmounts, next);
+            }
+            keys[size] = channelKey;
+            lastTicks[size] = hitTick;
+            lastAmounts[size] = amount;
+            size++;
+        }
+
+        synchronized long getLastHitTick(int idx) {
+            return lastTicks[idx];
+        }
+
+        synchronized float getLastAmount(int idx) {
+            return lastAmounts[idx];
+        }
+
+        synchronized void setLastAmount(int idx, float amount) {
+            lastAmounts[idx] = amount;
+        }
+    }
+
+    private static final class VictimIFrameState {
+        final int generation;
+        volatile long lastActivityTick = Long.MIN_VALUE;
+        @Nullable
+        private UUID primaryAttackerUuid;
+        @Nullable
+        private AttackerIFrameState primaryAttacker;
+        @Nullable
+        private Map<UUID, AttackerIFrameState> extraAttackers;
+
+        VictimIFrameState(int generation) {
+            this.generation = generation;
+        }
+
+        synchronized AttackerIFrameState getOrCreateAttacker(UUID attackerUuid) {
+            if (primaryAttackerUuid == null) {
+                primaryAttackerUuid = attackerUuid;
+                primaryAttacker = new AttackerIFrameState();
+                return primaryAttacker;
+            }
+            if (primaryAttackerUuid.equals(attackerUuid)) {
+                return primaryAttacker;
+            }
+            if (extraAttackers == null) {
+                extraAttackers = new java.util.HashMap<>(2);
+            }
+            return extraAttackers.computeIfAbsent(attackerUuid, k -> new AttackerIFrameState());
+        }
     }
 
     // ==================== 玩家同步与弹射物追踪 ====================
@@ -231,6 +329,9 @@ public class NineCalamitiesEventHandler {
     public void onServerStopped(ServerStoppedEvent event) {
         trackedProjectiles.clear();
         trackedSecondaryEntities.clear();
+        activeSecondaryEntityCount.set(0);
+        IFRAME_STATE_BY_VICTIM.clear();
+        iframeGeneration++;
         HURT_SOUND_THROTTLE_BY_VICTIM.clear();
         lastRightClick.clear();
         DIRTY_CAST_BONUS_SYNC.clear();
@@ -259,58 +360,115 @@ public class NineCalamitiesEventHandler {
         if (event.getLevel().isClientSide() || event.loadedFromDisk()) {
             return;
         }
-        Entity entity = event.getEntity();
-
         // 1. 副魔杖协同施法上下文内生成的法术实体（投射物、法术云、召唤物等）：
         //    过滤掉落物、经验球与其他实体的投射物/非施法者所属实体，避免劫持击杀掉落或反击弹幕。
         NineCalamitiesVolleyManager.SecondaryExecutionContext secCtx =
                 NineCalamitiesVolleyManager.getActiveSecondaryContext();
-        if (secCtx != null && isBelongingSecondarySpawn(entity, secCtx.casterUuid())) {
-            tagSecondaryEntity(entity, secCtx.casterUuid(), secCtx.damageScale(), secCtx.castNonce());
-            if (entity instanceof Projectile projectile) {
-                trackedProjectiles.put(projectile.getUUID(), true);
-                Player caster = event.getLevel() instanceof net.minecraft.server.level.ServerLevel sl && sl.getServer() != null
-                        ? sl.getServer().getPlayerList().getPlayer(secCtx.casterUuid())
-                        : event.getLevel().getPlayerByUUID(secCtx.casterUuid());
-                if (caster != null && caster.level() == event.getLevel()) {
-                    NineCalamitiesVolleyManager.relocateProjectileToFloatingWand(projectile, caster, secCtx);
+        if (secCtx != null) {
+            Entity entity = event.getEntity();
+            if (isBelongingSecondarySpawn(entity, secCtx.casterUuid())) {
+                tagSecondaryEntity(entity, secCtx.casterUuid(), secCtx.damageScale(), secCtx.castNonce());
+                if (entity instanceof Projectile projectile) {
+                    trackedProjectiles.put(projectile.getUUID(), true);
+                    Player caster = event.getLevel() instanceof net.minecraft.server.level.ServerLevel sl && sl.getServer() != null
+                            ? sl.getServer().getPlayerList().getPlayer(secCtx.casterUuid())
+                            : event.getLevel().getPlayerByUUID(secCtx.casterUuid());
+                    if (caster != null && caster.level() == event.getLevel()) {
+                        NineCalamitiesVolleyManager.relocateProjectileToFloatingWand(projectile, caster, secCtx);
+                    }
                 }
+                return;
             }
+        }
+
+        // 零佩戴者且无活跃副杖实体时 O(1) 立即短路，避免对全图实体生成执行 9 次 instanceof 与 NBT 探查
+        boolean noTrackedWearer = com.luckgoose.goosecurios.util.CurioPresenceIndex.hasTrackedPlayers()
+                && !com.luckgoose.goosecurios.util.CurioPresenceIndex.hasAnyTracked(
+                        com.luckgoose.goosecurios.util.CurioPresenceIndex.BIT_NINE_CALAMITIES);
+        if (noTrackedWearer && activeSecondaryEntityCount.get() <= 0 && trackedSecondaryEntities.isEmpty()) {
             return;
         }
 
-        // 2. 副魔杖召唤物/母实体派生的二次投射物继承 50% 标签
-        if (entity instanceof Projectile projectile) {
-            Entity owner = projectile.getOwner();
-            if (owner != null && !(owner instanceof Player)) {
-                SecondaryEntityTag ownerTag = resolveSecondaryEntityTag(owner);
-                if (ownerTag != null) {
-                    tagSecondaryEntity(projectile, ownerTag.casterUuid(), ownerTag.damageScale(), ownerTag.castNonce());
+        Entity entity = event.getEntity();
+        // 2. 副魔杖召唤物/母实体派生的二次子实体（弹射物与 Goety 非弹射物法术实体）均继承 50% 倍率与无敌帧通道键
+        Entity owner = resolveEntityOwner(entity);
+        if (owner != null && !(owner instanceof Player)) {
+            SecondaryEntityTag ownerTag = resolveSecondaryEntityTag(owner);
+            if (ownerTag != null) {
+                tagSecondaryEntity(entity, ownerTag.casterUuid(), ownerTag.damageScale(), ownerTag.castNonce());
+                if (entity instanceof Projectile projectile) {
                     trackedProjectiles.put(projectile.getUUID(), true);
-                    return;
                 }
-            }
-            if (owner instanceof ServerPlayer player && hasRing(player)) {
-                trackedProjectiles.put(projectile.getUUID(), isFiringWeaponWand(player));
+                return;
             }
         }
+        if (entity instanceof Projectile projectile && owner instanceof ServerPlayer player && hasRing(player)) {
+            trackedProjectiles.put(projectile.getUUID(), isFiringWeaponWand(player));
+        }
+    }
+
+    @Nullable
+    private static Entity resolveEntityOwner(@Nullable Entity entity) {
+        if (entity == null || entity instanceof Player || entity instanceof ItemEntity || entity instanceof ExperienceOrb) {
+            return null;
+        }
+        if (entity instanceof Projectile projectile) {
+            return projectile.getOwner();
+        }
+        if (entity instanceof SpellEntity spellEntity) {
+            return spellEntity.getOwner();
+        }
+        if (entity instanceof AbstractTrap trap) {
+            return trap.getOwner();
+        }
+        if (entity instanceof GroundProjectile groundProj) {
+            return groundProj.getOwner();
+        }
+        if (entity instanceof TangleEntity tangle) {
+            return tangle.getOwner();
+        }
+        if (entity instanceof AbstractBeam beam) {
+            return beam.getOwner();
+        }
+        if (entity instanceof SpellLightningBolt bolt) {
+            return bolt.getOwner();
+        }
+        if (entity instanceof ScatterMine mine) {
+            return mine.getOwner();
+        }
+        if (entity instanceof IOwned owned) {
+            return owned.getTrueOwner();
+        }
+        return null;
     }
 
     @SubscribeEvent
     public void onEntityLeaveLevel(EntityLeaveLevelEvent event) {
         if (!event.getLevel().isClientSide()) {
-            boolean needProj = !trackedProjectiles.isEmpty() && event.getEntity() instanceof Projectile;
+            Entity entity = event.getEntity();
+            if (entity instanceof GooseEntityExt ext) {
+                if (ext.goose_curios$getSecondaryEntityTag() != null) {
+                    ext.goose_curios$setSecondaryEntityTag(null);
+                    activeSecondaryEntityCount.updateAndGet(v -> v > 0 ? v - 1 : 0);
+                }
+                ext.goose_curios$setVictimIFrameState(null);
+            }
+            boolean needProj = !trackedProjectiles.isEmpty() && entity instanceof Projectile;
             boolean needSec = !trackedSecondaryEntities.isEmpty();
+            boolean needIFrame = !IFRAME_STATE_BY_VICTIM.isEmpty();
             boolean needSound = !HURT_SOUND_THROTTLE_BY_VICTIM.isEmpty();
-            if (!needProj && !needSec && !needSound) {
+            if (!needProj && !needSec && !needIFrame && !needSound) {
                 return;
             }
-            UUID uuid = event.getEntity().getUUID();
+            UUID uuid = entity.getUUID();
             if (needProj) {
                 trackedProjectiles.remove(uuid);
             }
             if (needSec) {
                 trackedSecondaryEntities.remove(uuid);
+            }
+            if (needIFrame) {
+                IFRAME_STATE_BY_VICTIM.remove(uuid);
             }
             if (needSound) {
                 HURT_SOUND_THROTTLE_BY_VICTIM.remove(uuid);
@@ -347,7 +505,40 @@ public class NineCalamitiesEventHandler {
         if (casterUuid != null) {
             data.putUUID(SECONDARY_CASTER_UUID_TAG, casterUuid);
         }
-        trackedSecondaryEntities.put(entity.getUUID(), new SecondaryEntityTag(casterUuid, damageScale, castNonce));
+        SecondaryEntityTag tag = new SecondaryEntityTag(casterUuid, damageScale, castNonce);
+        if (entity instanceof GooseEntityExt ext) {
+            if (ext.goose_curios$getSecondaryEntityTag() == null) {
+                activeSecondaryEntityCount.incrementAndGet();
+            }
+            ext.goose_curios$setSecondaryEntityTag(tag);
+        } else {
+            trackedSecondaryEntities.put(entity.getUUID(), tag);
+        }
+    }
+
+    @Nullable
+    static SecondaryEntityTag peekSecondaryEntityTag(@Nullable Entity entity) {
+        if (entity == null || entity instanceof Player) {
+            return null;
+        }
+        if (entity instanceof GooseEntityExt ext) {
+            SecondaryEntityTag attached = (SecondaryEntityTag) ext.goose_curios$getSecondaryEntityTag();
+            if (attached != null) {
+                return attached;
+            }
+        }
+        CompoundTag data = EntityPersistentDataPeek.peek(entity);
+        if (data != null && data.contains(SECONDARY_DAMAGE_SCALE_TAG)) {
+            float scale = data.getFloat(SECONDARY_DAMAGE_SCALE_TAG);
+            long nonce = data.getLong(SECONDARY_CAST_NONCE_TAG);
+            UUID caster = data.hasUUID(SECONDARY_CASTER_UUID_TAG) ? data.getUUID(SECONDARY_CASTER_UUID_TAG) : null;
+            SecondaryEntityTag tag = new SecondaryEntityTag(caster, scale, nonce);
+            if (entity instanceof GooseEntityExt ext) {
+                ext.goose_curios$setSecondaryEntityTag(tag);
+            }
+            return tag;
+        }
+        return null;
     }
 
     @Nullable
@@ -355,7 +546,12 @@ public class NineCalamitiesEventHandler {
         if (entity == null || entity instanceof Player) {
             return null;
         }
-        if (!trackedSecondaryEntities.isEmpty()) {
+        if (entity instanceof GooseEntityExt ext) {
+            SecondaryEntityTag attached = (SecondaryEntityTag) ext.goose_curios$getSecondaryEntityTag();
+            if (attached != null) {
+                return attached;
+            }
+        } else if (!trackedSecondaryEntities.isEmpty()) {
             UUID uuid = entity.getUUID();
             if (uuid != null) {
                 SecondaryEntityTag cached = trackedSecondaryEntities.get(uuid);
@@ -370,9 +566,16 @@ public class NineCalamitiesEventHandler {
             long nonce = data.getLong(SECONDARY_CAST_NONCE_TAG);
             UUID caster = data.hasUUID(SECONDARY_CASTER_UUID_TAG) ? data.getUUID(SECONDARY_CASTER_UUID_TAG) : null;
             SecondaryEntityTag tag = new SecondaryEntityTag(caster, scale, nonce);
-            UUID uuid = entity.getUUID();
-            if (uuid != null) {
-                trackedSecondaryEntities.put(uuid, tag);
+            if (entity instanceof GooseEntityExt ext) {
+                if (ext.goose_curios$getSecondaryEntityTag() == null) {
+                    activeSecondaryEntityCount.incrementAndGet();
+                }
+                ext.goose_curios$setSecondaryEntityTag(tag);
+            } else {
+                UUID uuid = entity.getUUID();
+                if (uuid != null) {
+                    trackedSecondaryEntities.put(uuid, tag);
+                }
             }
             return tag;
         }
@@ -403,24 +606,133 @@ public class NineCalamitiesEventHandler {
         return resolveSecondaryEntityTag(source.getEntity());
     }
 
+    static long cachedWandChannelKey(@Nullable net.minecraft.world.item.Item item) {
+        if (item == null) {
+            return MAIN_WAND_CHANNEL_KEY;
+        }
+        Long cached = WAND_CHANNEL_KEY_CACHE.get(item);
+        if (cached != null) {
+            return cached;
+        }
+        ResourceLocation id = BuiltInRegistries.ITEM.getKey(item);
+        long computed = MAIN_WAND_CHANNEL_KEY;
+        if (id != null) {
+            String str = id.toString();
+            if (!str.isEmpty() && !"minecraft:air".equals(str)) {
+                computed = NineCalamitiesVolleyManager.stableWandChannelKey(str);
+            }
+        }
+        WAND_CHANNEL_KEY_CACHE.put(item, computed);
+        return computed;
+    }
+
     /**
-     * 九魔·九厄全程无视目标原版无敌帧，并登记本次命中的受击音效防爆音节流上下文。
-     * 注意：仅重置原版 {@code invulnerableTime}，绝不注入 {@code BYPASSES_COOLDOWN}，
-     * 以免触发 Goety Boss（使徒/终末守望者/宰相）的反制硬无敌。
+     * 解析本次命中的无敌帧通道键：副魔杖使用其稳定通道键，主手魔杖使用主手魔杖物品 ID 派生键（回退 0L）。
      */
-    static void bypassInvulnerabilityAndArmSoundThrottle(@Nullable UUID attackerUuid, LivingEntity victim,
-                                                         DamageSource source, long gameTime) {
+    static long resolveWandChannelKey(Player player, @Nullable SecondaryEntityTag secTag) {
+        if (secTag != null) {
+            return secTag.castNonce() != 0L ? secTag.castNonce() : 1L;
+        }
+        ItemStack wandStack = resolveCastWand(player);
+        if (isWand(wandStack)) {
+            return cachedWandChannelKey(wandStack.getItem());
+        }
+        return MAIN_WAND_CHANNEL_KEY;
+    }
+
+    /**
+     * 按魔杖分通道的 10-tick 独立无敌帧隔离：
+     * <ul>
+     *   <li>仅在目标确实处于原版无敌帧（{@code invulnerableTime > 10}）时介入，绝不干扰原本 {@code invulnerableTime <= 10} 的命中（如腐化光束自带每 tick 清零）；</li>
+     *   <li>不同魔杖通道在齐射窗口内互不吞伤：若当前目标无敌帧由本玩家九魔·九厄造成，且本通道近 10 tick 未命中过该目标，则仅清零 {@code invulnerableTime}（绝不注入 {@code BYPASSES_COOLDOWN}，保障 Goety Boss 安全）；</li>
+     *   <li>同一魔杖通道 10 tick 内再次命中：不破无敌帧，并校验本通道记录的 {@code lastAmount}，阻止 50% 副魔杖压低原版 {@code lastHurt} 后导致的同杖差额漏伤；</li>
+     *   <li>外部无敌帧（岩浆/队友/其他模组）：原样保留，不越权穿透。</li>
+     * </ul>
+     *
+     * @return {@code true} 表示本次命中应由上层 {@code LivingAttackEvent} 取消（同通道 10 tick 内重复低/等额命中）。
+     */
+    static boolean processPerWandInvulnerability(@Nullable UUID attackerUuid, LivingEntity victim,
+                                                 DamageSource source, float amount, long channelKey, long gameTime) {
+        if (victim == null || source == null || attackerUuid == null) {
+            return false;
+        }
+        VictimIFrameState victimState;
+        int gen = iframeGeneration;
+        if (victim instanceof GooseEntityExt ext) {
+            VictimIFrameState existing = (VictimIFrameState) ext.goose_curios$getVictimIFrameState();
+            if (existing == null || existing.generation != gen) {
+                existing = new VictimIFrameState(gen);
+                ext.goose_curios$setVictimIFrameState(existing);
+            }
+            victimState = existing;
+        } else {
+            UUID victimId = victim.getUUID();
+            if (victimId == null) {
+                return false;
+            }
+            if (IFRAME_STATE_BY_VICTIM.size() > 2048 && (gameTime - lastIFrameSweepTick) >= 40L) {
+                lastIFrameSweepTick = gameTime;
+                IFRAME_STATE_BY_VICTIM.entrySet().removeIf(e -> (gameTime - e.getValue().lastActivityTick) > 80L);
+            }
+            victimState = IFRAME_STATE_BY_VICTIM.computeIfAbsent(victimId, k -> new VictimIFrameState(gen));
+        }
+        victimState.lastActivityTick = gameTime;
+        AttackerIFrameState attackerState = victimState.getOrCreateAttacker(attackerUuid);
+
+        // 目标当前不处于原版无敌帧（含首击、无敌帧已过期、或腐化光束自带 invulnerableTime=0）：绝不拦截
+        if (victim.invulnerableTime <= 10) {
+            attackerState.record(channelKey, gameTime, amount);
+            attackerState.lastVolleyHitTick = gameTime;
+            armHurtSoundThrottle(attackerUuid, victim, source, gameTime);
+            return false;
+        }
+
+        // 目标当前处于原版无敌帧（invulnerableTime > 10）
+        int idx = attackerState.findIndex(channelKey);
+        boolean sameChannelInCooldown = idx >= 0
+                && gameTime >= attackerState.getLastHitTick(idx)
+                && (gameTime - attackerState.getLastHitTick(idx)) < VANILLA_IFRAME_TICKS;
+        if (sameChannelInCooldown) {
+            // 同一魔杖 10 tick 内再次命中：严格遵守原版 10 tick 无敌帧，并修复被其他低伤副杖覆盖的 lastHurt 下限
+            float prevAmount = attackerState.getLastAmount(idx);
+            if (amount <= prevAmount) {
+                return true;
+            }
+            if (victim instanceof LivingEntityLastHurtAccessor lastHurtAcc
+                    && lastHurtAcc.goose_curios$getLastHurt() < prevAmount) {
+                lastHurtAcc.goose_curios$setLastHurt(prevAmount);
+            }
+            attackerState.setLastAmount(idx, amount);
+            return false;
+        }
+
+        // 本魔杖通道近 10 tick 未命中过该目标：仅当目标当前无敌帧源自本玩家的九魔·九厄齐射时，放行跨杖独立命中
+        boolean iframeOwnedByThisVolley = attackerState.lastVolleyHitTick != Long.MIN_VALUE
+                && gameTime >= attackerState.lastVolleyHitTick
+                && (gameTime - attackerState.lastVolleyHitTick) < VANILLA_IFRAME_TICKS;
+        if (iframeOwnedByThisVolley) {
+            victim.invulnerableTime = 0;
+            attackerState.record(channelKey, gameTime, amount);
+            attackerState.lastVolleyHitTick = gameTime;
+            armHurtSoundThrottle(attackerUuid, victim, source, gameTime);
+        }
+        return false;
+    }
+
+    /**
+     * 登记本次九魔·九厄命中的受击音效防爆音节流上下文。
+     */
+    static void armHurtSoundThrottle(@Nullable UUID attackerUuid, LivingEntity victim,
+                                     DamageSource source, long gameTime) {
         if (victim == null) {
             return;
-        }
-        if (victim.invulnerableTime > 0) {
-            victim.invulnerableTime = 0;
         }
         UUID victimId = victim.getUUID();
         if (victimId == null || source == null) {
             return;
         }
-        if (HURT_SOUND_THROTTLE_BY_VICTIM.size() > 2048) {
+        if (HURT_SOUND_THROTTLE_BY_VICTIM.size() > 2048 && (gameTime - lastSoundSweepTick) >= 40L) {
+            lastSoundSweepTick = gameTime;
             HURT_SOUND_THROTTLE_BY_VICTIM.entrySet().removeIf(e -> {
                 VictimSoundThrottle st = e.getValue();
                 return (gameTime - st.armedTick) > 80L && (gameTime - st.lastPlayedTick) > 80L;
@@ -428,7 +740,7 @@ public class NineCalamitiesEventHandler {
         }
         VictimSoundThrottle state = HURT_SOUND_THROTTLE_BY_VICTIM.computeIfAbsent(victimId, k -> new VictimSoundThrottle());
         state.armedTick = gameTime;
-        state.armedSource = source;
+        state.armedSourceRef = new java.lang.ref.WeakReference<>(source);
         state.armedAttackerUuid = attackerUuid;
     }
 
@@ -454,11 +766,12 @@ public class NineCalamitiesEventHandler {
         }
         long gameTime = level.getGameTime();
         if (state.armedTick != gameTime) {
-            state.armedSource = null;
+            state.armedSourceRef = null;
             return false;
         }
-        if (state.armedSource == source) {
-            state.armedSource = null;
+        DamageSource armed = state.armedSourceRef != null ? state.armedSourceRef.get() : null;
+        if (armed == source) {
+            state.armedSourceRef = null;
         } else {
             // 兼容同 tick 内重入伤害：仅当确实来自同一施法者的九魔·九厄命中且本 tick 已放过音效时抑制
             if (state.lastPlayedTick != gameTime || state.armedAttackerUuid == null) {
@@ -482,6 +795,11 @@ public class NineCalamitiesEventHandler {
         HURT_SOUND_THROTTLE_BY_VICTIM.clear();
     }
 
+    static void clearInvulnerabilityStates() {
+        IFRAME_STATE_BY_VICTIM.clear();
+        iframeGeneration++;
+    }
+
     private boolean isFiringWeaponWand(Player player) {
         if (player.isUsingItem()) {
             return isWand(player.getUseItem());
@@ -494,7 +812,11 @@ public class NineCalamitiesEventHandler {
     }
 
     boolean isAllowedAttackWeapon(Player player, DamageSource source) {
-        if (resolveSecondaryTagFromDamageSource(source) != null) {
+        return isAllowedAttackWeapon(player, source, resolveSecondaryTagFromDamageSource(source));
+    }
+
+    private boolean isAllowedAttackWeapon(Player player, DamageSource source, @Nullable SecondaryEntityTag preResolvedSecTag) {
+        if (preResolvedSecTag != null) {
             return true;
         }
         if (source.getDirectEntity() instanceof Projectile projectile) {
@@ -579,8 +901,17 @@ public class NineCalamitiesEventHandler {
      */
     @SubscribeEvent(priority = EventPriority.HIGH)
     public void onLivingAttack(LivingAttackEvent event) {
+        LivingEntity victim = event.getEntity();
+        if (victim == null || (victim.level() != null && victim.level().isClientSide())) {
+            return;
+        }
+        if (com.luckgoose.goosecurios.util.CurioPresenceIndex.hasTrackedPlayers()
+                && !com.luckgoose.goosecurios.util.CurioPresenceIndex.hasAnyTracked(
+                        com.luckgoose.goosecurios.util.CurioPresenceIndex.BIT_NINE_CALAMITIES)) {
+            return;
+        }
         Player player = resolveDamagePlayer(event.getSource());
-        if (player == null || event.getEntity() == player || !hasRing(player)) {
+        if (player == null || victim == player || !hasRing(player)) {
             return;
         }
 
@@ -605,25 +936,37 @@ public class NineCalamitiesEventHandler {
         GooseAdvancements.trigger(player, GooseAdvancements.NINE_OATHBREAKER);
     }
 
-    /** 仅在攻击未被其他模组（护盾、格挡、无敌阶段等）取消且目标可受该伤害时，于 LOWEST 阶段全程无视原版无敌帧并启用受击音效节流。 */
+    /** 仅在攻击未被其他模组（护盾、格挡、无敌阶段等）取消且目标可受该伤害时，于 LOWEST 阶段执行按魔杖分通道的 10-tick 无敌帧隔离与受击音效节流。 */
     @SubscribeEvent(priority = EventPriority.LOWEST)
     public void onLivingAttackBypassInvul(LivingAttackEvent event) {
         LivingEntity victim = event.getEntity();
         DamageSource source = event.getSource();
-        if (victim == null || source == null || event.getAmount() <= 0.0F) {
+        if (victim == null || source == null || event.getAmount() <= 0.0F
+                || (victim.level() != null && victim.level().isClientSide())) {
+            return;
+        }
+        if (com.luckgoose.goosecurios.util.CurioPresenceIndex.hasTrackedPlayers()
+                && !com.luckgoose.goosecurios.util.CurioPresenceIndex.hasAnyTracked(
+                        com.luckgoose.goosecurios.util.CurioPresenceIndex.BIT_NINE_CALAMITIES)) {
             return;
         }
         Player player = resolveDamagePlayer(source);
-        if (player == null || player.level().isClientSide() || victim == player
-                || !hasRing(player) || isIronsSpellsDamage(source)
-                || !isAllowedAttackWeapon(player, source)) {
+        if (player == null || player.level().isClientSide() || victim == player || !hasRing(player)) {
+            return;
+        }
+        SecondaryEntityTag secTag = resolveSecondaryTagFromDamageSource(source);
+        if (isIronsSpellsDamage(source) || !isAllowedAttackWeapon(player, source, secTag)) {
             return;
         }
         if (victim.isDeadOrDying() || victim.isInvulnerableTo(source)
                 || (source.is(DamageTypeTags.IS_FIRE) && victim.hasEffect(MobEffects.FIRE_RESISTANCE))) {
             return;
         }
-        bypassInvulnerabilityAndArmSoundThrottle(player.getUUID(), victim, source, player.level().getGameTime());
+        long channelKey = resolveWandChannelKey(player, secTag);
+        if (processPerWandInvulnerability(player.getUUID(), victim, source, event.getAmount(),
+                channelKey, player.level().getGameTime())) {
+            event.setCanceled(true);
+        }
     }
 
     /**
@@ -638,6 +981,16 @@ public class NineCalamitiesEventHandler {
      */
     @SubscribeEvent
     public void onLivingDamage(LivingDamageEvent event) {
+        LivingEntity victim = event.getEntity();
+        if (victim == null || (victim.level() != null && victim.level().isClientSide())) {
+            return;
+        }
+        boolean noTrackedWearer = com.luckgoose.goosecurios.util.CurioPresenceIndex.hasTrackedPlayers()
+                && !com.luckgoose.goosecurios.util.CurioPresenceIndex.hasAnyTracked(
+                        com.luckgoose.goosecurios.util.CurioPresenceIndex.BIT_NINE_CALAMITIES);
+        if (noTrackedWearer && activeSecondaryEntityCount.get() <= 0 && trackedSecondaryEntities.isEmpty()) {
+            return;
+        }
         SecondaryEntityTag secTag = resolveSecondaryTagFromDamageSource(event.getSource());
         Player player = resolveDamagePlayer(event.getSource());
 
@@ -648,10 +1001,10 @@ public class NineCalamitiesEventHandler {
             }
             return;
         }
-        if (event.getEntity() == player) {
+        if (victim == player) {
             return;
         }
-        if (!isAllowedAttackWeapon(player, event.getSource()) || !hasRing(player)) {
+        if (!isAllowedAttackWeapon(player, event.getSource(), secTag) || !hasRing(player)) {
             if (secTag != null && secTag.damageScale() >= 0.0F && Math.abs(secTag.damageScale() - 1.0F) > 1.0E-4F) {
                 event.setAmount(event.getAmount() * secTag.damageScale());
             }
@@ -668,8 +1021,8 @@ public class NineCalamitiesEventHandler {
         double baseBonus = getBaseBonusForCount(wandCount, params);
         double castBonus = 0.0D;
         if (getCastBonusRemainingTicks(player) > 0L) {
-            int castLayers = readCastBonusTypesRaw(player).size();
-            castBonus = getSingleCastLayerBonusForCount(wandCount, params) * castLayers;
+            int castLayers = countCastBonusTypesRaw(player);
+            castBonus = getSingleCastLayerBonus(params) * castLayers;
         }
         double bonus = baseBonus + castBonus;
         double wandMultiplier = secTag != null ? secTag.damageScale() : params.primaryDamageMultiplier();
@@ -705,7 +1058,10 @@ public class NineCalamitiesEventHandler {
         if (!(spell instanceof IChargingSpell charging)) {
             return;
         }
-        if (!(event.getEntity() instanceof Player player)) {
+        if (!(event.getEntity() instanceof Player player) || player.level().isClientSide()) {
+            return;
+        }
+        if (!hasRing(player)) {
             return;
         }
         ItemStack useItem = event.getUseItem();
@@ -915,18 +1271,29 @@ public class NineCalamitiesEventHandler {
     }
 
     public static int getWandTypeCount(Player player, NineCalamitiesConfig.Params params) {
-        Set<ResourceLocation> ids = new HashSet<>();
-        int count = 0;
         int max = params.maxWands();
-        
+        if (max <= 0 || player == null || player.getInventory() == null) {
+            return 0;
+        }
+        // 使用固定长度栈上引用数组去重（至多 9 格），消除每次伤害触发时的 HashSet + 注册表查找分配
+        net.minecraft.world.item.Item[] seen = new net.minecraft.world.item.Item[Math.min(max, 9)];
+        int count = 0;
+        var items = player.getInventory().items;
         for (int i = 0; i < 9 && count < max; i++) {
-            ItemStack stack = player.getInventory().items.get(i);
+            ItemStack stack = items.get(i);
             if (!isWand(stack)) {
                 continue;
             }
-            ResourceLocation id = BuiltInRegistries.ITEM.getKey(stack.getItem());
-            if (ids.add(id)) {
-                count++;
+            net.minecraft.world.item.Item item = stack.getItem();
+            boolean dup = false;
+            for (int j = 0; j < count; j++) {
+                if (seen[j] == item) {
+                    dup = true;
+                    break;
+                }
+            }
+            if (!dup) {
+                seen[count++] = item;
             }
         }
         return count;
@@ -973,8 +1340,7 @@ public class NineCalamitiesEventHandler {
     /**
      * 获取施法加成
      * 
-     * <p>施法加成 = 单层加成 × 施法层数
-     * <p>单层加成 = 魔杖种类数 × 单流派施法加成百分比
+     * <p>施法加成 = 单层加成（默认 5%）× 施法层数
      * <p>施法层数 = 已施放的不同流派数量
      * 
      * @param player 玩家
@@ -985,25 +1351,37 @@ public class NineCalamitiesEventHandler {
             return 0.0D;
         }
         NineCalamitiesConfig.Params params = paramsFor(player);
-        int wandCount = getWandTypeCount(player, params);
-        return getSingleCastLayerBonusForCount(wandCount, params) * readCastBonusTypesRaw(player).size();
+        return getSingleCastLayerBonus(params) * readCastBonusTypesRaw(player).size();
     }
 
     /**
      * 获取单层施法加成
      * 
-     * <p>单层加成 = 魔杖种类数 × 单流派施法加成百分比
+     * <p>单层加成 = 单层施法共振百分比（不再乘以快捷栏魔杖数）
      * 
      * @param player 玩家
      * @return 单层施法加成百分比
      */
     public static double getSingleCastLayerBonus(Player player) {
-        NineCalamitiesConfig.Params params = paramsFor(player);
-        return getSingleCastLayerBonusForCount(getWandTypeCount(player, params), params);
+        return getSingleCastLayerBonus(paramsFor(player));
+    }
+
+    public static double getSingleCastLayerBonus(NineCalamitiesConfig.Params params) {
+        return params.castBonusPerLayerPercent() / 100.0D;
     }
 
     public static double getSingleCastLayerBonusForCount(int wandCount, NineCalamitiesConfig.Params params) {
-        return wandCount * params.castBonusPerWandPercent() / 100.0D;
+        return getSingleCastLayerBonus(params);
+    }
+
+    /**
+     * 获取当前激活的施法共振流派列表（只读副本，供 HUD 按流派色渲染叠层宝石）。
+     */
+    public static List<String> getActiveCastBonusTypes(Player player) {
+        if (player == null) {
+            return List.of();
+        }
+        return readCastBonusTypesRaw(player);
     }
 
     /**
@@ -1056,7 +1434,7 @@ public class NineCalamitiesEventHandler {
         if (getCastBonusRemainingTicks(player) <= 0L) {
             return base;
         }
-        return base + getSingleCastLayerBonusForCount(wandCount, params) * readCastBonusTypesRaw(player).size();
+        return base + getSingleCastLayerBonus(params) * readCastBonusTypesRaw(player).size();
     }
 
     // ==================== 匹配逻辑 ====================
@@ -1167,11 +1545,41 @@ public class NineCalamitiesEventHandler {
         return readCastBonusTypesRaw(player);
     }
 
+    private static int countCastBonusTypesRaw(Player player) {
+        CompoundTag tag = com.luckgoose.goosecurios.util.EntityPersistentDataPeek.peek(player);
+        if (tag == null || !tag.contains(CAST_BONUS_TYPES, Tag.TAG_LIST)) {
+            return 0;
+        }
+        ListTag stored = tag.getList(CAST_BONUS_TYPES, Tag.TAG_STRING);
+        int len = stored.size();
+        if (len == 0) {
+            return 0;
+        }
+        int count = 0;
+        for (int i = 0; i < len; i++) {
+            String value = stored.getString(i);
+            if (value.isBlank()) {
+                continue;
+            }
+            boolean dup = false;
+            for (int j = 0; j < i; j++) {
+                if (value.equals(stored.getString(j))) {
+                    dup = true;
+                    break;
+                }
+            }
+            if (!dup) {
+                count++;
+            }
+        }
+        return count;
+    }
+
     private static List<String> readCastBonusTypesRaw(Player player) {
         List<String> result = new ArrayList<>();
-        CompoundTag tag = player.getPersistentData();
+        CompoundTag tag = com.luckgoose.goosecurios.util.EntityPersistentDataPeek.peek(player);
         
-        if (!tag.contains(CAST_BONUS_TYPES, Tag.TAG_LIST)) {
+        if (tag == null || !tag.contains(CAST_BONUS_TYPES, Tag.TAG_LIST)) {
             return result;
         }
         

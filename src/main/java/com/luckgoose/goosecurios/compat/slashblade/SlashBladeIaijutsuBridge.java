@@ -2,6 +2,7 @@ package com.luckgoose.goosecurios.compat.slashblade;
 
 import com.luckgoose.goosecurios.compat.playbook.PlaybookRoughBladeBridge;
 import com.luckgoose.goosecurios.util.EntityPersistentDataPeek;
+import com.luckgoose.goosecurios.util.GooseEntityExt;
 import com.mojang.logging.LogUtils;
 import mods.flammpfeil.slashblade.capability.concentrationrank.CapabilityConcentrationRank;
 import mods.flammpfeil.slashblade.capability.concentrationrank.IConcentrationRank;
@@ -79,7 +80,7 @@ import java.util.function.Consumer;
  *   <li>格挡成功后按下左键触发完美 SA（免消耗且必暴）或普通 SA（正常消耗）</li>
  * </ul>
  */
-final class SlashBladeIaijutsuBridge {
+public final class SlashBladeIaijutsuBridge {
 
     private static final Logger LOGGER = LogUtils.getLogger();
     private static final String AIR_TRICK_MARKER_TAG = "doForceHit";
@@ -88,6 +89,8 @@ final class SlashBladeIaijutsuBridge {
     private static final String COUNTER_SA_CRIT_TAG = "goose_curios_iaijutsu_sa_crit";
     private static final String COUNTER_SA_CRIT_FALLBACK_TAG = "goose_curios_iaijutsu_sa_crit_fallback";
     private static final double PERFECT_ENTITY_CRIT_FALLBACK_MULT = 1.5D;
+    /** 幻影剑/剑气及其附属子类开启原生 {@code setIsCritical(true)} 的安全基础伤害上限，避免 {@code Mth.ceil + nextInt} 整型溢出。 */
+    static final double MAX_SAFE_NATIVE_CRIT_DAMAGE = 1.0E9D;
     private static final int DEFAULT_PROUD_SOUL_COST = 20;
     private static final long SA_20_DELAYED_DRIVE_ALLOW_TICKS = 80L;
 
@@ -108,7 +111,7 @@ final class SlashBladeIaijutsuBridge {
         }
     }
 
-    private record CounterSaEntityMeta(double multiplier, boolean perfectCrit, boolean critFallback, boolean judgementCut) {
+    private record CounterSaEntityMeta(double multiplier, boolean perfectCrit, boolean critFallback, boolean judgementCut, int generation) {
     }
 
     private static final ThreadLocal<Boolean> AUTHORIZED_COUNTER_CAST = ThreadLocal.withInitial(() -> false);
@@ -116,8 +119,11 @@ final class SlashBladeIaijutsuBridge {
     private static final Map<UUID, HomingContext> PARRY_HOMING_TARGETS = new ConcurrentHashMap<>();
     private static final Map<UUID, Long> SA_20_DELAYED_DRIVE_ALLOW_UNTIL = new ConcurrentHashMap<>();
     private static final ConcurrentLinkedQueue<TrackedProjectile> TRACKED_PROJECTILES = new ConcurrentLinkedQueue<>();
+    /** 仅无 Mixin 单测回退；实机反击 SA 实体元数据直接附着于 GooseEntityExt 侵入式字段（O(1) 零装箱）。 */
     private static final Map<Integer, CounterSaEntityMeta> COUNTER_SA_ENTITIES = new ConcurrentHashMap<>();
+    private static final AtomicInteger ACTIVE_COUNTER_SA_COUNT = new AtomicInteger();
     private static final AtomicInteger ACTIVE_COUNTER_JUDGEMENT_CUT_COUNT = new AtomicInteger();
+    private static volatile int counterSaGeneration = 1;
     private static final ClassValue<Boolean> HAS_CUSTOM_DO_ARTS_OVERRIDE = new ClassValue<>() {
         @Override
         protected Boolean computeValue(Class<?> type) {
@@ -163,12 +169,25 @@ final class SlashBladeIaijutsuBridge {
         registerChargeAndSlashArtListeners(eventBus);
         registerDoSlashListener(eventBus);
         registerInputCommandListeners(eventBus);
-        eventBus.addListener(EventPriority.HIGH, false,
-                EntityJoinLevelEvent.class, SlashBladeIaijutsuBridge::onEntityJoinLevel);
-        eventBus.addListener(EventPriority.LOWEST, true,
-                EntityJoinLevelEvent.class, SlashBladeIaijutsuBridge::onEntityJoinCanceled);
-        eventBus.addListener(EventPriority.NORMAL, false,
-                TickEvent.ServerTickEvent.class, SlashBladeIaijutsuBridge::onServerTick);
+        eventBus.register(new SlashBladeForgeAsmListener());
+    }
+
+    /** ASM 生成 Forge 原生事件监听器，替代 3 个 Lambda 监听消除 EventBus.doCastFilter 强转。 */
+    public static final class SlashBladeForgeAsmListener {
+        @net.minecraftforge.eventbus.api.SubscribeEvent(priority = EventPriority.HIGH)
+        public void handleEntityJoinLevel(EntityJoinLevelEvent event) {
+            onEntityJoinLevel(event);
+        }
+
+        @net.minecraftforge.eventbus.api.SubscribeEvent(priority = EventPriority.LOWEST, receiveCanceled = true)
+        public void handleEntityJoinCanceled(EntityJoinLevelEvent event) {
+            onEntityJoinCanceled(event);
+        }
+
+        @net.minecraftforge.eventbus.api.SubscribeEvent(priority = EventPriority.NORMAL)
+        public void handleServerTick(TickEvent.ServerTickEvent event) {
+            onServerTick(event);
+        }
     }
 
     static boolean isSlashBlade(ItemStack stack) {
@@ -299,11 +318,27 @@ final class SlashBladeIaijutsuBridge {
     }
 
     static boolean hasActiveCounterSaEntities() {
-        return !COUNTER_SA_ENTITIES.isEmpty();
+        return ACTIVE_COUNTER_SA_COUNT.get() > 0 || !COUNTER_SA_ENTITIES.isEmpty();
     }
 
-    private static void putTrackedCounterEntity(int entityId, CounterSaEntityMeta meta) {
-        CounterSaEntityMeta prev = COUNTER_SA_ENTITIES.put(entityId, meta);
+    private static void putTrackedCounterEntity(Entity entity, CounterSaEntityMeta meta) {
+        if (entity instanceof GooseEntityExt ext) {
+            CounterSaEntityMeta prev = (CounterSaEntityMeta) ext.goose_curios$getCounterSaMeta();
+            boolean prevValid = prev != null && prev.generation() == counterSaGeneration;
+            ext.goose_curios$setCounterSaMeta(meta);
+            if (!prevValid) {
+                ACTIVE_COUNTER_SA_COUNT.incrementAndGet();
+            }
+            boolean wasJc = prevValid && prev.judgementCut();
+            boolean isJc = meta.judgementCut();
+            if (!wasJc && isJc) {
+                ACTIVE_COUNTER_JUDGEMENT_CUT_COUNT.incrementAndGet();
+            } else if (wasJc && !isJc) {
+                ACTIVE_COUNTER_JUDGEMENT_CUT_COUNT.updateAndGet(v -> Math.max(0, v - 1));
+            }
+            return;
+        }
+        CounterSaEntityMeta prev = COUNTER_SA_ENTITIES.put(entity.getId(), meta);
         boolean wasJc = prev != null && prev.judgementCut();
         boolean isJc = meta.judgementCut();
         if (!wasJc && isJc) {
@@ -311,6 +346,29 @@ final class SlashBladeIaijutsuBridge {
         } else if (wasJc && !isJc) {
             ACTIVE_COUNTER_JUDGEMENT_CUT_COUNT.updateAndGet(v -> Math.max(0, v - 1));
         }
+    }
+
+    static void removeTrackedCounterEntity(Entity entity) {
+        if (entity == null) {
+            return;
+        }
+        if (entity instanceof GooseEntityExt ext) {
+            CounterSaEntityMeta removed = (CounterSaEntityMeta) ext.goose_curios$getCounterSaMeta();
+            if (removed != null) {
+                ext.goose_curios$setCounterSaMeta(null);
+                if (removed.generation() == counterSaGeneration) {
+                    ACTIVE_COUNTER_SA_COUNT.updateAndGet(v -> Math.max(0, v - 1));
+                    if (removed.judgementCut()) {
+                        ACTIVE_COUNTER_JUDGEMENT_CUT_COUNT.updateAndGet(v -> Math.max(0, v - 1));
+                    }
+                }
+            }
+            if (!COUNTER_SA_ENTITIES.isEmpty()) {
+                removeTrackedCounterEntity(entity.getId());
+            }
+            return;
+        }
+        removeTrackedCounterEntity(entity.getId());
     }
 
     static void removeTrackedCounterEntity(int entityId) {
@@ -328,7 +386,12 @@ final class SlashBladeIaijutsuBridge {
         if (direct == null) {
             return null;
         }
-        if (!COUNTER_SA_ENTITIES.isEmpty()) {
+        if (direct instanceof GooseEntityExt ext) {
+            CounterSaEntityMeta attached = (CounterSaEntityMeta) ext.goose_curios$getCounterSaMeta();
+            if (attached != null && attached.generation() == counterSaGeneration) {
+                return attached;
+            }
+        } else if (!COUNTER_SA_ENTITIES.isEmpty()) {
             CounterSaEntityMeta mem = COUNTER_SA_ENTITIES.get(direct.getId());
             if (mem != null) {
                 return mem;
@@ -340,12 +403,17 @@ final class SlashBladeIaijutsuBridge {
         }
         if (tag.getBoolean(COUNTER_SA_TAG) || tag.contains(COUNTER_SA_MULT_TAG)) {
             double mult = tag.contains(COUNTER_SA_MULT_TAG) ? tag.getDouble(COUNTER_SA_MULT_TAG) : 1.0D;
-            return new CounterSaEntityMeta(
+            CounterSaEntityMeta meta = new CounterSaEntityMeta(
                     mult > 1.0001D ? mult : 1.0D,
                     tag.getBoolean(COUNTER_SA_CRIT_TAG),
                     tag.getBoolean(COUNTER_SA_CRIT_FALLBACK_TAG),
-                    direct instanceof EntityJudgementCut
+                    direct instanceof EntityJudgementCut,
+                    counterSaGeneration
             );
+            if (direct instanceof GooseEntityExt ext) {
+                putTrackedCounterEntity(direct, meta);
+            }
+            return meta;
         }
         return null;
     }
@@ -442,7 +510,9 @@ final class SlashBladeIaijutsuBridge {
         SA_20_DELAYED_DRIVE_ALLOW_UNTIL.clear();
         TRACKED_PROJECTILES.clear();
         COUNTER_SA_ENTITIES.clear();
+        ACTIVE_COUNTER_SA_COUNT.set(0);
         ACTIVE_COUNTER_JUDGEMENT_CUT_COUNT.set(0);
+        counterSaGeneration++;
     }
 
     static long sCeilingPoints(IConcentrationRank rank) {
@@ -1069,7 +1139,9 @@ final class SlashBladeIaijutsuBridge {
     }
 
     static void removeClientSaSpeed(int entityId) {
-        CLIENT_SA_SPEEDS.remove(entityId);
+        if (!CLIENT_SA_SPEEDS.isEmpty()) {
+            CLIENT_SA_SPEEDS.remove(entityId);
+        }
     }
 
     static void clearClientSaSpeeds() {
@@ -1223,9 +1295,11 @@ final class SlashBladeIaijutsuBridge {
         return null;
     }
 
+    @SuppressWarnings({"unchecked", "rawtypes"})
     private static <T extends Event> void addDynamicEventListener(
             IEventBus eventBus, Class<T> eventClass, EventPriority priority, Consumer<Event> consumer) {
-        eventBus.addListener(priority, false, eventClass, consumer::accept);
+        // 直接传递单层 Consumer，消除多余的 consumer::accept 双层嵌套 Lambda 跳转
+        eventBus.addListener(priority, false, eventClass, (Consumer) consumer);
     }
 
     @Nullable
@@ -1284,13 +1358,13 @@ final class SlashBladeIaijutsuBridge {
                 return;
             }
             try {
-                if (!(boolean) isSelectedMh.invokeExact(event)) {
-                    return;
-                }
                 if (!(getEntityMh.invokeExact(event) instanceof LivingEntity wearer) || wearer.level().isClientSide()) {
                     return;
                 }
                 if (!IaijutsuIroncladState.isEquipped(wearer.getUUID())) {
+                    return;
+                }
+                if (!(boolean) isSelectedMh.invokeExact(event)) {
                     return;
                 }
                 IaijutsuIroncladState.PlayerData data = IaijutsuIroncladState.getIfPresent(wearer.getUUID());
@@ -1530,8 +1604,8 @@ final class SlashBladeIaijutsuBridge {
         if (parentMeta == null) {
             return false;
         }
-        putTrackedCounterEntity(slashEffect.getId(), new CounterSaEntityMeta(
-                parentMeta.multiplier(), parentMeta.perfectCrit(), false, false));
+        putTrackedCounterEntity(slashEffect, new CounterSaEntityMeta(
+                parentMeta.multiplier(), parentMeta.perfectCrit(), false, false, counterSaGeneration));
         if (parentMeta.perfectCrit()) {
             slashEffect.setIsCritical(true);
         }
@@ -1539,9 +1613,18 @@ final class SlashBladeIaijutsuBridge {
     }
 
     private static void onEntityJoinCanceled(EntityJoinLevelEvent event) {
-        if (event.isCanceled() && event.getLevel() instanceof ServerLevel && !COUNTER_SA_ENTITIES.isEmpty()) {
-            removeTrackedCounterEntity(event.getEntity().getId());
+        if (event.isCanceled() && event.getLevel() instanceof ServerLevel && hasActiveCounterSaEntities()) {
+            removeTrackedCounterEntity(event.getEntity());
         }
+    }
+
+    /**
+     * 判断拔刀剑剑气/幻影剑（含附属覆写 {@code onHitEntity} 的子类，如 {@code EntityDrivePlus}）的基础伤害
+     * 是否适合开启原生 {@code setIsCritical(true)}：若为负值、非有限数（NaN/Infinity）或超大数值，
+     * 拔刀剑及附属 {@code random.nextInt(Mth.ceil(...) / 2 + 2)} 会因 {@code bound <= 0} 抛异常崩服。
+     */
+    static boolean isSafeForNativeSummonedSwordCrit(double damage) {
+        return Double.isFinite(damage) && damage >= 0.0D && damage < MAX_SAFE_NATIVE_CRIT_DAMAGE;
     }
 
     private static void onEntityJoinLevel(EntityJoinLevelEvent event) {
@@ -1602,7 +1685,14 @@ final class SlashBladeIaijutsuBridge {
             boolean isJc = entity instanceof EntityJudgementCut;
             if (perfectCrit) {
                 if (entity instanceof EntityAbstractSummonedSword summoned) {
-                    summoned.setIsCritical(true);
+                    double baseDmg = summoned.getDamage();
+                    if (isSafeForNativeSummonedSwordCrit(baseDmg)) {
+                        summoned.setIsCritical(true);
+                    } else if (Double.isFinite(baseDmg) && baseDmg > 0.0D) {
+                        // 超大基础伤害跳过原生 Mth.ceil + nextInt 暴击分支，改走 1.5x 安全必暴兜底，防止附属覆写子类整型溢出崩溃
+                        critFallback = true;
+                    }
+                    // 负值或 NaN/Infinity 异常伤害不强置暴击，避免未受 Mixin 保护的附属子类触发 nextInt(<= 0) 崩服
                 } else if (isJc) {
                     ((EntityJudgementCut) entity).setIsCritical(true);
                 } else if (entity instanceof EntitySlashEffect slashEffect) {
@@ -1612,7 +1702,7 @@ final class SlashBladeIaijutsuBridge {
                     critFallback = true;
                 }
             }
-            putTrackedCounterEntity(entity.getId(), new CounterSaEntityMeta(mult, perfectCrit, critFallback, isJc));
+            putTrackedCounterEntity(entity, new CounterSaEntityMeta(mult, perfectCrit, critFallback, isJc, counterSaGeneration));
         }
 
         if (!(entity instanceof EntityAbstractSummonedSword projectile)) {

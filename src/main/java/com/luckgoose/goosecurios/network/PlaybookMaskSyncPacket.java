@@ -47,8 +47,8 @@ public record PlaybookMaskSyncPacket(
     public static void encode(PlaybookMaskSyncPacket msg, FriendlyByteBuf buf) {
         buf.writeUUID(msg.playerUuid);
         buf.writeBoolean(msg.equipped);
-        buf.writeVarInt(msg.styleOrdinal);
-        buf.writeVarInt(msg.previousStyleOrdinal);
+        buf.writeByte(msg.styleOrdinal);
+        buf.writeByte(msg.previousStyleOrdinal);
         buf.writeByte(msg.action.ordinal());
         buf.writeVarInt(msg.settingsMask & PlaybookSettings.VALID_MASK);
     }
@@ -56,8 +56,8 @@ public record PlaybookMaskSyncPacket(
     public static PlaybookMaskSyncPacket decode(FriendlyByteBuf buf) {
         UUID uuid = buf.readUUID();
         boolean equipped = buf.readBoolean();
-        int styleOrd = buf.readVarInt();
-        int prevStyleOrd = buf.readVarInt();
+        int styleOrd = buf.readByte();
+        int prevStyleOrd = buf.readByte();
         int actionOrd = Math.max(0, Math.min(Action.VALUES.length - 1, buf.readUnsignedByte()));
         int mask = buf.readVarInt() & PlaybookSettings.VALID_MASK;
         return new PlaybookMaskSyncPacket(uuid, equipped, styleOrd, prevStyleOrd, Action.VALUES[actionOrd], mask);

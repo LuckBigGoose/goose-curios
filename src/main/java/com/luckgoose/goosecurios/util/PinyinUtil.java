@@ -51,6 +51,56 @@ public final class PinyinUtil {
         return formsFor(text);
     }
 
+    /**
+     * 仅在文本含汉字时返回缓存或转写后的拼音形态；纯非汉字文本返回 {@code null} 且零对象分配。
+     * 先做无锁缓存命中，避免每次检索重复扫描 {@link #containsHan(String)}。
+     */
+    public static SearchForms searchFormsIfHan(String text) {
+        if (text == null || text.isEmpty()) {
+            return null;
+        }
+        SearchForms cached = CACHE.get(text);
+        if (cached != null) {
+            return cached;
+        }
+        if (!containsHan(text)) {
+            return null;
+        }
+        return computeAndCacheHan(text);
+    }
+
+    /** 在后台守护线程异步预热 ICU4J Han-Latin 与一批中文条目缓存，彻底消除首次拼音搜索的主线程冻结。 */
+    public static void prewarmAsync(java.util.List<String> texts) {
+        if (texts == null || texts.isEmpty()) {
+            return;
+        }
+        java.util.List<String> pending = null;
+        for (int i = 0, n = texts.size(); i < n; i++) {
+            String t = texts.get(i);
+            if (t != null && !t.isEmpty() && !CACHE.containsKey(t) && containsHan(t)) {
+                if (pending == null) {
+                    pending = new java.util.ArrayList<>(Math.min(n, 256));
+                }
+                pending.add(t);
+            }
+        }
+        if (pending == null || pending.isEmpty()) {
+            return;
+        }
+        final java.util.List<String> batch = pending;
+        Thread worker = new Thread(() -> {
+            for (int i = 0, n = batch.size(); i < n; i++) {
+                String t = batch.get(i);
+                if (!CACHE.containsKey(t)) {
+                    computeAndCacheHan(t);
+                }
+            }
+        }, "goose-curios-pinyin-prewarm");
+        worker.setDaemon(true);
+        worker.setPriority(Thread.MIN_PRIORITY);
+        worker.start();
+    }
+
     /** Convert Chinese text to pinyin (no tones, lowercase). Non-Chinese chars pass through unchanged. */
     public static String toPinyin(String text) {
         return formsFor(text).full();
@@ -74,7 +124,10 @@ public final class PinyinUtil {
             String lower = text.toLowerCase(Locale.ROOT);
             return new SearchForms(lower, lower);
         }
+        return computeAndCacheHan(text);
+    }
 
+    private static SearchForms computeAndCacheHan(String text) {
         SearchForms forms;
         try {
             forms = transliterate(text);

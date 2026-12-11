@@ -539,6 +539,7 @@ public final class PlaybookState {
     private static final Map<UUID, PlayerData> PLAYER_DATA = new ConcurrentHashMap<>();
     private static final Set<UUID> SERVER_EQUIPPED = ConcurrentHashMap.newKeySet();
     private static final Set<UUID> PENDING_REFRESH = ConcurrentHashMap.newKeySet();
+    private static volatile boolean anyServerEquipped;
     @Nullable
     private static volatile CachedConfigParams cachedServerParams;
     @Nullable
@@ -625,6 +626,7 @@ public final class PlaybookState {
     public static void clearPlayer(UUID playerUuid) {
         PLAYER_DATA.remove(playerUuid);
         SERVER_EQUIPPED.remove(playerUuid);
+        anyServerEquipped = !SERVER_EQUIPPED.isEmpty();
         PENDING_REFRESH.remove(playerUuid);
     }
 
@@ -641,6 +643,7 @@ public final class PlaybookState {
     public static void clearAll() {
         PLAYER_DATA.clear();
         SERVER_EQUIPPED.clear();
+        anyServerEquipped = false;
         PENDING_REFRESH.clear();
         cachedServerParams = null;
     }
@@ -648,8 +651,10 @@ public final class PlaybookState {
     public static void setServerEquipped(UUID playerUuid, boolean equipped) {
         if (equipped) {
             SERVER_EQUIPPED.add(playerUuid);
+            anyServerEquipped = true;
         } else {
             SERVER_EQUIPPED.remove(playerUuid);
+            anyServerEquipped = !SERVER_EQUIPPED.isEmpty();
             PlayerData data = PLAYER_DATA.get(playerUuid);
             if (data != null) {
                 data.resetAll();
@@ -659,8 +664,12 @@ public final class PlaybookState {
         }
     }
 
+    public static boolean hasAnyServerEquipped() {
+        return anyServerEquipped;
+    }
+
     public static boolean isServerEquipped(UUID playerUuid) {
-        return SERVER_EQUIPPED.contains(playerUuid);
+        return anyServerEquipped && SERVER_EQUIPPED.contains(playerUuid);
     }
 
     public static void requestEquipmentRefresh(UUID playerUuid) {
@@ -668,7 +677,7 @@ public final class PlaybookState {
     }
 
     public static boolean consumeEquipmentRefresh(UUID playerUuid) {
-        return PENDING_REFRESH.remove(playerUuid);
+        return !PENDING_REFRESH.isEmpty() && PENDING_REFRESH.remove(playerUuid);
     }
 
     /**

@@ -231,48 +231,34 @@ public class BondWillClientDisplay {
         graphics.drawString(minecraft.font, cachedBonusText, width / 2 - textWidth / 2, y + 7, textColor, true);
     }
 
-    /** 将原 72 次 1px fill() 合并为最多 3 段水平渐变 Quad 单次 Draw Call 提交。 */
+    /** 将原 72 次 1px fill() 合并为最多 3 段水平渐变 Quad 直接写入 RenderType.gui() 批次（零 graphics.flush()）。 */
     private static void drawHorizontalGradientBar(GuiGraphics graphics, int x0, int y0, int totalW, int filledW, int h) {
-        graphics.flush();
         int spans = PROGRESS_COLORS.length - 1;
         float spanTotal = Math.max(1.0F, (float) totalW);
         Matrix4f pose = graphics.pose().last().pose();
-        Tesselator tess = Tesselator.getInstance();
-        BufferBuilder buf = tess.getBuilder();
-        RenderSystem.enableBlend();
-        RenderSystem.defaultBlendFunc();
-        RenderSystem.setShader(GameRenderer::getPositionColorShader);
-        try {
-            buf.begin(VertexFormat.Mode.QUADS, DefaultVertexFormat.POSITION_COLOR);
-            for (int s = 0; s < spans; s++) {
-                float segStartPx = (s * spanTotal) / spans;
-                float segEndPx = ((s + 1) * spanTotal) / spans;
-                if (segStartPx >= filledW) {
-                    break;
-                }
-                float drawEndPx = Math.min(filledW, segEndPx);
-                if (drawEndPx <= segStartPx) {
-                    continue;
-                }
-                int colL = PROGRESS_COLORS[s];
-                float endFrac = (drawEndPx - segStartPx) / Math.max(1.0E-4F, segEndPx - segStartPx);
-                int colR = endFrac >= 0.999F ? PROGRESS_COLORS[s + 1] : lerpColor(PROGRESS_COLORS[s], PROGRESS_COLORS[s + 1], endFrac);
-                float xl = x0 + segStartPx;
-                float xr = x0 + drawEndPx;
-                float yb = y0 + h;
-                int aL = (colL >>> 24) & 0xFF, rL = (colL >>> 16) & 0xFF, gL = (colL >>> 8) & 0xFF, bL = colL & 0xFF;
-                int aR = (colR >>> 24) & 0xFF, rR = (colR >>> 16) & 0xFF, gR = (colR >>> 8) & 0xFF, bR = colR & 0xFF;
-                buf.vertex(pose, xl, yb, 0.0F).color(rL, gL, bL, aL).endVertex();
-                buf.vertex(pose, xr, yb, 0.0F).color(rR, gR, bR, aR).endVertex();
-                buf.vertex(pose, xr, y0, 0.0F).color(rR, gR, bR, aR).endVertex();
-                buf.vertex(pose, xl, y0, 0.0F).color(rL, gL, bL, aL).endVertex();
+        com.mojang.blaze3d.vertex.VertexConsumer vc = graphics.bufferSource().getBuffer(net.minecraft.client.renderer.RenderType.gui());
+        float yb = y0 + h;
+        for (int s = 0; s < spans; s++) {
+            float segStartPx = (s * spanTotal) / spans;
+            float segEndPx = ((s + 1) * spanTotal) / spans;
+            if (segStartPx >= filledW) {
+                break;
             }
-            tess.end();
-        } finally {
-            if (buf.building()) {
-                buf.discard();
+            float drawEndPx = Math.min(filledW, segEndPx);
+            if (drawEndPx <= segStartPx) {
+                continue;
             }
-            RenderSystem.disableBlend();
+            int colL = PROGRESS_COLORS[s];
+            float endFrac = (drawEndPx - segStartPx) / Math.max(1.0E-4F, segEndPx - segStartPx);
+            int colR = endFrac >= 0.999F ? PROGRESS_COLORS[s + 1] : lerpColor(PROGRESS_COLORS[s], PROGRESS_COLORS[s + 1], endFrac);
+            float xl = x0 + segStartPx;
+            float xr = x0 + drawEndPx;
+            int aL = (colL >>> 24) & 0xFF, rL = (colL >>> 16) & 0xFF, gL = (colL >>> 8) & 0xFF, bL = colL & 0xFF;
+            int aR = (colR >>> 24) & 0xFF, rR = (colR >>> 16) & 0xFF, gR = (colR >>> 8) & 0xFF, bR = colR & 0xFF;
+            vc.vertex(pose, xl, y0, 0.0F).color(rL, gL, bL, aL).endVertex();
+            vc.vertex(pose, xl, yb, 0.0F).color(rL, gL, bL, aL).endVertex();
+            vc.vertex(pose, xr, yb, 0.0F).color(rR, gR, bR, aR).endVertex();
+            vc.vertex(pose, xr, y0, 0.0F).color(rR, gR, bR, aR).endVertex();
         }
     }
 

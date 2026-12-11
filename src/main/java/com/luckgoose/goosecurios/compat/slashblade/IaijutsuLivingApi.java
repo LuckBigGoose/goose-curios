@@ -65,7 +65,7 @@ public final class IaijutsuLivingApi {
             double aggroRadius
     ) {
         public static final StateSnapshot INACTIVE = new StateSnapshot(
-                false, Phase.IDLE, 0, 10, 0, 7, 12, 0, 2, 0, 60, 0, 3, 0, 0, -1,
+                false, Phase.IDLE, 0, 5, 0, 6, 11, 0, 2, 0, 60, 0, 3, 0, 0, -1,
                 GuardGrade.NONE, false, GuardGrade.NONE, 1.0D, 0.0F, false, false, 16.0D
         );
 
@@ -194,7 +194,15 @@ public final class IaijutsuLivingApi {
     }
 
     /**
+     * 读取服务端实时配置下的纳刀自然剑势上限（超出部分为额外剑势，仅通过完美/精准格挡叠加）。
+     */
+    public static int getEffectiveAutoPressureCap() {
+        return Params.fromConfig().effectiveAutoPressureCap();
+    }
+
+    /**
      * 读取指定佩戴者的实时《寸鞘·明镜见切》状态与服务端实时配置快照。
+     * 其中 {@code perfectWindowTicks} / {@code preciseWindowTicks} 为计入当前剑势分段延窗后的实际生效窗口。
      */
     public static StateSnapshot getStateSnapshot(@Nullable LivingEntity wearer) {
         if (wearer == null) {
@@ -207,6 +215,11 @@ public final class IaijutsuLivingApi {
         Params params = Params.fromConfig();
         PlayerData data = IaijutsuIroncladState.getOrCreate(uuid);
         IaijutsuPenetrationHandler.PenetrationPolicy policy = IaijutsuPenetrationHandler.PenetrationPolicy.fromConfig();
+        return buildStateSnapshot(data, params, policy);
+    }
+
+    static StateSnapshot buildStateSnapshot(PlayerData data, Params params,
+                                            IaijutsuPenetrationHandler.PenetrationPolicy policy) {
         GuardGrade primed = data.primedCounterGrade();
         boolean canBypassShielding = primed != GuardGrade.NONE
                 && policy.isFullTier(primed)
@@ -216,14 +229,18 @@ public final class IaijutsuLivingApi {
                 && policy.isActiveFor(primed)
                 && policy.immuneToCounterReflection();
 
+        int curStacks = data.stacks(params.maxPressureStacks());
+        int effectivePerfectWindow = params.computeEffectivePerfectWindowTicks(curStacks);
+        int effectivePreciseWindow = params.computeEffectivePreciseWindowTicks(curStacks);
+
         return new StateSnapshot(
                 true,
                 data.phase(),
-                data.stacks(params.maxPressureStacks()),
+                curStacks,
                 params.maxPressureStacks(),
                 data.guardElapsedTicks(),
-                params.perfectWindowTicks(),
-                params.preciseWindowTicks(),
+                effectivePerfectWindow,
+                effectivePreciseWindow,
                 data.normalBlockHitsThisStance(),
                 params.normalGuardMaxHits(),
                 data.counterWindowTicksRemaining(),

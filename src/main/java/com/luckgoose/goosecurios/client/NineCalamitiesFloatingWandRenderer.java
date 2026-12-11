@@ -1,5 +1,7 @@
 package com.luckgoose.goosecurios.client;
 
+import com.Polarice3.Goety.api.items.magic.IWand;
+import com.Polarice3.Goety.api.magic.IChargingSpell;
 import com.luckgoose.goosecurios.config.GooseClientConfig;
 import com.luckgoose.goosecurios.event.NineCalamitiesFormationMath;
 import com.luckgoose.goosecurios.event.NineCalamitiesVolleyManager;
@@ -145,9 +147,20 @@ public final class NineCalamitiesFloatingWandRenderer {
         }
 
         if (isLocal) {
+            boolean hasChargingFloating = false;
+            for (WandAnimSlot slot : state.slots.values()) {
+                if (slot.present && slot.wandStack != null && !slot.wandStack.isEmpty()
+                        && slot.wandStack.getItem() instanceof IWand wand
+                        && wand.getSpell(slot.wandStack) instanceof IChargingSpell) {
+                    hasChargingFloating = true;
+                    break;
+                }
+            }
             NineCalamitiesVolleyManager.setClientLocalChantState(
-                    state.chanting && !state.channeling && state.chantTotalTicks > 0,
-                    state.chantTotalTicks
+                    state.chanting,
+                    state.channeling,
+                    state.chantTotalTicks,
+                    hasChargingFloating
             );
             NineCalamitiesClientDisplay.acceptLocalChantSync(
                     state.active,
@@ -277,6 +290,7 @@ public final class NineCalamitiesFloatingWandRenderer {
     public static void onRenderPlayerPost(RenderPlayerEvent.Post event) {
         if (STATES.isEmpty()
                 || PlaybookPlayerTransformRenderer.isSlicing()
+                || PlaybookOculusCompat.isShadowPass()
                 || !GooseClientConfig.nineCalamitiesVfxEnabled()) {
             return;
         }
@@ -413,41 +427,18 @@ public final class NineCalamitiesFloatingWandRenderer {
         }
         Camera camera = event.getCamera();
         Vec3 camPos = camera.getPosition();
+        double camX = camPos.x;
+        double camY = camPos.y;
+        double camZ = camPos.z;
         float partialTick = event.getPartialTick();
         boolean firstPerson = mc.options.getCameraType().isFirstPerson();
 
-        boolean anyVisible = false;
-        for (Map.Entry<UUID, PlayerFloatingState> e : STATES.entrySet()) {
-            PlayerFloatingState st = e.getValue();
-            if (st.slots.isEmpty()) {
-                continue;
-            }
-            Player p = mc.level.getPlayerByUUID(e.getKey());
-            if (p != null && p.isAlive() && !p.isInvisible() && !BondWillCloakRenderState.shouldCloak(p)
-                    && !(firstPerson && p == mc.player)) {
-                anyVisible = true;
-                break;
-            }
-        }
-        if (!anyVisible) {
-            return;
-        }
-
         PoseStack poseStack = event.getPoseStack();
-        poseStack.pushPose();
+        boolean batchStarted = false;
+        Tesselator tess = Tesselator.getInstance();
+        BufferBuilder buf = tess.getBuilder();
+        Matrix4f matrix = null;
         try {
-            Matrix4f matrix = poseStack.last().pose();
-            RenderSystem.disableCull();
-            RenderSystem.enableDepthTest();
-            RenderSystem.depthMask(false);
-            RenderSystem.enableBlend();
-            RenderSystem.blendFunc(GlStateManager.SourceFactor.SRC_ALPHA, GlStateManager.DestFactor.ONE);
-            RenderSystem.setShader(GameRenderer::getPositionColorShader);
-
-            Tesselator tess = Tesselator.getInstance();
-            BufferBuilder buf = tess.getBuilder();
-            buf.begin(VertexFormat.Mode.QUADS, DefaultVertexFormat.POSITION_COLOR);
-
             for (Map.Entry<UUID, PlayerFloatingState> e : STATES.entrySet()) {
                 PlayerFloatingState st = e.getValue();
                 if (st.slots.isEmpty()) {
@@ -463,77 +454,131 @@ public final class NineCalamitiesFloatingWandRenderer {
                 if (mc.cameraEntity != null && mc.cameraEntity.distanceToSqr(p) > 64.0D * 64.0D) {
                     continue;
                 }
-                Vec3 interpPos = p.getPosition(partialTick);
+                if (!batchStarted) {
+                    poseStack.pushPose();
+                    matrix = poseStack.last().pose();
+                    RenderSystem.disableCull();
+                    RenderSystem.enableDepthTest();
+                    RenderSystem.depthMask(false);
+                    RenderSystem.enableBlend();
+                    RenderSystem.blendFunc(GlStateManager.SourceFactor.SRC_ALPHA, GlStateManager.DestFactor.ONE);
+                    RenderSystem.setShader(GameRenderer::getPositionColorShader);
+                    buf.begin(VertexFormat.Mode.QUADS, DefaultVertexFormat.POSITION_COLOR);
+                    batchStarted = true;
+                }
+                double px = Mth.lerp(partialTick, p.xo, p.getX());
+                double py = Mth.lerp(partialTick, p.yo, p.getY());
+                double pz = Mth.lerp(partialTick, p.zo, p.getZ());
                 Vec3 lookDir = p.getViewVector(partialTick);
                 float bodyYaw = st.yawInitialized ? st.smoothBodyYaw : Mth.rotLerp(partialTick, p.yBodyRotO, p.yBodyRot);
 
                 double yawRad = Math.toRadians(bodyYaw);
-                Vec3 right = new Vec3(-Math.cos(yawRad), 0.0D, -Math.sin(yawRad));
-                Vec3 up = new Vec3(0.0D, 1.0D, 0.0D);
+                double sinYaw = Math.sin(yawRad);
+                double cosYaw = Math.cos(yawRad);
+                double rightX = -cosYaw;
+                double rightZ = -sinYaw;
+                double lookLenSq = lookDir.lengthSqr();
+                double aimX, aimY, aimZ;
+                if (lookLenSq > 1.0E-5D) {
+                    double invLen = 1.0D / Math.sqrt(lookLenSq);
+                    aimX = lookDir.x * invLen;
+                    aimY = lookDir.y * invLen;
+                    aimZ = lookDir.z * invLen;
+                } else {
+                    aimX = -sinYaw;
+                    aimY = 0.0D;
+                    aimZ = cosYaw;
+                }
+                float safeTotal = Math.max(1.0F, st.smoothTotalCount);
+                double baseY = p.isCrouching() ? 1.04D : 1.32D;
+                double arcRadius = 0.72D + 0.038D * Math.min(NineCalamitiesFormationMath.MAX_FLOATING_SLOTS, safeTotal) + 0.14D * st.smoothChantProgress;
+                double bobAmp = 0.052D * (1.0D - 0.45D * st.smoothChantProgress);
 
                 for (WandAnimSlot slot : st.slots.values()) {
                     if (slot.presence <= 0.03F) {
                         continue;
                     }
-                    Vec3 rel = computeSmoothRelativeOffset(
-                            bodyYaw, p.isCrouching(), slot.currentIndex, st.smoothTotalCount,
-                            st.animTime, st.smoothChantProgress, slot.recoil, lookDir
-                    );
-                    Vec3 worldCenter = interpPos.add(rel);
-                    float radius = (0.14F + 0.09F * st.smoothChantProgress + 0.14F * slot.recoil) * slot.presence;
-                    float width = 0.022F + 0.015F * st.smoothChantProgress;
                     float alphaF = (0.28F + 0.42F * st.smoothChantProgress + 0.30F * slot.recoil) * slot.presence;
                     int alpha = Mth.clamp(Math.round(alphaF * 255.0F), 0, 255);
                     if (alpha <= 4) {
                         continue;
                     }
+                    float smoothFanDeg = computeFanAngleDeg(slot.currentIndex, safeTotal);
+                    double angleRad = Math.toRadians(smoothFanDeg);
+                    double cosA = Math.cos(angleRad);
+                    double sinA = Math.sin(angleRad);
+                    double backDist = 0.78D - 0.20D * (1.0D - cosA) - 0.14D * st.smoothChantProgress;
+                    double lateral = sinA * arcRadius;
+                    double vertical = cosA * (arcRadius * 0.58D) - 0.06D;
+                    double bobY = Math.sin(st.animTime * 2.7D + slot.currentIndex * 1.05D) * bobAmp;
+                    double thrust = Math.sin(Mth.clamp(slot.recoil, 0.0F, 1.0F) * Math.PI) * 0.34D;
+
+                    float cx = (float) (px + sinYaw * backDist - cosYaw * lateral + aimX * thrust - camX);
+                    float cy = (float) (py + baseY + vertical + bobY + aimY * thrust - camY);
+                    float cz = (float) (pz - cosYaw * backDist - sinYaw * lateral + aimZ * thrust - camZ);
+
+                    float radius = (0.14F + 0.09F * st.smoothChantProgress + 0.14F * slot.recoil) * slot.presence;
+                    float width = 0.022F + 0.015F * st.smoothChantProgress;
                     int r = (slot.spellColorRgb >> 16) & 0xFF;
                     int g = (slot.spellColorRgb >> 8) & 0xFF;
                     int b = slot.spellColorRgb & 0xFF;
-                    emitArcaneRing(matrix, buf, worldCenter.subtract(camPos), right, up,
+                    emitArcaneRing(matrix, buf, cx, cy, cz, (float) rightX, (float) rightZ,
                             radius, width, r, g, b, alpha, st.animTime * (1.8F + 4.5F * st.smoothChantProgress) + slot.currentIndex);
                 }
             }
-            tess.end();
+            if (batchStarted) {
+                tess.end();
+            }
         } finally {
-            RenderSystem.depthMask(true);
-            RenderSystem.enableCull();
-            RenderSystem.defaultBlendFunc();
-            RenderSystem.disableBlend();
-            poseStack.popPose();
+            if (batchStarted) {
+                if (buf.building()) {
+                    try {
+                        buf.discard();
+                    } catch (Exception ignored) {
+                    }
+                }
+                RenderSystem.depthMask(true);
+                RenderSystem.enableCull();
+                RenderSystem.defaultBlendFunc();
+                RenderSystem.disableBlend();
+                poseStack.popPose();
+            }
         }
     }
 
-    private static void emitArcaneRing(Matrix4f matrix, BufferBuilder buf, Vec3 center,
-                                       Vec3 basisU, Vec3 basisV,
+    private static void emitArcaneRing(Matrix4f matrix, BufferBuilder buf,
+                                       float cx, float cy, float cz,
+                                       float rightX, float rightZ,
                                        float radius, float width,
                                        int r, int g, int b, int alpha, float rotOffset) {
         final int segments = 16;
+        final float step = Mth.TWO_PI / segments;
         float rIn = Math.max(0.02F, radius - width);
         float rOut = radius + width;
-        float cx = (float) center.x;
-        float cy = (float) center.y;
-        float cz = (float) center.z;
+        int innerAlpha = alpha;
+        int outerAlpha = alpha / 4;
 
+        float c0 = Mth.cos(rotOffset);
+        float s0 = Mth.sin(rotOffset);
         for (int i = 0; i < segments; i++) {
-            float a0 = rotOffset + Mth.TWO_PI * i / segments;
-            float a1 = rotOffset + Mth.TWO_PI * (i + 1) / segments;
-            float c0 = Mth.cos(a0), s0 = Mth.sin(a0);
-            float c1 = Mth.cos(a1), s1 = Mth.sin(a1);
+            float a1 = rotOffset + step * (i + 1);
+            float c1 = Mth.cos(a1);
+            float s1 = Mth.sin(a1);
 
-            float ux0 = (float) (basisU.x * c0 + basisV.x * s0);
-            float uy0 = (float) (basisU.y * c0 + basisV.y * s0);
-            float uz0 = (float) (basisU.z * c0 + basisV.z * s0);
-            float ux1 = (float) (basisU.x * c1 + basisV.x * s1);
-            float uy1 = (float) (basisU.y * c1 + basisV.y * s1);
-            float uz1 = (float) (basisU.z * c1 + basisV.z * s1);
+            float ux0 = rightX * c0;
+            float uy0 = s0;
+            float uz0 = rightZ * c0;
+            float ux1 = rightX * c1;
+            float uy1 = s1;
+            float uz1 = rightZ * c1;
 
-            int innerAlpha = alpha;
-            int outerAlpha = alpha / 4;
             buf.vertex(matrix, cx + ux0 * rIn, cy + uy0 * rIn, cz + uz0 * rIn).color(255, 248, 255, innerAlpha).endVertex();
             buf.vertex(matrix, cx + ux0 * rOut, cy + uy0 * rOut, cz + uz0 * rOut).color(r, g, b, outerAlpha).endVertex();
             buf.vertex(matrix, cx + ux1 * rOut, cy + uy1 * rOut, cz + uz1 * rOut).color(r, g, b, outerAlpha).endVertex();
             buf.vertex(matrix, cx + ux1 * rIn, cy + uy1 * rIn, cz + uz1 * rIn).color(255, 248, 255, innerAlpha).endVertex();
+
+            c0 = c1;
+            s0 = s1;
         }
     }
 

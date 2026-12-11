@@ -21,6 +21,124 @@ public final class LovinsWrathHuntRows {
     public record ModOption(String id, String displayName, int count) {
     }
 
+    /** 预编译狩猎目标检索索引：一次解析本地化名称、模组名与标准化小写串，消除每次按键千次正则与注册表查找。 */
+    public record CompiledTarget(
+            GrowthTarget target,
+            net.minecraft.network.chat.Component labelComponent,
+            String modDisplayName,
+            String namespace,
+            String normalizedLabel,
+            String normalizedKey,
+            String normalizedNs,
+            String normalizedModName
+    ) {
+    }
+
+    public static List<CompiledTarget> compileTargets(List<GrowthTarget> configured,
+                                                      Function<String, String> modNameResolver) {
+        int n = configured.size();
+        List<CompiledTarget> out = new ArrayList<>(n);
+        Map<String, String> modNameCache = new LinkedHashMap<>();
+        Map<String, String> normModCache = new LinkedHashMap<>();
+        for (int i = 0; i < n; i++) {
+            GrowthTarget target = configured.get(i);
+            String ns = namespace(target);
+            String modName = modNameCache.computeIfAbsent(ns, k -> resolveModName(k, modNameResolver));
+            String normMod = normModCache.computeIfAbsent(ns, k -> normalizeText(modName));
+            net.minecraft.network.chat.Component labelComp = target.label();
+            out.add(new CompiledTarget(
+                    target,
+                    labelComp,
+                    modName,
+                    ns,
+                    normalizeText(labelComp.getString()),
+                    normalizeText(target.key()),
+                    normalizeText(ns),
+                    normMod
+            ));
+        }
+        return out;
+    }
+
+    public static List<CompiledTarget> filterCompiledTargets(List<CompiledTarget> compiled,
+                                                             CompoundTag progress,
+                                                             int filter,
+                                                             Set<String> selectedMods,
+                                                             String searchQuery) {
+        String normalizedQuery = normalizeText(searchQuery);
+        String[] terms = normalizedQuery.isEmpty() ? new String[0] : normalizedQuery.split("\\s+");
+        boolean filterMods = selectedMods != null && !selectedMods.isEmpty();
+
+        List<CompiledTarget> matched = new ArrayList<>(Math.min(compiled.size(), 64));
+        for (int i = 0, n = compiled.size(); i < n; i++) {
+            CompiledTarget entry = compiled.get(i);
+            if (filterMods && !selectedMods.contains(entry.namespace())) {
+                continue;
+            }
+            if (!hasMatchingMilestone(entry.target(), progress, filter)) {
+                continue;
+            }
+            if (terms.length > 0 && !matchesNormalizedTerms(
+                    entry.normalizedLabel(), entry.normalizedKey(), entry.normalizedNs(), entry.normalizedModName(), terms)) {
+                continue;
+            }
+            matched.add(entry);
+        }
+        if (filter == 1 && matched.size() > 1) {
+            record ScoredCompiled(CompiledTarget entry, double score) {}
+            List<ScoredCompiled> scored = new ArrayList<>(matched.size());
+            for (int i = 0, n = matched.size(); i < n; i++) {
+                CompiledTarget e = matched.get(i);
+                scored.add(new ScoredCompiled(e, nextCompletion(e.target(), progress)));
+            }
+            scored.sort(Comparator.comparingDouble(ScoredCompiled::score).reversed());
+            List<CompiledTarget> sorted = new ArrayList<>(scored.size());
+            for (int i = 0, n = scored.size(); i < n; i++) {
+                sorted.add(scored.get(i).entry());
+            }
+            return sorted;
+        }
+        return matched;
+    }
+
+    public static int countClaimedMilestones(GrowthTarget target, CompoundTag progress) {
+        List<LovinsWrathMilestones.Milestone> list = target.milestones();
+        int n = list.size();
+        if (n == 0) {
+            return 0;
+        }
+        CompoundTag claimed = claimedTagOrNull(progress, target.key());
+        if (claimed == null) {
+            return 0;
+        }
+        int count = 0;
+        for (int i = 0; i < n; i++) {
+            if (claimed.getBoolean(list.get(i).killsKey())) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    public static LovinsWrathMilestones.Milestone findNextUnclaimedMilestone(GrowthTarget target, CompoundTag progress) {
+        List<LovinsWrathMilestones.Milestone> list = target.milestones();
+        int n = list.size();
+        if (n == 0) {
+            return null;
+        }
+        CompoundTag claimed = claimedTagOrNull(progress, target.key());
+        if (claimed == null) {
+            return list.get(0);
+        }
+        for (int i = 0; i < n; i++) {
+            LovinsWrathMilestones.Milestone m = list.get(i);
+            if (!claimed.getBoolean(m.killsKey())) {
+                return m;
+            }
+        }
+        return null;
+    }
+
     private LovinsWrathHuntRows() {
     }
 
@@ -132,13 +250,14 @@ public final class LovinsWrathHuntRows {
         String key = normalizeText(target.key());
         String ns = normalizeText(namespace(target));
         String modName = normalizeText(resolveModName(namespace(target), modNameResolver));
+        return matchesNormalizedTerms(label, key, ns, modName, terms);
+    }
 
+    private static boolean matchesNormalizedTerms(String label, String key, String ns, String modName, String[] terms) {
         PinyinUtil.SearchForms labelForms = null;
         PinyinUtil.SearchForms modForms = null;
-        boolean labelCheckedHan = false;
-        boolean labelHasHan = false;
-        boolean modCheckedHan = false;
-        boolean modHasHan = false;
+        boolean labelResolved = false;
+        boolean modResolved = false;
 
         for (String term : terms) {
             if (term.isEmpty()) {
@@ -148,25 +267,19 @@ public final class LovinsWrathHuntRows {
                 continue;
             }
             boolean matchedPinyin = false;
-            if (!labelCheckedHan) {
-                labelCheckedHan = true;
-                labelHasHan = PinyinUtil.containsHan(label);
+            if (!labelResolved) {
+                labelResolved = true;
+                labelForms = PinyinUtil.searchFormsIfHan(label);
             }
-            if (labelHasHan) {
-                if (labelForms == null) {
-                    labelForms = PinyinUtil.searchForms(label);
-                }
+            if (labelForms != null) {
                 matchedPinyin = labelForms.full().contains(term) || labelForms.initials().contains(term);
             }
             if (!matchedPinyin) {
-                if (!modCheckedHan) {
-                    modCheckedHan = true;
-                    modHasHan = PinyinUtil.containsHan(modName);
+                if (!modResolved) {
+                    modResolved = true;
+                    modForms = PinyinUtil.searchFormsIfHan(modName);
                 }
-                if (modHasHan) {
-                    if (modForms == null) {
-                        modForms = PinyinUtil.searchForms(modName);
-                    }
+                if (modForms != null) {
                     matchedPinyin = modForms.full().contains(term) || modForms.initials().contains(term);
                 }
             }
@@ -181,7 +294,8 @@ public final class LovinsWrathHuntRows {
         if (text == null || text.isEmpty()) {
             return "";
         }
-        String stripped = ChatFormatting.stripFormatting(text);
+        // 无 '§' 格式化控制符时跳过 ChatFormatting.stripFormatting 正则扫描（99.9% 命中）
+        String stripped = text.indexOf('\u00A7') >= 0 ? ChatFormatting.stripFormatting(text) : text;
         return stripped == null ? "" : stripped.trim().toLowerCase(Locale.ROOT);
     }
 

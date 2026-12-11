@@ -61,6 +61,10 @@ public final class PlaybookSliceTearRenderer {
     }
 
     public static void clear() {
+        reclaimIdleScratch();
+    }
+
+    static void reclaimIdleScratch() {
         RenderTarget toDestroy = scratch;
         scratch = null;
         if (toDestroy != null) {
@@ -120,8 +124,11 @@ public final class PlaybookSliceTearRenderer {
         Vector4f centerV = mvp.transform(SCRATCH_V0.set(0.0F, midY, 0.0F, 1.0F));
         Vector4f offsetV = mvp.transform(SCRATCH_V1.set(rx, midY, rz, 1.0F));
         float pixPerWorld = 0.0F;
+        float centerPixX = fbW * 0.5F;
         if (centerV.w > 0.0F && offsetV.w > 0.0F) {
-            pixPerWorld = Math.abs(offsetV.x / offsetV.w - centerV.x / centerV.w) * 0.5F * (float) fbW;
+            float centerNdcX = centerV.x / centerV.w;
+            centerPixX = (centerNdcX + 1.0F) * 0.5F * (float) fbW;
+            pixPerWorld = Math.abs(offsetV.x / offsetV.w - centerNdcX) * 0.5F * (float) fbW;
         }
 
         float quadZ = 0.0F;
@@ -137,6 +144,7 @@ public final class PlaybookSliceTearRenderer {
         if (PlaybookFxOverlay.active()) {
             PlaybookFxOverlay.protect(who);
             float ppw = pixPerWorld;
+            float cpx = centerPixX;
             float qz = quadZ;
             Matrix4f keepPose = new Matrix4f(pose.last().pose());
             Matrix3f keepNormal = new Matrix3f(pose.last().normal());
@@ -151,14 +159,14 @@ public final class PlaybookSliceTearRenderer {
                     pose.popPose();
                 }
                 if (verts != 0) {
-                    composite(mc, who, topPix, botPix, fbW, fbH, intensity, slices, seed, dispScale,
+                    composite(mc, who, topPix, botPix, cpx, fbW, fbH, intensity, slices, seed, dispScale,
                             ppw, rx, rz, inGui, topY, botY, qz);
                 }
             });
         } else if (fillScratch(fbW, fbH, bufs, singleRender) == 0) {
             singleRender.render(bufs);
         } else {
-            composite(mc, who, topPix, botPix, fbW, fbH, intensity, slices, seed, dispScale,
+            composite(mc, who, topPix, botPix, centerPixX, fbW, fbH, intensity, slices, seed, dispScale,
                     pixPerWorld, rx, rz, inGui, topY, botY, quadZ);
         }
     }
@@ -230,7 +238,7 @@ public final class PlaybookSliceTearRenderer {
         return oculus ? (PlaybookAlphaBufferSource.drawnVertices() - before) : -1;
     }
 
-    private static void composite(Minecraft mc, Entity who, float topPix, float botPix, int fbW, int fbH,
+    private static void composite(Minecraft mc, Entity who, float topPix, float botPix, float centerPixX, int fbW, int fbH,
                                   float intensity, int slices, long seed, float dispScale,
                                   float pixPerWorld, float rx, float rz, boolean inGui,
                                   float topY, float botY, float quadZ) {
@@ -296,7 +304,7 @@ public final class PlaybookSliceTearRenderer {
             }
         }
 
-        PlaybookFxOverlay.refreshWorldDepth();
+        // ghostPass 已改为 depthMask(false)，此处不再重复 refreshWorldDepth()，既省去 1 次全屏深度 Blit 又完整保留 maskEntities() 的前景遮罩
         Matrix4f savedProj = SCRATCH_SAVED_PROJ.set(RenderSystem.getProjectionMatrix());
         VertexSorting savedSort = RenderSystem.getVertexSorting();
         boolean scissorWasEnabled = GL11.glIsEnabled(GL11.GL_SCISSOR_TEST);
@@ -340,6 +348,17 @@ public final class PlaybookSliceTearRenderer {
             buf.begin(Mode.QUADS, DefaultVertexFormat.POSITION_TEX);
             float halfBand = 0.5F / (float) slices;
 
+            // 将 14 条切片水平范围裁剪至玩家投影宽（含披风/手持武器/装备外延），消除 85-95% 全屏透明空白片元填充
+            float halfBandPx = pixPerWorld > 1.0F ? Math.max(pixPerWorld * 1.45F, 64.0F) : (float) fbW;
+            float srcX0 = Math.max(0.0F, centerPixX - halfBandPx);
+            float srcX1 = Math.min((float) fbW, centerPixX + halfBandPx);
+            if (srcX1 <= srcX0 + 1.0F) {
+                srcX0 = 0.0F;
+                srcX1 = (float) fbW;
+            }
+            float u0 = srcX0 / (float) fbW;
+            float u1 = srcX1 / (float) fbW;
+
             for (int i = 0; i < slices; i++) {
                 if (bandVisible == null || bandVisible[i]) {
                     float mid = ((float) i + 0.5F) / (float) slices;
@@ -352,12 +371,13 @@ public final class PlaybookSliceTearRenderer {
                     float v0 = yLoFb / (float) fbH;
                     float v1 = yHiFb / (float) fbH;
                     float dx = waveform(i, seed, now) * maxDispPx;
-                    float x1 = (float) fbW + dx;
+                    float x0 = srcX0 + dx;
+                    float x1 = srcX1 + dx;
 
-                    buf.vertex(dx, screenY0, quadZ).uv(0.0F, v1).endVertex();
-                    buf.vertex(dx, screenY1, quadZ).uv(0.0F, v0).endVertex();
-                    buf.vertex(x1, screenY1, quadZ).uv(1.0F, v0).endVertex();
-                    buf.vertex(x1, screenY0, quadZ).uv(1.0F, v1).endVertex();
+                    buf.vertex(x0, screenY0, quadZ).uv(u0, v1).endVertex();
+                    buf.vertex(x0, screenY1, quadZ).uv(u0, v0).endVertex();
+                    buf.vertex(x1, screenY1, quadZ).uv(u1, v0).endVertex();
+                    buf.vertex(x1, screenY0, quadZ).uv(u1, v1).endVertex();
                 }
             }
 

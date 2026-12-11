@@ -117,7 +117,7 @@ public final class LovinsWrathProgressSync {
             return;
         }
         LovinsWrathSavedData data = LovinsWrathSavedData.get(player.server);
-        int[] summary = data.ensuredSummary(player.getUUID());
+        int[] summary = data.peekSummary(player.getUUID());
         ModNetwork.sendToPlayer(player, new LovinsWrathSummaryPacket(summary[0], summary[1]));
     }
 

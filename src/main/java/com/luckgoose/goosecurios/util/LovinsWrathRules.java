@@ -7,6 +7,7 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.item.ItemStack;
+import org.jetbrains.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import top.theillusivec4.curios.api.CuriosApi;
@@ -81,13 +82,18 @@ public class LovinsWrathRules {
         if (entity == null) {
             return false;
         }
-        if (entity instanceof ServerPlayer serverPlayer && (serverPlayer.level() == null || !serverPlayer.level().isClientSide())) {
-            Boolean cached = CurioPresenceIndex.getCachedServerPlayerBit(serverPlayer.getUUID(), CurioPresenceIndex.BIT_LOVINS_WRATH);
-            if (cached != null) {
-                return cached;
-            }
-            if (serverPlayer.connection != null) {
-                return CurioPresenceIndex.isServerPlayerEquipped(serverPlayer, CurioPresenceIndex.BIT_LOVINS_WRATH);
+        boolean serverSide = entity.level() == null || !entity.level().isClientSide();
+        if (serverSide) {
+            if (entity instanceof ServerPlayer serverPlayer) {
+                Boolean cached = CurioPresenceIndex.getCachedServerPlayerBit(serverPlayer.getUUID(), CurioPresenceIndex.BIT_LOVINS_WRATH);
+                if (cached != null) {
+                    return cached;
+                }
+                if (serverPlayer.connection != null) {
+                    return CurioPresenceIndex.isServerPlayerEquipped(serverPlayer, CurioPresenceIndex.BIT_LOVINS_WRATH);
+                }
+            } else if (CurioPresenceIndex.hasTrackedPlayers()) {
+                return CurioPresenceIndex.isNonPlayerLovinsWrathTracked(entity.getUUID());
             }
         }
         return getLovinsWrath(entity).isPresent();
@@ -97,6 +103,49 @@ public class LovinsWrathRules {
         return CuriosApi.getCuriosInventory(entity)
                 .resolve()
                 .flatMap(handler -> handler.findFirstCurio(ModItems.LOVINS_WRATH.get()));
+    }
+
+    /**
+     * 实时扫描实体的 Curios 栏位（绕过玩家佩戴掩码缓存），检查除目标槽位外是否已佩戴「罪业怒火」。
+     *
+     * <p>用于 {@code CurioEquipEvent}：在 {@code PlayerEvent.Clone}（如死亡不掉落重生或返回主世界）期间，
+     * Curios 会在 {@code NORMAL} 优先级逐格反序列化并触发 {@code isItemValid -> CurioEquipEvent}；
+     * 若读取旧玩家缓存掩码，会误判新玩家已佩戴而将「罪业怒火」错误退回背包。
+     */
+    public static boolean hasOtherLovinsWrath(LivingEntity entity, @Nullable String excludeIdentifier, int excludeIndex) {
+        if (entity == null) {
+            return false;
+        }
+        // 明确缓存为 FALSE（非 Clone 期间的 null，也非 TRUE）时可直接 O(1) 短路，免去非佩戴者全槽扫描
+        if (entity instanceof ServerPlayer sp && (sp.level() == null || !sp.level().isClientSide())) {
+            if (Boolean.FALSE.equals(CurioPresenceIndex.getCachedServerPlayerBit(
+                    sp.getUUID(), CurioPresenceIndex.BIT_LOVINS_WRATH))) {
+                return false;
+            }
+        } else if (entity.level() != null && !entity.level().isClientSide()
+                && CurioPresenceIndex.hasTrackedPlayers()
+                && !CurioPresenceIndex.isNonPlayerLovinsWrathTracked(entity.getUUID())) {
+            return false;
+        }
+        return CuriosApi.getCuriosInventory(entity)
+                .resolve()
+                .map(handler -> {
+                    for (Map.Entry<String, ICurioStacksHandler> entry : handler.getCurios().entrySet()) {
+                        boolean sameType = excludeIdentifier != null && excludeIdentifier.equals(entry.getKey());
+                        IDynamicStackHandler stacks = entry.getValue().getStacks();
+                        int slots = stacks.getSlots();
+                        for (int slot = 0; slot < slots; slot++) {
+                            if (sameType && slot == excludeIndex) {
+                                continue;
+                            }
+                            if (LovinsWrathItem.isLovinsWrath(stacks.getStackInSlot(slot))) {
+                                return true;
+                            }
+                        }
+                    }
+                    return false;
+                })
+                .orElse(false);
     }
 
     public static boolean isAllowedCurio(ItemStack stack) {

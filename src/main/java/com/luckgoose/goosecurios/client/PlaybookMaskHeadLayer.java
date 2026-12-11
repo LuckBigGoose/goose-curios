@@ -42,7 +42,10 @@ public class PlaybookMaskHeadLayer extends RenderLayer<AbstractClientPlayer, Pla
                        float ageInTicks,
                        float netHeadYaw,
                        float headPitch) {
-        if (!this.getParentModel().head.visible || BondWillCloakRenderState.shouldCloak(player)) {
+        if (!PlaybookMaskTransformClient.hasAnyState()
+                || PlaybookOculusCompat.isShadowPass()
+                || !this.getParentModel().head.visible
+                || BondWillCloakRenderState.shouldCloak(player)) {
             return;
         }
         PlaybookMaskTransformClient.MaskRenderSample sample =

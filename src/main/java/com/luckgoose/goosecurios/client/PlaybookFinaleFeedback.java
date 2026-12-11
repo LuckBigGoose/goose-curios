@@ -2,15 +2,9 @@ package com.luckgoose.goosecurios.client;
 
 import com.luckgoose.goosecurios.mixin.client.PostChainAccessor;
 import com.mojang.blaze3d.shaders.Uniform;
-import com.mojang.blaze3d.systems.RenderSystem;
-import com.mojang.blaze3d.vertex.BufferBuilder;
-import com.mojang.blaze3d.vertex.DefaultVertexFormat;
-import com.mojang.blaze3d.vertex.Tesselator;
-import com.mojang.blaze3d.vertex.VertexFormat;
 import net.minecraft.client.Camera;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
-import net.minecraft.client.renderer.GameRenderer;
 import net.minecraft.client.renderer.PostChain;
 import net.minecraft.client.renderer.PostPass;
 import net.minecraft.util.Mth;
@@ -234,6 +228,9 @@ public final class PlaybookFinaleFeedback {
     }
 
     public static void tick() {
+        if (postMode == PostMode.NONE) {
+            return;
+        }
         Minecraft mc = Minecraft.getInstance();
         if (mc == null || mc.player == null || !mc.player.isAlive()) {
             clear();
@@ -245,7 +242,7 @@ public final class PlaybookFinaleFeedback {
                 BondWillPostEffectCoordinator.request(mc, BondWillPostEffectCoordinator.Effect.PLAYBOOK_FINALE);
                 updatePostUniforms(mc, now);
             }
-        } else if (postMode != PostMode.NONE) {
+        } else {
             postMode = PostMode.NONE;
             postStartNanos = 0L;
             postDurationNanos = 0L;
@@ -432,12 +429,8 @@ public final class PlaybookFinaleFeedback {
         int a = Mth.clamp(Math.round(alpha * 255.0F), 0, 120);
         Matrix4f mat = graphics.pose().last().pose();
 
-        RenderSystem.enableBlend();
-        RenderSystem.defaultBlendFunc();
-        RenderSystem.setShader(GameRenderer::getPositionColorShader);
-        Tesselator tess = Tesselator.getInstance();
-        BufferBuilder buf = tess.getBuilder();
-        buf.begin(VertexFormat.Mode.QUADS, DefaultVertexFormat.POSITION_COLOR);
+        com.mojang.blaze3d.vertex.VertexConsumer buf = graphics.bufferSource()
+                .getBuffer(net.minecraft.client.renderer.RenderType.gui());
         // Top
         buf.vertex(mat, 0, 0, 0).color(r, g, b, a).endVertex();
         buf.vertex(mat, 0, edge, 0).color(r, g, b, 0).endVertex();
@@ -458,7 +451,5 @@ public final class PlaybookFinaleFeedback {
         buf.vertex(mat, w - edge, h, 0).color(r, g, b, 0).endVertex();
         buf.vertex(mat, w, h, 0).color(r, g, b, a).endVertex();
         buf.vertex(mat, w, 0, 0).color(r, g, b, a).endVertex();
-        tess.end();
-        RenderSystem.disableBlend();
     }
 }

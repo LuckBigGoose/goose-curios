@@ -98,13 +98,13 @@ public record PlaybookSyncPacket(
 
     public static void encode(PlaybookSyncPacket msg, FriendlyByteBuf buf) {
         buf.writeBoolean(msg.equipped);
-        buf.writeVarInt(msg.tierOrdinal);
-        buf.writeVarInt(msg.currentStyleOrdinal);
-        buf.writeVarInt(msg.litCount);
+        buf.writeByte(msg.tierOrdinal);
+        buf.writeByte(msg.currentStyleOrdinal);
+        buf.writeByte(msg.litCount);
         buf.writeInt(msg.packedLitStyles);
-        buf.writeVarInt(msg.finaleRequiredStyles);
+        buf.writeByte(msg.finaleRequiredStyles);
         buf.writeVarInt(msg.sameStyleActs);
-        buf.writeVarInt(msg.graceActs);
+        buf.writeByte(msg.graceActs);
         buf.writeVarInt(msg.patienceTicks);
         buf.writeVarInt(msg.maxPatienceTicks);
         buf.writeVarInt(msg.encoreTicks);
@@ -118,13 +118,13 @@ public record PlaybookSyncPacket(
     public static PlaybookSyncPacket decode(FriendlyByteBuf buf) {
         return new PlaybookSyncPacket(
                 buf.readBoolean(),
-                buf.readVarInt(),
-                buf.readVarInt(),
-                buf.readVarInt(),
+                buf.readByte(),
+                buf.readByte(),
+                buf.readByte(),
                 buf.readInt(),
+                buf.readByte(),
                 buf.readVarInt(),
-                buf.readVarInt(),
-                buf.readVarInt(),
+                buf.readByte(),
                 buf.readVarInt(),
                 buf.readVarInt(),
                 buf.readVarInt(),

@@ -2,7 +2,6 @@
 
 uniform sampler2D DiffuseSampler;
 uniform float ChromaticIntensity;
-uniform float ImpactContrast;
 uniform float StrainIntensity;
 
 in vec2 texCoord;
@@ -22,13 +21,18 @@ void main() {
     vec2 center = vec2(0.5, 0.5);
     vec2 delta = texCoord - center;
     float dist = length(delta);
-    // 中心准星区域保持锐利清晰，向外缘自然递进径向 RGB 色散，绝不产生黑白墨帧或糊屏杂色
-    vec2 radialOffset = delta * (0.42 + 0.88 * dist) * (ca * 0.016);
 
-    float r = texture(DiffuseSampler, clamp(texCoord + radialOffset, 0.001, 0.999)).r;
-    float g = texture(DiffuseSampler, texCoord).g;
-    float b = texture(DiffuseSampler, clamp(texCoord - radialOffset, 0.001, 0.999)).b;
-    vec3 color = vec3(r, g, b);
+    vec3 color;
+    if (ca > 0.001) {
+        // 中心准星区域保持锐利清晰，向外缘自然递进径向 RGB 色散，绝不产生黑白墨帧或糊屏杂色
+        vec2 radialOffset = delta * (0.42 + 0.88 * dist) * (ca * 0.016);
+        float r = texture(DiffuseSampler, clamp(texCoord + radialOffset, 0.001, 0.999)).r;
+        float g = texture(DiffuseSampler, texCoord).g;
+        float b = texture(DiffuseSampler, clamp(texCoord - radialOffset, 0.001, 0.999)).b;
+        color = vec3(r, g, b);
+    } else {
+        color = texture(DiffuseSampler, texCoord).rgb;
+    }
 
     if (strain > 0.001) {
         float edgeMask = smoothstep(0.30, 0.88, dist);

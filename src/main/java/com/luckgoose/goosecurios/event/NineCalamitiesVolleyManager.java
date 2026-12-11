@@ -8,7 +8,13 @@ import com.Polarice3.Goety.api.magic.IChargingSpell;
 import com.Polarice3.Goety.api.magic.ISpell;
 import com.Polarice3.Goety.api.magic.ITouchSpell;
 import com.Polarice3.Goety.api.magic.SpellType;
+import com.Polarice3.Goety.common.entities.projectiles.AbstractBeam;
+import com.Polarice3.Goety.common.events.spell.GoetyEventFactory;
+import com.Polarice3.Goety.common.items.magic.DarkWand;
+import com.Polarice3.Goety.common.magic.Spell;
+import com.Polarice3.Goety.common.magic.SpellStat;
 import com.Polarice3.Goety.utils.SEHelper;
+import com.Polarice3.Goety.utils.WandUtil;
 import com.luckgoose.goosecurios.combat.CombatStyle;
 import com.luckgoose.goosecurios.compat.playbook.PlaybookQuickSwapHooks;
 import com.luckgoose.goosecurios.config.NineCalamitiesConfig;
@@ -46,13 +52,16 @@ import org.joml.Vector3f;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.MethodType;
+import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * 九魔·九厄：悬浮副魔杖扫描去重、联合吟唱（取最高吟唱时间）、同步齐射（含持续引导与功能聚晶）、
@@ -64,8 +73,47 @@ public final class NineCalamitiesVolleyManager {
     private static final double AIM_RAYCAST_RANGE = 64.0D;
     private static final double TOUCH_RAYCAST_RANGE = 12.0D;
     private static final double BLOCK_RAYCAST_RANGE = 24.0D;
+    private static final int CHARGING_USE_DURATION_TICKS = 72000;
 
-    private static final AtomicLong NEXT_CAST_NONCE = new AtomicLong(1L);
+    /** Goety 版本兼容句柄（2.5.36.1 无 WandUtil.getStats 与 ISpell.spellCooldown(LivingEntity)，高版本具备）。 */
+    @Nullable
+    private static final MethodHandle WAND_UTIL_GET_STATS_HANDLE = findWandUtilGetStatsHandle();
+    @Nullable
+    private static final MethodHandle SPELL_COOLDOWN_ENTITY_HANDLE = findSpellCooldownEntityHandle();
+
+    /**
+     * Goety-Revelation / RevelationFix 兼容句柄（{@code GoetyClassNodeProcessor} 在 {@code Phase.BEFORE} 将
+     * {@code ISpell.SpellResult} 改写为 {@code EventUtil.redirectSpellResult}，并注入 {@code LivingEntityEC} 禁魔状态）。
+     */
+    @Nullable
+    private static final MethodHandle REVELATIONFIX_REDIRECT_SPELL_RESULT_HANDLE = findRevelationFixRedirectSpellResultHandle();
+    @Nullable
+    private static final Class<?> REVELATIONFIX_LIVING_EC_CLASS = findRevelationFixLivingEcClass();
+    @Nullable
+    private static final MethodHandle REVELATIONFIX_LIVING_EC_DATA_HANDLE = findRevelationFixLivingEcDataHandle();
+    @Nullable
+    private static final MethodHandle REVELATIONFIX_BAN_SPELLING_GETTER = findRevelationFixBanSpellingGetter();
+
+    /** 记录是否已有精准的 {@code SpellResult / EventUtil.redirectSpellResult} {@code @Redirect} 接管过主手施法。 */
+    private static volatile boolean mainSpellResultRedirectObserved;
+
+    /** 兜底防线：当其他未知字节码处理器改写 {@code ISpell.SpellResult} 时，在 {@code MagicResults} 头/尾安全补标主手已释放。 */
+    private static final ThreadLocal<Boolean> MAGIC_RESULTS_FALLBACK_ELIGIBLE = new ThreadLocal<>();
+
+    /** 缓存每个法术类是否重写了 {@code useSpell}，避免 95% 普通法术在吟唱期产生额外开销。 */
+    private static final ClassValue<Boolean> OVERRIDES_USE_SPELL = new ClassValue<>() {
+        @Override
+        protected Boolean computeValue(Class<?> type) {
+            try {
+                Method m = type.getMethod("useSpell",
+                        ServerLevel.class, LivingEntity.class, ItemStack.class, int.class, SpellStat.class);
+                Class<?> decl = m.getDeclaringClass();
+                return decl != Spell.class && decl != ISpell.class;
+            } catch (Throwable ignored) {
+                return Boolean.FALSE;
+            }
+        }
+    };
 
     /** 当前线程中正在代施法的副魔杖上下文（用于 WandUtil 代理与伤害/实体追踪）。 */
     private static final ThreadLocal<SecondaryExecutionContext> ACTIVE_SECONDARY_CTX = new ThreadLocal<>();
@@ -76,9 +124,11 @@ public final class NineCalamitiesVolleyManager {
     /** 每位玩家上次广播给追踪客户端的浮杖快照指纹，避免状态未变时发包。 */
     private static final Map<UUID, SyncFingerprint> LAST_SYNC_FINGERPRINTS = new ConcurrentHashMap<>();
 
-    /** 客户端同步过来的本地玩家联合吟唱覆盖时长（仅用于本地 getUseDuration 同步）。 */
+    /** 客户端同步过来的本地玩家联合吟唱/副杖引导覆盖态（仅用于本地 getUseDuration 与 onUseTick 同步）。 */
     private static volatile int clientLocalChantOverrideTicks;
     private static volatile boolean clientLocalChantActive;
+    private static volatile boolean clientLocalHasCharging;
+    private static volatile boolean clientLocalSecondaryChanneling;
 
     private NineCalamitiesVolleyManager() {
     }
@@ -114,12 +164,13 @@ public final class NineCalamitiesVolleyManager {
         final int formationTotal;
         final int spellColorRgb;
         final boolean isCharging;
-        /** 本次施法/引导会话中该副魔杖固定批次号，避免持续引导每 tick 刷新批次号清零目标无敌帧。 */
-        final long castNonce;
+        /** 按魔杖注册 ID 派生的稳定无敌帧通道键（同一副杖多次连击/多段实体共享同一 10-tick 通道，不同魔杖彼此独立）。 */
+        final long channelKey;
         int coolCounter;
         int shotsFired;
         int everChargeSecondsCounter;
         boolean started;
+        boolean useSpellTicked;
         boolean finished;
 
         LockedSecondary(ResolvedFloatingWand resolved, int formationIndex, int formationTotal) {
@@ -130,31 +181,78 @@ public final class NineCalamitiesVolleyManager {
             this.formationTotal = formationTotal;
             this.spellColorRgb = resolved.spellColorRgb();
             this.isCharging = resolved.spell() instanceof IChargingSpell;
-            this.castNonce = NEXT_CAST_NONCE.getAndIncrement();
+            this.channelKey = stableWandChannelKey(resolved.wandItemId());
         }
     }
 
     private static final class CastSession {
         final UUID playerUuid;
         final int mainSlot;
-        final ItemStack mainStack;
+        final String mainWandItemId;
+        @Nullable
+        final String mainFocusItemId;
+        ItemStack mainStack;
         final boolean mainIsCharging;
+        final boolean hasChargingSecondary;
         final int effectiveChantTicks;
         final List<LockedSecondary> secondaries;
         boolean nonChargingFired;
         boolean channelingBroadcasted;
+        boolean mainTriggerAttempted;
         boolean mainSpellFired;
         @Nullable Vec3 cachedAimPoint;
         int lastAimRaycastTick = Integer.MIN_VALUE;
 
         CastSession(UUID playerUuid, int mainSlot, ItemStack mainStack, boolean mainIsCharging,
-                    int effectiveChantTicks, List<LockedSecondary> secondaries) {
+                    boolean hasChargingSecondary, int effectiveChantTicks, List<LockedSecondary> secondaries) {
             this.playerUuid = playerUuid;
             this.mainSlot = mainSlot;
             this.mainStack = mainStack;
+            this.mainWandItemId = getItemId(mainStack);
+            this.mainFocusItemId = getFocusIdOrNull(mainStack);
             this.mainIsCharging = mainIsCharging;
+            this.hasChargingSecondary = hasChargingSecondary;
             this.effectiveChantTicks = effectiveChantTicks;
             this.secondaries = secondaries;
+        }
+
+        boolean hasAnyCharging() {
+            return mainIsCharging || hasChargingSecondary;
+        }
+
+        boolean needsHoldUsing() {
+            return mainIsCharging || hasChargingSecondary || effectiveChantTicks > 0;
+        }
+
+        boolean matchesMainWand(@Nullable Player player, @Nullable ItemStack stack) {
+            if (stack == null || stack.isEmpty()) {
+                return false;
+            }
+            if (this.mainStack == stack) {
+                return true;
+            }
+            if (player != null && player.getInventory().selected != this.mainSlot) {
+                return false;
+            }
+            if (!this.mainWandItemId.isEmpty()
+                    && this.mainWandItemId.equals(getItemId(stack))
+                    && Objects.equals(this.mainFocusItemId, getFocusIdOrNull(stack))) {
+                this.mainStack = stack;
+                return true;
+            }
+            return false;
+        }
+
+        boolean matchesStackLoose(@Nullable ItemStack stack) {
+            if (stack == null || stack.isEmpty()) {
+                return false;
+            }
+            if (this.mainStack == stack) {
+                return true;
+            }
+            return !this.mainWandItemId.isEmpty()
+                    && this.mainWandItemId.equals(getItemId(stack))
+                    && Objects.equals(this.mainFocusItemId, getFocusIdOrNull(stack));
         }
     }
 
@@ -202,14 +300,74 @@ public final class NineCalamitiesVolleyManager {
         return ItemStack.EMPTY;
     }
 
+    /**
+     * 基于魔杖注册 ID 生成稳定的非零无敌帧通道键（FNV-1a 64-bit）。
+     * 同一魔杖在快捷栏中连续施放或产生多段/多实体伤害时共享同一通道，不同种类魔杖彼此完全独立。
+     */
+    static long stableWandChannelKey(@Nullable String wandItemId) {
+        if (wandItemId == null || wandItemId.isEmpty()) {
+            return 1L;
+        }
+        long hash = 0xcbf29ce484222325L;
+        for (int i = 0; i < wandItemId.length(); i++) {
+            hash ^= wandItemId.charAt(i);
+            hash *= 0x100000001b3L;
+        }
+        return hash == 0L ? 1L : hash;
+    }
+
+    /**
+     * 供 {@code GoetyAbstractBeamSecondaryMixin} 在副光束结算 {@code damageEntities} 期间临时压入副魔杖上下文，
+     * 使其读取副魔杖自身附魔并携带 50% 副杖伤害倍率与独立无敌帧通道。
+     */
+    public static boolean enterSecondaryBeamDamageContext(@Nullable AbstractBeam beam) {
+        if (beam == null || beam.level().isClientSide() || ACTIVE_SECONDARY_CTX.get() != null) {
+            return false;
+        }
+        NineCalamitiesEventHandler.SecondaryEntityTag tag = NineCalamitiesEventHandler.peekSecondaryEntityTag(beam);
+        if (tag == null || tag.casterUuid() == null) {
+            return false;
+        }
+        ItemStack wandStack = ItemStack.EMPTY;
+        LivingEntity owner = beam.getOwner();
+        if (owner instanceof Player player) {
+            wandStack = findHotbarWandByChannelKey(player, tag.castNonce());
+        }
+        Vec3 pos = beam.position();
+        Vec3 aim = pos.add(beam.getLookAngle().scale(16.0D));
+        ACTIVE_SECONDARY_CTX.set(new SecondaryExecutionContext(
+                tag.casterUuid(), wandStack, tag.damageScale(), pos, aim, tag.castNonce()
+        ));
+        return true;
+    }
+
+    public static void exitSecondaryBeamDamageContext() {
+        ACTIVE_SECONDARY_CTX.remove();
+    }
+
+    public static void setClientLocalChantState(boolean chanting, boolean channeling,
+                                                int chantTotalTicks, boolean hasChargingFloating) {
+        if (!chanting) {
+            clearClientState();
+            return;
+        }
+        clientLocalChantActive = true;
+        clientLocalChantOverrideTicks = Math.max(0, chantTotalTicks);
+        clientLocalSecondaryChanneling = channeling;
+        if (channeling || hasChargingFloating) {
+            clientLocalHasCharging = true;
+        }
+    }
+
     public static void setClientLocalChantState(boolean active, int chantTotalTicks) {
-        clientLocalChantActive = active && chantTotalTicks > 0;
-        clientLocalChantOverrideTicks = active ? Math.max(0, chantTotalTicks) : 0;
+        setClientLocalChantState(active, false, chantTotalTicks, false);
     }
 
     public static void clearClientState() {
         clientLocalChantActive = false;
         clientLocalChantOverrideTicks = 0;
+        clientLocalHasCharging = false;
+        clientLocalSecondaryChanneling = false;
     }
 
     // ==================== 快捷栏扫描与双维度去重 ====================
@@ -351,9 +509,18 @@ public final class NineCalamitiesVolleyManager {
             return mainNotInstant;
         }
 
+        // 防御重复 ServerboundUseItemPacket 覆盖正在进行的联合吟唱/副引导会话
+        if (!level.isClientSide() && player instanceof ServerPlayer sp) {
+            CastSession existing = ACTIVE_SESSIONS.get(sp.getUUID());
+            if (existing != null && sp.isUsingItem() && existing.matchesMainWand(sp, stack)) {
+                return existing.needsHoldUsing();
+            }
+        }
+
         NineCalamitiesConfig.Params params = NineCalamitiesEventHandler.paramsFor(player);
         List<ResolvedFloatingWand> secondaries = collectFloatingWands(player, params);
         boolean mainIsCharging = spell instanceof IChargingSpell;
+        boolean hasChargingSecondary = false;
         int mainEffectiveChant;
         if (mainIsCharging) {
             mainEffectiveChant = Math.max(0, ((IChargingSpell) spell).castUp(player, stack));
@@ -364,6 +531,9 @@ public final class NineCalamitiesVolleyManager {
         List<Integer> secChants = new ArrayList<>(secondaries.size());
         for (ResolvedFloatingWand sec : secondaries) {
             secChants.add(sec.effectiveChantTicks());
+            if (sec.spell() instanceof IChargingSpell) {
+                hasChargingSecondary = true;
+            }
         }
         int rawMaxChant = NineCalamitiesFormationMath.computeMaxChantTicks(mainEffectiveChant, secChants);
         int maxChant = rawMaxChant;
@@ -382,6 +552,8 @@ public final class NineCalamitiesVolleyManager {
             }
         }
 
+        boolean needsHoldUsing = mainIsCharging || hasChargingSecondary || maxChant > 0;
+
         if (!level.isClientSide() && player instanceof ServerPlayer sp) {
             List<LockedSecondary> locked = new ArrayList<>(secondaries.size());
             int total = secondaries.size();
@@ -389,38 +561,129 @@ public final class NineCalamitiesVolleyManager {
                 locked.add(new LockedSecondary(secondaries.get(i), i, total));
             }
             CastSession session = new CastSession(
-                    sp.getUUID(), sp.getInventory().selected, stack, mainIsCharging, maxChant, locked
+                    sp.getUUID(), sp.getInventory().selected, stack, mainIsCharging, hasChargingSecondary, maxChant, locked
             );
             ACTIVE_SESSIONS.put(sp.getUUID(), session);
 
-            if (mainIsCharging || maxChant > 0) {
-                // 在 player.startUsingItem 之前发送吟唱包，确保客户端在同步 USE 标志前已获知 T_max
+            if (needsHoldUsing) {
+                // 在 player.startUsingItem 之前发送吟唱包，确保客户端在同步 USE 标志前已获知 T_max 与引导态
                 broadcastFloatingState(sp, secondaries, true, false, maxChant, 0, false, 0);
             }
         } else if (level.isClientSide() && player.isLocalPlayer()) {
-            setClientLocalChantState(maxChant > 0, maxChant);
+            setClientLocalChantState(needsHoldUsing, false, maxChant, hasChargingSecondary);
         }
 
-        return mainIsCharging || maxChant > 0;
+        return needsHoldUsing;
     }
 
     /**
-     * 主手 {@code DarkWand.MagicResults} 实际调用 {@code ISpell.SpellResult} 时打标，防止主手因灵魂不足哑火却触发副魔杖。
+     * 主手 {@code DarkWand.MagicResults} 实际调用 {@code ISpell.SpellResult}（或 RevelationFix 改写后的
+     * {@code EventUtil.redirectSpellResult}）时打标，防止主手因灵魂不足或禁魔哑火却触发副魔杖。
      */
     public static void markMainSpellFired(LivingEntity entity, ItemStack stack) {
         if (entity == null || entity.level().isClientSide() || isSecondaryCasting()) {
             return;
         }
         CastSession session = ACTIVE_SESSIONS.get(entity.getUUID());
-        if (session != null && session.mainStack == stack) {
+        Player player = entity instanceof Player p ? p : null;
+        if (session != null && session.matchesMainWand(player, stack)) {
             session.mainSpellFired = true;
         }
+    }
+
+    /** 标记已观察到精准的 {@code @Redirect} 接管主手 {@code SpellResult}，关闭兜底路径以免重复开销。 */
+    public static void markMainSpellResultRedirectObserved() {
+        if (!mainSpellResultRedirectObserved) {
+            mainSpellResultRedirectObserved = true;
+            MAGIC_RESULTS_FALLBACK_ELIGIBLE.remove();
+        }
+    }
+
+    /**
+     * 兜底入口（仅在尚未观察到任何 {@code SpellResult @Redirect} 生效且存在活跃联合会话时执行）：
+     * 在 {@code DarkWand.MagicResults} 扣除灵魂前检查主手是否具备释放条件，供 {@link #onMagicResultsReturn} 补标。
+     */
+    public static void onMagicResultsHead(IWand wand, ItemStack stack, Level level,
+                                          LivingEntity entity, @Nullable ISpell spell) {
+        if (mainSpellResultRedirectObserved || level == null || level.isClientSide()
+                || isSecondaryCasting() || ACTIVE_SESSIONS.isEmpty()) {
+            return;
+        }
+        if (!(entity instanceof ServerPlayer sp) || spell == null || stack == null || stack.getTag() == null) {
+            MAGIC_RESULTS_FALLBACK_ELIGIBLE.remove();
+            return;
+        }
+        CastSession session = ACTIVE_SESSIONS.get(sp.getUUID());
+        if (session == null || session.mainSpellFired || !session.matchesMainWand(sp, stack)) {
+            MAGIC_RESULTS_FALLBACK_ELIGIBLE.remove();
+            return;
+        }
+        boolean canFire = !isSilencedByRevelationFix(sp)
+                && (sp.isCreative() || SEHelper.getSoulsAmount(sp, wand.SoulUse(sp, stack)));
+        if (canFire) {
+            MAGIC_RESULTS_FALLBACK_ELIGIBLE.set(Boolean.TRUE);
+        } else {
+            MAGIC_RESULTS_FALLBACK_ELIGIBLE.remove();
+        }
+    }
+
+    /** 兜底出口：若未知字节码处理器改写了 {@code ISpell.SpellResult} 导致 {@code @Redirect} 未命中，则在正常返回时补标主手已施法。 */
+    public static void onMagicResultsReturn(ItemStack stack, Level level, LivingEntity entity) {
+        if (mainSpellResultRedirectObserved || isSecondaryCasting()) {
+            return;
+        }
+        Boolean eligible = MAGIC_RESULTS_FALLBACK_ELIGIBLE.get();
+        if (eligible != null) {
+            MAGIC_RESULTS_FALLBACK_ELIGIBLE.remove();
+            if (eligible && level != null && !level.isClientSide()) {
+                markMainSpellFired(entity, stack);
+            }
+        }
+    }
+
+    /** 检查施法者是否处于 RevelationFix 的禁魔状态（{@code EntityExpandedContext.banAnySpelling > 0}）。 */
+    public static boolean isSilencedByRevelationFix(@Nullable LivingEntity caster) {
+        if (caster == null || REVELATIONFIX_LIVING_EC_CLASS == null
+                || REVELATIONFIX_LIVING_EC_DATA_HANDLE == null
+                || REVELATIONFIX_BAN_SPELLING_GETTER == null
+                || !REVELATIONFIX_LIVING_EC_CLASS.isInstance(caster)) {
+            return false;
+        }
+        try {
+            Object ecData = REVELATIONFIX_LIVING_EC_DATA_HANDLE.invokeExact((Object) caster);
+            return ecData != null && (int) REVELATIONFIX_BAN_SPELLING_GETTER.invokeExact(ecData) > 0;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /** 委托调用 RevelationFix 的 {@code EventUtil.redirectSpellResult}（完整保留禁魔提示与符文反应堆修正）。 */
+    public static void invokeRevelationFixRedirectSpellResult(
+            ISpell targetSpell, ServerLevel serverLevel,
+            LivingEntity caster, ItemStack wandStack, SpellStat stat) {
+        MethodHandle handle = REVELATIONFIX_REDIRECT_SPELL_RESULT_HANDLE;
+        if (handle != null) {
+            try {
+                handle.invokeExact(targetSpell, serverLevel, caster, wandStack, stat);
+                return;
+            } catch (Throwable t) {
+                if (t instanceof RuntimeException re) {
+                    throw re;
+                }
+                if (t instanceof Error err) {
+                    throw err;
+                }
+                throw new RuntimeException(t);
+            }
+        }
+        targetSpell.SpellResult(serverLevel, caster, wandStack, stat);
     }
 
     /**
      * 在 {@code DarkWand.use()} 结束时调用：
      * <ul>
-     *   <li>若为瞬发联合施法（{@code T_max == 0}），主手 {@code MagicResults} 已执行，立刻齐射副魔杖；</li>
+     *   <li>若为纯瞬发联合施法（无引导副杖且 {@code T_max == 0}），主手 {@code MagicResults} 已执行，立刻齐射副魔杖；</li>
+     *   <li>若主手非引导但存在引导/光束副杖且 {@code T_max == 0}，立即在按住当 tick 释放主手与非引导副杖，并无缝转入按住持续引导态；</li>
      *   <li>若因灵魂不足等原因未能进入 {@code startUsingItem}，立即清理挂起会话。</li>
      * </ul>
      */
@@ -429,32 +692,47 @@ public final class NineCalamitiesVolleyManager {
             return;
         }
         CastSession session = ACTIVE_SESSIONS.get(sp.getUUID());
-        if (session == null || session.mainStack != stack) {
+        if (session == null || !session.matchesMainWand(sp, stack)) {
             return;
         }
-        if (!session.mainIsCharging && session.effectiveChantTicks == 0) {
-            ACTIVE_SESSIONS.remove(sp.getUUID());
+        if (!session.needsHoldUsing()) {
+            ACTIVE_SESSIONS.remove(sp.getUUID(), session);
             int fired = session.mainSpellFired ? fireAllSecondariesOnce(sp, session) : 0;
             syncCurrentState(sp, fired > 0, fired);
-        } else if (!sp.isUsingItem()) {
+            return;
+        }
+        if (!sp.isUsingItem()) {
             // 灵魂不足等情况导致未成功进入 startUsingItem
-            ACTIVE_SESSIONS.remove(sp.getUUID());
+            ACTIVE_SESSIONS.remove(sp.getUUID(), session);
             PlaybookQuickSwapHooks.clearGoetyChargingBypass(sp);
             syncCurrentState(sp, false, 0);
+            return;
+        }
+        // 主手瞬发/无前摇 + 副魔杖含引导/光束：零延迟在点击当 tick 立即发射主手并启动副光束持续引导
+        if (!session.mainIsCharging
+                && session.hasChargingSecondary
+                && session.effectiveChantTicks == 0
+                && !session.mainTriggerAttempted) {
+            activateSecondaryChannelingAfterMainCast(sp, session, stack, 0);
         }
     }
 
     /**
-     * 为 {@code DarkWand.getUseDuration(ItemStack)} 提供覆盖后的联合最高吟唱时长（仅非持续引导法术；持续引导法术保持 72000 并通过 {@link #resolveChargingCastUp} 统一前摇）。
+     * 为 {@code DarkWand.getUseDuration(ItemStack)} 提供覆盖后的联合最高吟唱时长：
+     * <ul>
+     *   <li>若主手自身为持续引导法术，保持原版 72000；</li>
+     *   <li>若主手非引导但存在持续引导/光束副魔杖，返回 72000，使按住右键期间持续驱动副光束/引导法术；</li>
+     *   <li>否则返回本次联合吟唱最高时长 {@code T_max}。</li>
+     * </ul>
      */
     public static int resolveOverriddenUseDuration(ItemStack stack) {
         if (stack == null || stack.isEmpty()) {
             return -1;
         }
         boolean hasServerSessions = !ACTIVE_SESSIONS.isEmpty();
-        boolean hasClientOverride = FMLEnvironment.dist.isClient()
-                && clientLocalChantActive
-                && clientLocalChantOverrideTicks > 0;
+        boolean hasClientOverride = isClientDist()
+                && (clientLocalHasCharging || clientLocalSecondaryChanneling
+                || (clientLocalChantActive && clientLocalChantOverrideTicks > 0));
         if (!hasServerSessions && !hasClientOverride) {
             return -1;
         }
@@ -462,20 +740,89 @@ public final class NineCalamitiesVolleyManager {
             return -1;
         }
         if (hasServerSessions) {
+            CastSession matched = null;
             for (CastSession session : ACTIVE_SESSIONS.values()) {
-                if (!session.mainIsCharging && session.mainStack == stack && session.effectiveChantTicks > 0) {
-                    return session.effectiveChantTicks;
+                if (!session.mainIsCharging && session.mainStack == stack) {
+                    matched = session;
+                    break;
+                }
+            }
+            if (matched == null) {
+                for (CastSession session : ACTIVE_SESSIONS.values()) {
+                    if (!session.mainIsCharging && session.matchesStackLoose(stack)) {
+                        matched = session;
+                        break;
+                    }
+                }
+            }
+            if (matched != null) {
+                if (matched.hasChargingSecondary) {
+                    return CHARGING_USE_DURATION_TICKS;
+                }
+                if (matched.effectiveChantTicks > 0) {
+                    return matched.effectiveChantTicks;
                 }
             }
         }
         if (hasClientOverride && isClientLocalMainHandStack(stack)) {
-            return clientLocalChantOverrideTicks;
+            if (clientLocalHasCharging || clientLocalSecondaryChanneling) {
+                return CHARGING_USE_DURATION_TICKS;
+            }
+            if (clientLocalChantActive && clientLocalChantOverrideTicks > 0) {
+                return clientLocalChantOverrideTicks;
+            }
         }
         return -1;
     }
 
     /**
-     * 在 {@code DarkWand.onUseTick} 中判断 {@code isNotInstant}：若当前处于联合吟唱会话，则强制视为非瞬发。
+     * 在 {@code DarkWand.onUseTick} 入口拦截：当非引导主手已经触发完毕并进入“仅副魔杖持续引导/光束”阶段时，
+     * 接管每 tick 副引导驱动并取消原版 {@code DarkWand.onUseTick}，防止主手聚晶进入冷却触发 {@code cannotCast -> stopUsingItem} 强行中断副光束。
+     */
+    public static boolean handleOnUseTickHead(Level level, LivingEntity entity, ItemStack stack, int remainingUseDuration) {
+        if (entity == null || stack == null || stack.isEmpty() || isSecondaryCasting()) {
+            return false;
+        }
+        if (level.isClientSide()) {
+            if (isClientDist()
+                    && clientLocalSecondaryChanneling
+                    && entity instanceof Player p
+                    && p.isLocalPlayer()
+                    && p.getMainHandItem() == stack
+                    && stack.getItem() instanceof IWand wand
+                    && !(wand.getSpell(stack) instanceof IChargingSpell)) {
+                return true;
+            }
+            return false;
+        }
+        if (!(entity instanceof ServerPlayer sp)) {
+            return false;
+        }
+        CastSession session = ACTIVE_SESSIONS.get(sp.getUUID());
+        if (session == null || session.mainIsCharging || !session.hasChargingSecondary || !session.mainTriggerAttempted) {
+            return false;
+        }
+        if (!sp.isAlive()
+                || !NineCalamitiesEventHandler.hasNineCalamitiesRing(sp)
+                || !session.matchesMainWand(sp, stack)) {
+            ACTIVE_SESSIONS.remove(sp.getUUID(), session);
+            stopStartedChargingSecondaries(sp, session, 0);
+            sp.stopUsingItem();
+            syncCurrentState(sp, false, 0);
+            return true;
+        }
+        int castTime = Math.max(0, stack.getUseDuration() - remainingUseDuration);
+        tickChargingSecondaries(sp, session, castTime);
+        if (!hasRemainingActiveChargingSecondaries(session)) {
+            ACTIVE_SESSIONS.remove(sp.getUUID(), session);
+            syncCurrentState(sp, false, 0);
+            sp.stopUsingItem();
+        }
+        return true;
+    }
+
+    /**
+     * 在 {@code DarkWand.onUseTick} 中判断 {@code isNotInstant}：若当前处于联合吟唱或副引导会话，则强制视为非瞬发。
      */
     public static boolean hasActiveChantSession(LivingEntity entity, ItemStack stack) {
         if (entity == null || stack == null || stack.isEmpty()) {
@@ -483,9 +830,12 @@ public final class NineCalamitiesVolleyManager {
         }
         if (!entity.level().isClientSide()) {
             CastSession session = ACTIVE_SESSIONS.get(entity.getUUID());
-            return session != null && session.mainStack == stack && (session.mainIsCharging || session.effectiveChantTicks > 0);
+            Player player = entity instanceof Player p ? p : null;
+            return session != null && session.matchesMainWand(player, stack) && session.needsHoldUsing();
         }
-        if (FMLEnvironment.dist.isClient() && clientLocalChantActive && clientLocalChantOverrideTicks > 0) {
+        if (isClientDist()
+                && (clientLocalHasCharging || clientLocalSecondaryChanneling
+                || (clientLocalChantActive && clientLocalChantOverrideTicks > 0))) {
             return entity instanceof Player p && p.isLocalPlayer() && p.getMainHandItem() == stack;
         }
         return false;
@@ -504,12 +854,13 @@ public final class NineCalamitiesVolleyManager {
                 return originalCastUp;
             }
             CastSession session = ACTIVE_SESSIONS.get(uuid);
-            if (session != null && session.mainIsCharging && session.mainStack == stack) {
+            Player player = entity instanceof Player p ? p : null;
+            if (session != null && session.mainIsCharging && session.matchesMainWand(player, stack)) {
                 return Math.max(originalCastUp, session.effectiveChantTicks);
             }
             return originalCastUp;
         }
-        if (FMLEnvironment.dist.isClient() && clientLocalChantActive && clientLocalChantOverrideTicks > 0
+        if (isClientDist() && clientLocalChantActive && clientLocalChantOverrideTicks > 0
                 && entity instanceof Player p && p.isLocalPlayer() && p.getMainHandItem() == stack) {
             return Math.max(originalCastUp, clientLocalChantOverrideTicks);
         }
@@ -517,29 +868,31 @@ public final class NineCalamitiesVolleyManager {
     }
 
     /**
-     * {@code DarkWand.onUseTick} 尾部驱动：吟唱蓄力粒子 + 持续引导主手到达 {@code T_max} 后的同步齐射/引导。
+     * {@code DarkWand.onUseTick} 尾部驱动：吟唱蓄力粒子 + 依赖 {@code useSpell} 的非引导副杖驱动 + 到达 {@code T_max} 后的同步齐射/副引导激活。
      */
     public static void onServerUseTick(ServerPlayer player, ItemStack mainStack, int remainingUseDuration) {
         if (isSecondaryCasting()) {
             return;
         }
         CastSession session = ACTIVE_SESSIONS.get(player.getUUID());
-        if (session == null || session.mainStack != mainStack) {
+        if (session == null || !session.matchesMainWand(player, mainStack)) {
             return;
         }
         int castTime = Math.max(0, mainStack.getUseDuration() - remainingUseDuration);
 
-        // 吟唱蓄力阶段：每 4 tick 在每个悬浮魔杖位置散发流派蓄能粒子
-        if (castTime < session.effectiveChantTicks && (castTime % 4 == 0)) {
-            emitChantParticles(player, session, castTime);
-        }
-
-        if (!session.mainIsCharging) {
+        // 吟唱蓄力阶段：每 4 tick 在悬浮魔杖位置散发蓄能粒子，并同步驱动依赖 useSpell 的非引导副杖（如地震/散射法杖/照明等）
+        if (castTime < session.effectiveChantTicks) {
+            if (castTime % 4 == 0) {
+                emitChantParticles(player, session, castTime);
+            }
+            if (castTime > 0) {
+                tickNonChargingUseSpells(player, session, castTime);
+            }
             return;
         }
 
-        // 主手为持续引导类：达到统一前摇 T_max 后激活副魔杖
-        if (castTime >= session.effectiveChantTicks) {
+        if (session.mainIsCharging) {
+            // 主手为持续引导类：达到统一前摇 T_max 后激活副魔杖
             if (!session.nonChargingFired) {
                 session.nonChargingFired = true;
                 int firedNonCharging = fireNonChargingSecondaries(player, session);
@@ -551,6 +904,9 @@ public final class NineCalamitiesVolleyManager {
                 }
             }
             tickChargingSecondaries(player, session, castTime);
+        } else if (session.hasChargingSecondary && !session.mainTriggerAttempted) {
+            // 主手非引导但副魔杖含引导/光束：联合吟唱已满 T_max，立刻释放主手与非引导副杖，并切入副引导持续态
+            activateSecondaryChannelingAfterMainCast(player, session, mainStack, castTime);
         }
     }
 
@@ -561,16 +917,21 @@ public final class NineCalamitiesVolleyManager {
         if (isSecondaryCasting()) {
             return;
         }
-        CastSession session = ACTIVE_SESSIONS.remove(player.getUUID());
-        if (session == null || session.mainStack != mainStack) {
+        CastSession session = ACTIVE_SESSIONS.get(player.getUUID());
+        if (session == null || !session.matchesMainWand(player, mainStack)) {
             return;
         }
-        if (session.mainIsCharging) {
+        ACTIVE_SESSIONS.remove(player.getUUID(), session);
+        if (session.hasAnyCharging()) {
             stopStartedChargingSecondaries(player, session, mainStack.getUseDuration());
+            stopTickedNonChargingSecondaries(player, session, mainStack.getUseDuration());
             syncCurrentState(player, false, 0);
             return;
         }
         int fired = session.mainSpellFired ? fireAllSecondariesOnce(player, session) : 0;
+        if (!session.mainSpellFired) {
+            stopTickedNonChargingSecondaries(player, session, mainStack.getUseDuration());
+        }
         syncCurrentState(player, fired > 0, fired);
     }
 
@@ -582,13 +943,14 @@ public final class NineCalamitiesVolleyManager {
             return;
         }
         CastSession session = ACTIVE_SESSIONS.get(player.getUUID());
-        if (session == null || session.mainStack != mainStack) {
+        if (session == null || !session.matchesMainWand(player, mainStack)) {
             return;
         }
         // 在移除 session 前读取统一吟唱时长，避免提前松手时 getUseDuration() 跌回主杖原值导致 castTime 变负或归零
         int castTime = Math.max(0, mainStack.getUseDuration() - timeLeft);
         ACTIVE_SESSIONS.remove(player.getUUID(), session);
         stopStartedChargingSecondaries(player, session, castTime);
+        stopTickedNonChargingSecondaries(player, session, castTime);
         syncCurrentState(player, false, 0);
     }
 
@@ -621,7 +983,7 @@ public final class NineCalamitiesVolleyManager {
         for (int i = 0; i < instantSecondaries.size(); i++) {
             locked.add(new LockedSecondary(instantSecondaries.get(i), i, instantSecondaries.size()));
         }
-        CastSession oneShot = new CastSession(player.getUUID(), player.getInventory().selected, mainStack, false, 0, locked);
+        CastSession oneShot = new CastSession(player.getUUID(), player.getInventory().selected, mainStack, false, false, 0, locked);
         int fired = fireAllSecondariesOnce(player, oneShot);
         if (fired > 0) {
             syncCurrentState(player, true, fired);
@@ -631,7 +993,8 @@ public final class NineCalamitiesVolleyManager {
     // ==================== 副魔杖执行与投射物汇聚 ====================
 
     private static int fireAllSecondariesOnce(ServerPlayer player, CastSession session) {
-        if (!player.isAlive() || !NineCalamitiesEventHandler.hasNineCalamitiesRing(player)) {
+        if (!player.isAlive() || !NineCalamitiesEventHandler.hasNineCalamitiesRing(player)
+                || isSilencedByRevelationFix(player)) {
             return 0;
         }
         NineCalamitiesConfig.Params params = NineCalamitiesConfig.Params.fromConfig();
@@ -655,7 +1018,8 @@ public final class NineCalamitiesVolleyManager {
     }
 
     private static int fireNonChargingSecondaries(ServerPlayer player, CastSession session) {
-        if (!player.isAlive() || !NineCalamitiesEventHandler.hasNineCalamitiesRing(player)) {
+        if (!player.isAlive() || !NineCalamitiesEventHandler.hasNineCalamitiesRing(player)
+                || isSilencedByRevelationFix(player)) {
             return 0;
         }
         NineCalamitiesConfig.Params params = NineCalamitiesConfig.Params.fromConfig();
@@ -678,19 +1042,164 @@ public final class NineCalamitiesVolleyManager {
         return fired;
     }
 
+    /**
+     * 非引导主手完成联合前摇后，触发一次主手施法并无缝进入副魔杖持续引导/光束阶段。
+     */
+    private static void activateSecondaryChannelingAfterMainCast(ServerPlayer player, CastSession session,
+                                                                 ItemStack mainStack, int castTime) {
+        session.mainTriggerAttempted = true;
+        triggerMainHandSpellForSecondaryChannel(player, mainStack, castTime);
+        if (!session.mainSpellFired) {
+            // 主手未成功释放（例如灵魂不足或被事件取消），终止本次副魔杖引导会话
+            ACTIVE_SESSIONS.remove(player.getUUID(), session);
+            stopTickedNonChargingSecondaries(player, session, castTime);
+            player.stopUsingItem();
+            syncCurrentState(player, false, 0);
+            return;
+        }
+        int firedNonCharging = 0;
+        if (!session.nonChargingFired) {
+            session.nonChargingFired = true;
+            firedNonCharging = fireNonChargingSecondaries(player, session);
+        }
+        if (!session.channelingBroadcasted) {
+            session.channelingBroadcasted = true;
+            List<ResolvedFloatingWand> liveWands = collectFloatingWands(player, NineCalamitiesConfig.Params.fromConfig());
+            broadcastFloatingState(player, liveWands, true, true,
+                    session.effectiveChantTicks, castTime, firedNonCharging > 0 || session.hasChargingSecondary,
+                    Math.max(1, firedNonCharging));
+        }
+        tickChargingSecondaries(player, session, castTime);
+        if (!hasRemainingActiveChargingSecondaries(session)) {
+            ACTIVE_SESSIONS.remove(player.getUUID(), session);
+            syncCurrentState(player, false, 0);
+            player.stopUsingItem();
+        }
+    }
+
+    private static void triggerMainHandSpellForSecondaryChannel(ServerPlayer player, ItemStack mainStack, int castTime) {
+        if (!(mainStack.getItem() instanceof DarkWand darkWand)) {
+            return;
+        }
+        ISpell spell = GoetyEventFactory.onCastSpell(player, darkWand.getSpell(mainStack));
+        if (spell == null || (spell instanceof IChargingSpell) || !darkWand.notTouch(spell)) {
+            return;
+        }
+        if (darkWand.cannotCast(player, mainStack, spell)) {
+            return;
+        }
+        ServerLevel level = player.serverLevel();
+        if (castTime == 0) {
+            // 瞬发或无前摇跳过吟唱时补调一次 startSpell（对未重写的普通法术为空操作，使火焰风暴/虚空裂隙等生效）
+            spell.startSpell(level, player, mainStack, resolveSpellStats(player, spell));
+        }
+        darkWand.MagicResults(mainStack, level, player, spell);
+    }
+
+    private static boolean hasRemainingActiveChargingSecondaries(CastSession session) {
+        for (int i = 0, n = session.secondaries.size(); i < n; i++) {
+            LockedSecondary s = session.secondaries.get(i);
+            if (s.isCharging && !s.finished) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static void tickNonChargingUseSpells(ServerPlayer player, CastSession session, int castTime) {
+        if (!player.isAlive() || !NineCalamitiesEventHandler.hasNineCalamitiesRing(player)) {
+            return;
+        }
+        NineCalamitiesConfig.Params params = NineCalamitiesConfig.Params.fromConfig();
+        ServerLevel level = player.serverLevel();
+        Vec3 aimPoint = null;
+        for (LockedSecondary sec : session.secondaries) {
+            if (sec.isCharging || sec.finished) {
+                continue;
+            }
+            ItemStack wandStack = resolveLockedWandStack(player, sec);
+            if (wandStack.isEmpty()) {
+                continue;
+            }
+            IWand wand = (IWand) wandStack.getItem();
+            ISpell spell = wand.getSpell(wandStack);
+            if (spell == null || (spell instanceof IChargingSpell) || !overridesUseSpell(spell)) {
+                continue;
+            }
+            int secDuration = Math.max(1, spell.castDuration(player, wandStack));
+            int startOffset = Math.max(0, session.effectiveChantTicks - secDuration);
+            if (castTime <= startOffset) {
+                continue;
+            }
+            int scaledCost = computeScaledSoulCost(player, wand, wandStack, params);
+            if (!player.isCreative() && scaledCost > 0 && !SEHelper.getSoulsAmount(player, scaledCost)) {
+                continue;
+            }
+            if (aimPoint == null) {
+                aimPoint = raycastAimPoint(level, player, AIM_RAYCAST_RANGE);
+            }
+            Vec3 launchPos = computeFloatingLaunchPos(level, player, sec.formationIndex, sec.formationTotal);
+            float dmgScale = (float) params.secondaryDamageMultiplier();
+            ACTIVE_SECONDARY_CTX.set(new SecondaryExecutionContext(
+                    player.getUUID(), wandStack, dmgScale, launchPos, aimPoint, sec.channelKey
+            ));
+            try {
+                if (wand.cannotCast(player, wandStack, spell)) {
+                    continue;
+                }
+                int secCastTime = Math.max(1, castTime - startOffset);
+                SpellStat stats = resolveSpellStats(player, spell);
+                spell.useSpell(level, player, wandStack, secCastTime, stats);
+                sec.useSpellTicked = true;
+            } catch (Throwable t) {
+                LOGGER.warn("Nine Calamities secondary useSpell tick failed for wand {}: {}", sec.wandItemId, t.toString());
+            } finally {
+                ACTIVE_SECONDARY_CTX.remove();
+            }
+        }
+    }
+
+    private static void stopTickedNonChargingSecondaries(ServerPlayer player, CastSession session, int castTime) {
+        ServerLevel level = player.serverLevel();
+        for (LockedSecondary sec : session.secondaries) {
+            if (sec.isCharging || sec.finished || !sec.useSpellTicked) {
+                continue;
+            }
+            sec.useSpellTicked = false;
+            ItemStack wandStack = resolveLockedWandStack(player, sec);
+            if (wandStack.isEmpty()) {
+                continue;
+            }
+            IWand wand = (IWand) wandStack.getItem();
+            ISpell spell = wand.getSpell(wandStack);
+            if (spell == null) {
+                continue;
+            }
+            ItemStack focus = IWand.getFocus(wandStack);
+            Vec3 launchPos = computeFloatingLaunchPos(level, player, sec.formationIndex, sec.formationTotal);
+            ACTIVE_SECONDARY_CTX.set(new SecondaryExecutionContext(
+                    player.getUUID(), wandStack, (float) NineCalamitiesConfig.Params.fromConfig().secondaryDamageMultiplier(),
+                    launchPos, player.getEyePosition().add(player.getLookAngle().scale(16.0D)), sec.channelKey
+            ));
+            try {
+                spell.stopSpell(level, player, wandStack, focus, castTime, resolveSpellStats(player, spell));
+            } catch (Throwable t) {
+                LOGGER.warn("Nine Calamities secondary non-charging stop failed for wand {}: {}", sec.wandItemId, t.toString());
+            } finally {
+                ACTIVE_SECONDARY_CTX.remove();
+            }
+        }
+    }
+
     private static void tickChargingSecondaries(ServerPlayer player, CastSession session, int castTime) {
         if (!player.isAlive() || !NineCalamitiesEventHandler.hasNineCalamitiesRing(player)) {
             return;
         }
-        boolean hasActiveCharging = false;
-        for (int i = 0, n = session.secondaries.size(); i < n; i++) {
-            LockedSecondary s = session.secondaries.get(i);
-            if (s.isCharging && !s.finished) {
-                hasActiveCharging = true;
-                break;
-            }
+        if (isSilencedByRevelationFix(player)) {
+            stopStartedChargingSecondaries(player, session, castTime);
+            return;
         }
-        if (!hasActiveCharging) {
+        if (!hasRemainingActiveChargingSecondaries(session)) {
             return;
         }
         NineCalamitiesConfig.Params params = NineCalamitiesConfig.Params.fromConfig();
@@ -710,29 +1219,43 @@ public final class NineCalamitiesVolleyManager {
             ItemStack wandStack = resolveLockedWandStack(player, sec);
             if (wandStack.isEmpty()) {
                 sec.finished = true;
+                discardOwnedSecondaryBeams(level, player, sec.channelKey);
                 continue;
             }
             IWand wand = (IWand) wandStack.getItem();
             ISpell spell = wand.getSpell(wandStack);
-            if (!(spell instanceof IChargingSpell charging) || wand.cannotCast(player, wandStack, spell)) {
+            if (!(spell instanceof IChargingSpell charging)) {
                 sec.finished = true;
+                discardOwnedSecondaryBeams(level, player, sec.channelKey);
                 continue;
             }
 
             Vec3 launchPos = computeFloatingLaunchPos(level, player, sec.formationIndex, sec.formationTotal);
-            long nonce = sec.castNonce;
             float dmgScale = (float) params.secondaryDamageMultiplier();
 
             ACTIVE_SECONDARY_CTX.set(new SecondaryExecutionContext(
-                    player.getUUID(), wandStack, dmgScale, launchPos, aimPoint, nonce
+                    player.getUUID(), wandStack, dmgScale, launchPos, aimPoint, sec.channelKey
             ));
             try {
+                // 在副魔杖上下文内判定 cannotCast，确保 conditionsMet 通过 WandUtil.findFocus 读取副魔杖聚晶而非主手
+                if (wand.cannotCast(player, wandStack, spell)) {
+                    sec.finished = true;
+                    discardOwnedSecondaryBeams(level, player, sec.channelKey);
+                    continue;
+                }
+                SpellStat stats = resolveSpellStats(player, spell);
                 if (!sec.started) {
                     sec.started = true;
-                    charging.startSpell(level, player, wandStack, spell.defaultStats());
+                    charging.startSpell(level, player, wandStack, stats);
+                    SoundEvent castSound = spell.CastingSound(player);
+                    if (castSound != null) {
+                        level.playSound(null, launchPos.x, launchPos.y, launchPos.z,
+                                castSound, SoundSource.PLAYERS, Math.min(0.45F, spell.castingVolume() * 0.65F),
+                                Mth.clamp(spell.castingPitch() + 0.06F, 0.5F, 2.0F));
+                    }
                 }
                 int secCastTime = Math.max(1, castTime - session.effectiveChantTicks + charging.castUp(player, wandStack));
-                spell.useSpell(level, player, wandStack, secCastTime, spell.defaultStats());
+                spell.useSpell(level, player, wandStack, secCastTime, stats);
 
                 sec.coolCounter++;
                 int interval = Math.max(1, charging.Cooldown(player, wandStack, sec.shotsFired));
@@ -741,19 +1264,16 @@ public final class NineCalamitiesVolleyManager {
 
                     boolean shouldDeductSoul = true;
                     if (charging.everCharge()) {
-                        sec.everChargeSecondsCounter++;
-                        if (sec.everChargeSecondsCounter >= 20) {
-                            sec.everChargeSecondsCounter = 0;
-                        } else {
-                            shouldDeductSoul = false;
-                        }
+                        shouldDeductSoul = (sec.everChargeSecondsCounter == 0);
+                        sec.everChargeSecondsCounter = (sec.everChargeSecondsCounter + 1) % 20;
                     }
 
                     int scaledCost = computeScaledSoulCost(player, wand, wandStack, params);
                     if (!player.isCreative() && scaledCost > 0 && !SEHelper.getSoulsAmount(player, scaledCost)) {
                         sec.finished = true;
                         ItemStack focus = IWand.getFocus(wandStack);
-                        spell.stopSpell(level, player, wandStack, focus, secCastTime, spell.defaultStats());
+                        spell.stopSpell(level, player, wandStack, focus, secCastTime, stats);
+                        discardOwnedSecondaryBeams(level, player, sec.channelKey);
                         applyChargingStopCooldown(player, wandStack, focus, charging, sec.shotsFired);
                         continue;
                     }
@@ -769,7 +1289,7 @@ public final class NineCalamitiesVolleyManager {
                     boolean enteredScope = com.luckgoose.goosecurios.compat.playbook.PlaybookGoetyBridge
                             .enterActiveSpellScope(player, spell);
                     try {
-                        spell.SpellResult(level, player, wandStack, spell.defaultStats());
+                        spell.SpellResult(level, player, wandStack, stats);
                     } finally {
                         if (enteredScope) {
                             com.luckgoose.goosecurios.compat.playbook.PlaybookGoetyBridge.exitActiveSpellScope();
@@ -784,15 +1304,18 @@ public final class NineCalamitiesVolleyManager {
                     if (maxShots > 0 && sec.shotsFired >= maxShots) {
                         sec.finished = true;
                         ItemStack focus = IWand.getFocus(wandStack);
-                        spell.stopSpell(level, player, wandStack, focus, secCastTime, spell.defaultStats());
-                        if (focus != null && !focus.isEmpty() && spell.spellCooldown() > 0) {
-                            SEHelper.addCooldown(player, focus.getItem(), spell.spellCooldown());
+                        spell.stopSpell(level, player, wandStack, focus, secCastTime, stats);
+                        discardOwnedSecondaryBeams(level, player, sec.channelKey);
+                        int fullCd = resolveSpellCooldown(player, spell);
+                        if (focus != null && !focus.isEmpty() && fullCd > 0) {
+                            SEHelper.addCooldown(player, focus.getItem(), fullCd);
                         }
                     }
                 }
             } catch (Throwable t) {
                 LOGGER.warn("Nine Calamities secondary charging tick failed for wand {}: {}", sec.wandItemId, t.toString());
                 sec.finished = true;
+                discardOwnedSecondaryBeams(level, player, sec.channelKey);
             } finally {
                 ACTIVE_SECONDARY_CTX.remove();
             }
@@ -805,11 +1328,13 @@ public final class NineCalamitiesVolleyManager {
 
     private static void stopStartedChargingSecondaries(ServerPlayer player, CastSession session, int castTime) {
         ServerLevel level = player.serverLevel();
+        boolean anyStarted = false;
         for (LockedSecondary sec : session.secondaries) {
             if (!sec.isCharging || !sec.started || sec.finished) {
                 continue;
             }
             sec.finished = true;
+            anyStarted = true;
             ItemStack wandStack = resolveLockedWandStack(player, sec);
             if (wandStack.isEmpty()) {
                 continue;
@@ -823,16 +1348,19 @@ public final class NineCalamitiesVolleyManager {
             Vec3 launchPos = computeFloatingLaunchPos(level, player, sec.formationIndex, sec.formationTotal);
             ACTIVE_SECONDARY_CTX.set(new SecondaryExecutionContext(
                     player.getUUID(), wandStack, (float) NineCalamitiesConfig.Params.fromConfig().secondaryDamageMultiplier(),
-                    launchPos, player.getEyePosition().add(player.getLookAngle().scale(16.0D)), sec.castNonce
+                    launchPos, player.getEyePosition().add(player.getLookAngle().scale(16.0D)), sec.channelKey
             ));
             try {
-                spell.stopSpell(level, player, wandStack, focus, castTime, spell.defaultStats());
+                spell.stopSpell(level, player, wandStack, focus, castTime, resolveSpellStats(player, spell));
                 applyChargingStopCooldown(player, wandStack, focus, charging, sec.shotsFired);
             } catch (Throwable t) {
                 LOGGER.warn("Nine Calamities secondary charging stop failed for wand {}: {}", sec.wandItemId, t.toString());
             } finally {
                 ACTIVE_SECONDARY_CTX.remove();
             }
+        }
+        if (anyStarted) {
+            discardAllOwnedSecondaryBeams(level, player, session.secondaries);
         }
     }
 
@@ -841,7 +1369,7 @@ public final class NineCalamitiesVolleyManager {
         if (focus == null || focus.isEmpty()) {
             return;
         }
-        int baseCd = charging.spellCooldown();
+        int baseCd = resolveSpellCooldown(player, charging);
         if (baseCd <= 0) {
             return;
         }
@@ -877,7 +1405,7 @@ public final class NineCalamitiesVolleyManager {
             return false;
         }
         ISpell spell = wand.getSpell(wandStack);
-        if (spell == null || wand.cannotCast(player, wandStack, spell)) {
+        if (spell == null || wand.isOnCooldown(player, wandStack)) {
             return false;
         }
         if (params.isFocusBlacklisted(getItemId(focus))) {
@@ -909,29 +1437,47 @@ public final class NineCalamitiesVolleyManager {
         }
 
         Vec3 launchPos = computeFloatingLaunchPos(level, player, sec.formationIndex, sec.formationTotal);
-        long nonce = sec.castNonce;
         float dmgScale = (float) params.secondaryDamageMultiplier();
 
         ACTIVE_SECONDARY_CTX.set(new SecondaryExecutionContext(
-                player.getUUID(), wandStack, dmgScale, launchPos, aimPoint, nonce
+                player.getUUID(), wandStack, dmgScale, launchPos, aimPoint, sec.channelKey
         ));
-        boolean enteredPlaybookScope = com.luckgoose.goosecurios.compat.playbook.PlaybookGoetyBridge
-                .enterActiveSpellScope(player, spell);
+        boolean enteredPlaybookScope = false;
         try {
+            // 在副魔杖上下文内检查 cannotCast，使 Call/Recall/Troop/Killing 等法术的 conditionsMet 读取副魔杖聚晶与附魔
+            if (wand.cannotCast(player, wandStack, spell)) {
+                return false;
+            }
+            SpellStat stats = resolveSpellStats(player, spell);
+            enteredPlaybookScope = com.luckgoose.goosecurios.compat.playbook.PlaybookGoetyBridge
+                    .enterActiveSpellScope(player, spell);
             if (spell instanceof IChargingSpell charging) {
-                charging.startSpell(level, player, wandStack, spell.defaultStats());
-                spell.useSpell(level, player, wandStack, charging.castUp(player, wandStack) + 1, spell.defaultStats());
-                spell.SpellResult(level, player, wandStack, spell.defaultStats());
-                spell.stopSpell(level, player, wandStack, focus, 1, spell.defaultStats());
+                charging.startSpell(level, player, wandStack, stats);
+                spell.useSpell(level, player, wandStack, charging.castUp(player, wandStack) + 1, stats);
+                spell.SpellResult(level, player, wandStack, stats);
+                spell.stopSpell(level, player, wandStack, focus, 1, stats);
                 if (spell instanceof IBreathingSpell) {
                     emitBreathParticlesFromLaunch(level, player, spell, launchPos, aimPoint);
                 }
             } else if (spell instanceof ITouchSpell touchSpell) {
-                touchSpell.touchResult(level, player, touchTarget, wandStack, spell.defaultStats());
+                touchSpell.touchResult(level, player, touchTarget, wandStack, stats);
             } else if (spell instanceof IBlockSpell blockSpell) {
                 blockSpell.blockResult(level, player, wandStack, blockTarget.getBlockPos(), blockTarget.getDirection());
             } else {
-                spell.SpellResult(level, player, wandStack, spell.defaultStats());
+                // 补齐非引导法术完整生命周期：支持将效果写在 startSpell（三叉戟风暴/烈焰冲击/虚空裂隙）或 useSpell（地震/散射法杖/照明）的法术
+                spell.startSpell(level, player, wandStack, stats);
+                if (overridesUseSpell(spell) && !sec.useSpellTicked) {
+                    int secDur = Math.max(1, Math.min(spell.castDuration(player, wandStack), 80));
+                    for (int t = 1; t <= secDur; t++) {
+                        spell.useSpell(level, player, wandStack, t, stats);
+                    }
+                    sec.useSpellTicked = true;
+                }
+                spell.SpellResult(level, player, wandStack, stats);
+                if (sec.useSpellTicked) {
+                    spell.stopSpell(level, player, wandStack, focus, Math.max(1, spell.castDuration(player, wandStack)), stats);
+                    sec.useSpellTicked = false;
+                }
             }
 
             if (!player.isCreative() && scaledCost > 0) {
@@ -946,7 +1492,7 @@ public final class NineCalamitiesVolleyManager {
                         castSound, SoundSource.PLAYERS, Math.min(0.45F, spell.castingVolume() * 0.65F),
                         Mth.clamp(spell.castingPitch() + 0.08F, 0.5F, 2.0F));
             }
-            int cooldown = spell.spellCooldown();
+            int cooldown = resolveSpellCooldown(player, spell);
             if (cooldown > 0) {
                 SEHelper.addCooldown(player, focus.getItem(), cooldown);
             }
@@ -1019,27 +1565,32 @@ public final class NineCalamitiesVolleyManager {
         if (player == null || player.connection == null) {
             return;
         }
-        UUID uuid = player.getUUID();
         boolean hasRing = NineCalamitiesEventHandler.hasNineCalamitiesRing(player);
+        if (!hasRing && ACTIVE_SESSIONS.isEmpty() && HOTBAR_STEADY_CACHES.isEmpty() && LAST_SYNC_FINGERPRINTS.isEmpty()) {
+            return;
+        }
+        UUID uuid = player.getUUID();
         boolean holdingWand = hasRing && isWandStack(player.getMainHandItem());
 
-        CastSession session = ACTIVE_SESSIONS.get(uuid);
+        CastSession session = ACTIVE_SESSIONS.isEmpty() ? null : ACTIVE_SESSIONS.get(uuid);
         if (session != null) {
             boolean stillValid = player.isAlive()
                     && holdingWand
-                    && player.getInventory().selected == session.mainSlot
-                    && player.getMainHandItem() == session.mainStack
+                    && session.matchesMainWand(player, player.getMainHandItem())
                     && player.isUsingItem();
             if (!stillValid) {
-                ACTIVE_SESSIONS.remove(uuid);
+                ACTIVE_SESSIONS.remove(uuid, session);
                 stopStartedChargingSecondaries(player, session, 0);
+                stopTickedNonChargingSecondaries(player, session, 0);
                 session = null;
             }
         }
 
         if (!holdingWand) {
-            HOTBAR_STEADY_CACHES.remove(uuid);
-            SyncFingerprint prev = LAST_SYNC_FINGERPRINTS.get(uuid);
+            if (!HOTBAR_STEADY_CACHES.isEmpty()) {
+                HOTBAR_STEADY_CACHES.remove(uuid);
+            }
+            SyncFingerprint prev = LAST_SYNC_FINGERPRINTS.isEmpty() ? null : LAST_SYNC_FINGERPRINTS.get(uuid);
             if (prev != null && prev.active()) {
                 SyncFingerprint inactive = new SyncFingerprint(false, List.of(), false, false, 0);
                 LAST_SYNC_FINGERPRINTS.put(uuid, inactive);
@@ -1048,8 +1599,9 @@ public final class NineCalamitiesVolleyManager {
             return;
         }
 
-        boolean chanting = session != null && (session.mainIsCharging || session.effectiveChantTicks > 0);
-        boolean channeling = session != null && session.mainIsCharging && session.nonChargingFired;
+        boolean chanting = session != null && session.needsHoldUsing();
+        boolean channeling = session != null && session.hasAnyCharging()
+                && (session.nonChargingFired || session.mainTriggerAttempted);
         int chantTotal = session != null ? session.effectiveChantTicks : 0;
 
         // 零分配稳态校验：快捷栏 9 格引用、NBT 引用、冷却位掩码与吟唱态均未变化时直接跳过全量扫描
@@ -1062,6 +1614,8 @@ public final class NineCalamitiesVolleyManager {
                 && steady.chanting == chanting
                 && steady.channeling == channeling
                 && steady.chantTotalTicks == chantTotal;
+        com.Polarice3.Goety.common.capabilities.soulenergy.FocusCooldown focusCooldown = null;
+        boolean focusCooldownResolved = false;
         for (int s = 0; s < NineCalamitiesFormationMath.HOTBAR_SIZE; s++) {
             ItemStack st = player.getInventory().items.get(s);
             net.minecraft.nbt.CompoundTag tag = st.isEmpty() ? null : st.getTag();
@@ -1074,8 +1628,14 @@ public final class NineCalamitiesVolleyManager {
                 if (st.hasFoil()) {
                     foilMask |= (1 << s);
                 }
-                if (s != mainSlot && ((IWand) st.getItem()).isOnCooldown(player, st)) {
-                    cdMask |= (1 << s);
+                if (s != mainSlot && focusItem != null) {
+                    if (!focusCooldownResolved) {
+                        focusCooldownResolved = true;
+                        focusCooldown = SEHelper.getFocusCoolDown(player);
+                    }
+                    if (focusCooldown != null && focusCooldown.isOnCooldown(focusItem)) {
+                        cdMask |= (1 << s);
+                    }
                 }
             }
             if (same && (steady.stacks[s] != st || steady.tags[s] != tag || steady.focusItems[s] != focusItem)) {
@@ -1122,8 +1682,9 @@ public final class NineCalamitiesVolleyManager {
         NineCalamitiesConfig.Params params = NineCalamitiesConfig.Params.fromConfig();
         List<ResolvedFloatingWand> floating = collectFloatingWands(target, params);
         CastSession session = ACTIVE_SESSIONS.get(target.getUUID());
-        boolean chanting = session != null && target.isUsingItem() && (session.mainIsCharging || session.effectiveChantTicks > 0);
-        boolean channeling = chanting && session.mainIsCharging && session.nonChargingFired;
+        boolean chanting = session != null && target.isUsingItem() && session.needsHoldUsing();
+        boolean channeling = chanting && session.hasAnyCharging()
+                && (session.nonChargingFired || session.mainTriggerAttempted);
         int chantTotal = session != null ? session.effectiveChantTicks : 0;
         int elapsed = chanting
                 ? Math.max(0, target.getUseItem().getUseDuration() - target.getUseItemRemainingTicks())
@@ -1159,9 +1720,9 @@ public final class NineCalamitiesVolleyManager {
                 ? collectFloatingWands(player, NineCalamitiesConfig.Params.fromConfig())
                 : List.of();
         CastSession session = ACTIVE_SESSIONS.get(player.getUUID());
-        boolean chanting = active && session != null && player.isUsingItem()
-                && (session.mainIsCharging || session.effectiveChantTicks > 0);
-        boolean channeling = chanting && session.mainIsCharging && session.nonChargingFired;
+        boolean chanting = active && session != null && player.isUsingItem() && session.needsHoldUsing();
+        boolean channeling = chanting && session.hasAnyCharging()
+                && (session.nonChargingFired || session.mainTriggerAttempted);
         int chantTotal = chanting ? session.effectiveChantTicks : 0;
         int elapsed = chanting
                 ? Math.max(0, player.getUseItem().getUseDuration() - player.getUseItemRemainingTicks())
@@ -1205,6 +1766,9 @@ public final class NineCalamitiesVolleyManager {
             int burstCount,
             boolean includeWands
     ) {
+        if (player == null || player.connection == null) {
+            return;
+        }
         boolean active = NineCalamitiesEventHandler.hasNineCalamitiesRing(player) && isWandStack(player.getMainHandItem());
         NineCalamitiesFloatingWandsSyncPacket packet = buildPacket(
                 player.getUUID(), active, (active && includeWands) ? floating : List.of(),
@@ -1411,15 +1975,220 @@ public final class NineCalamitiesVolleyManager {
         return key != null ? key.toString() : "";
     }
 
-    private static boolean isClientLocalMainHandStack(ItemStack stack) {
-        try {
-            Boolean res = net.minecraftforge.fml.DistExecutor.unsafeCallWhenOn(
-                    net.minecraftforge.api.distmarker.Dist.CLIENT,
-                    () -> () -> com.luckgoose.goosecurios.client.NineCalamitiesClientDisplay.isLocalMainHandStack(stack)
-            );
-            return Boolean.TRUE.equals(res);
-        } catch (Throwable ignored) {
-            return false;
+    @Nullable
+    private static String getFocusIdOrNull(ItemStack wandStack) {
+        if (!isWandStack(wandStack)) {
+            return null;
         }
+        ItemStack focus = IWand.getFocus(wandStack);
+        if (focus == null || focus.isEmpty()) {
+            return null;
+        }
+        String id = getItemId(focus);
+        return id.isEmpty() ? null : id;
+    }
+
+    private static ItemStack findHotbarWandByChannelKey(Player player, long channelKey) {
+        if (player == null || player.getInventory() == null) {
+            return ItemStack.EMPTY;
+        }
+        for (int s = 0; s < NineCalamitiesFormationMath.HOTBAR_SIZE; s++) {
+            ItemStack st = player.getInventory().items.get(s);
+            if (isWandStack(st) && NineCalamitiesEventHandler.cachedWandChannelKey(st.getItem()) == channelKey) {
+                return st;
+            }
+        }
+        return ItemStack.EMPTY;
+    }
+
+    private static void discardOwnedSecondaryBeams(ServerLevel level, ServerPlayer player, long channelKey) {
+        if (level == null || player == null) {
+            return;
+        }
+        try {
+            List<AbstractBeam> beams = level.getEntitiesOfClass(
+                    AbstractBeam.class,
+                    player.getBoundingBox().inflate(6.0D),
+                    beam -> beam.getOwner() == player
+            );
+            for (AbstractBeam beam : beams) {
+                NineCalamitiesEventHandler.SecondaryEntityTag tag = NineCalamitiesEventHandler.peekSecondaryEntityTag(beam);
+                if (tag != null && tag.castNonce() == channelKey) {
+                    beam.discard();
+                }
+            }
+        } catch (Throwable ignored) {
+            // 兼容 Goety 旧版（2.5.36.1 无 AbstractBeam 基类）
+        }
+    }
+
+    private static void discardAllOwnedSecondaryBeams(ServerLevel level, ServerPlayer player, List<LockedSecondary> secondaries) {
+        if (level == null || player == null || secondaries.isEmpty()) {
+            return;
+        }
+        try {
+            List<AbstractBeam> beams = level.getEntitiesOfClass(
+                    AbstractBeam.class,
+                    player.getBoundingBox().inflate(6.0D),
+                    beam -> beam.getOwner() == player
+            );
+            if (beams.isEmpty()) {
+                return;
+            }
+            for (AbstractBeam beam : beams) {
+                NineCalamitiesEventHandler.SecondaryEntityTag tag = NineCalamitiesEventHandler.peekSecondaryEntityTag(beam);
+                if (tag == null) {
+                    continue;
+                }
+                long beamChannel = tag.castNonce();
+                for (int i = 0, n = secondaries.size(); i < n; i++) {
+                    LockedSecondary sec = secondaries.get(i);
+                    if (sec.isCharging && sec.channelKey == beamChannel) {
+                        beam.discard();
+                        break;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+            // 兼容 Goety 旧版（2.5.36.1 无 AbstractBeam 基类）
+        }
+    }
+
+    private static boolean overridesUseSpell(ISpell spell) {
+        return spell != null && OVERRIDES_USE_SPELL.get(spell.getClass());
+    }
+
+    static SpellStat resolveSpellStats(LivingEntity caster, ISpell spell) {
+        if (WAND_UTIL_GET_STATS_HANDLE != null && caster != null && spell != null) {
+            try {
+                SpellStat stat = (SpellStat) WAND_UTIL_GET_STATS_HANDLE.invokeExact(caster, spell);
+                if (stat != null) {
+                    return stat;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return spell.defaultStats();
+    }
+
+    static int resolveSpellCooldown(LivingEntity caster, ISpell spell) {
+        if (SPELL_COOLDOWN_ENTITY_HANDLE != null && caster != null && spell != null) {
+            try {
+                return (int) SPELL_COOLDOWN_ENTITY_HANDLE.invokeExact(spell, caster);
+            } catch (Throwable ignored) {
+            }
+        }
+        return spell.spellCooldown();
+    }
+
+    @Nullable
+    private static MethodHandle findWandUtilGetStatsHandle() {
+        try {
+            return MethodHandles.publicLookup().findStatic(
+                    WandUtil.class,
+                    "getStats",
+                    MethodType.methodType(SpellStat.class, LivingEntity.class, ISpell.class)
+            );
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    @Nullable
+    private static MethodHandle findSpellCooldownEntityHandle() {
+        try {
+            return MethodHandles.publicLookup().findVirtual(
+                    ISpell.class,
+                    "spellCooldown",
+                    MethodType.methodType(int.class, LivingEntity.class)
+            );
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    @Nullable
+    private static MethodHandle findRevelationFixRedirectSpellResultHandle() {
+        try {
+            Class<?> eventUtil = Class.forName(
+                    "com.mega.revelationfix.util.EventUtil",
+                    false,
+                    NineCalamitiesVolleyManager.class.getClassLoader()
+            );
+            return MethodHandles.publicLookup().findStatic(
+                    eventUtil,
+                    "redirectSpellResult",
+                    MethodType.methodType(void.class, ISpell.class, ServerLevel.class,
+                            LivingEntity.class, ItemStack.class, SpellStat.class)
+            );
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    @Nullable
+    private static Class<?> findRevelationFixLivingEcClass() {
+        try {
+            return Class.forName(
+                    "com.mega.revelationfix.util.LivingEntityEC",
+                    false,
+                    NineCalamitiesVolleyManager.class.getClassLoader()
+            );
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    @Nullable
+    private static MethodHandle findRevelationFixLivingEcDataHandle() {
+        if (REVELATIONFIX_LIVING_EC_CLASS == null) {
+            return null;
+        }
+        try {
+            Class<?> ctxClass = Class.forName(
+                    "com.mega.revelationfix.safe.entity.EntityExpandedContext",
+                    false,
+                    NineCalamitiesVolleyManager.class.getClassLoader()
+            );
+            return MethodHandles.publicLookup().findVirtual(
+                    REVELATIONFIX_LIVING_EC_CLASS,
+                    "revelationfix$livingECData",
+                    MethodType.methodType(ctxClass)
+            ).asType(MethodType.methodType(Object.class, Object.class));
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    @Nullable
+    private static MethodHandle findRevelationFixBanSpellingGetter() {
+        if (REVELATIONFIX_LIVING_EC_CLASS == null) {
+            return null;
+        }
+        try {
+            Class<?> ctxClass = Class.forName(
+                    "com.mega.revelationfix.safe.entity.EntityExpandedContext",
+                    false,
+                    NineCalamitiesVolleyManager.class.getClassLoader()
+            );
+            return MethodHandles.publicLookup().findGetter(ctxClass, "banAnySpelling", int.class)
+                    .asType(MethodType.methodType(int.class, Object.class));
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    /** 仅测试用：重置主手 {@code SpellResult} 重定向观察标志与兜底线程态。 */
+    static void resetMainSpellRedirectObservationForTest() {
+        mainSpellResultRedirectObserved = false;
+        MAGIC_RESULTS_FALLBACK_ELIGIBLE.remove();
+    }
+
+    private static boolean isClientDist() {
+        return FMLEnvironment.dist != null && FMLEnvironment.dist.isClient();
+    }
+
+    private static boolean isClientLocalMainHandStack(ItemStack stack) {
+        return com.luckgoose.goosecurios.util.ClientUtils.isNineCalamitiesLocalMainHandStack(stack);
     }
 }

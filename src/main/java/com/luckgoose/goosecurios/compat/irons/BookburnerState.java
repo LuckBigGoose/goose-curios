@@ -226,7 +226,7 @@ public final class BookburnerState {
     }
 
     public static boolean consumeEquipmentRefresh(UUID uuid) {
-        return uuid != null && EQUIPMENT_REFRESHES.remove(uuid);
+        return uuid != null && !EQUIPMENT_REFRESHES.isEmpty() && EQUIPMENT_REFRESHES.remove(uuid);
     }
 
     /**
@@ -248,7 +248,7 @@ public final class BookburnerState {
     }
 
     public static boolean isServerEquipped(UUID uuid) {
-        return uuid != null && SERVER_EQUIPPED.getOrDefault(uuid, 0) > 0;
+        return uuid != null && !SERVER_EQUIPPED.isEmpty() && SERVER_EQUIPPED.getOrDefault(uuid, 0) > 0;
     }
 
     public static boolean hasAnyServerEquipped() {

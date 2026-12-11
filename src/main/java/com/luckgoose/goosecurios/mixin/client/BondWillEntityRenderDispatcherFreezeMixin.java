@@ -21,10 +21,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 public abstract class BondWillEntityRenderDispatcherFreezeMixin {
     @Inject(method = "render", at = @At("HEAD"))
     private <E extends Entity> void goose_curios$lockBondWillFrozenEntityBeforeRender(E entity, double x, double y, double z, float rotationYaw, float partialTick, PoseStack poseStack, MultiBufferSource buffer, int packedLight, CallbackInfo ci) {
-        ClientBondWillFreezeState.FrozenSnapshot snapshot = ClientBondWillFreezeState.snapshot(entity);
-        if (snapshot != null) {
-            snapshot.lockForRender(entity);
-        }
+        ClientBondWillFreezeState.lockForRenderOncePerFrame(entity);
     }
 }
 

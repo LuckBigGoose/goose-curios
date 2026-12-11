@@ -34,15 +34,46 @@ public record IaijutsuSyncPacket(
         int chainBonusCount,
         long inputId,
         int settingsMask,
-        int rankHoldTicksRemaining
+        int rankHoldTicksRemaining,
+        boolean holdAutoGuard
 ) {
+
+    public IaijutsuSyncPacket(
+            boolean equipped,
+            boolean holdingBlade,
+            byte phaseOrdinal,
+            float pressure,
+            int maxStacks,
+            int guardElapsedTicks,
+            int perfectWindowTicks,
+            int preciseWindowTicks,
+            int normalBlockHits,
+            int normalGuardMaxHits,
+            int counterWindowTicksRemaining,
+            int counterWindowMaxTicks,
+            int vulnerableTicksRemaining,
+            int vulnerableMaxTicks,
+            int guardCooldownTicks,
+            int guardCooldownMaxTicks,
+            byte primedGradeOrdinal,
+            int chainBonusCount,
+            long inputId,
+            int settingsMask,
+            int rankHoldTicksRemaining
+    ) {
+        this(equipped, holdingBlade, phaseOrdinal, pressure, maxStacks,
+                guardElapsedTicks, perfectWindowTicks, preciseWindowTicks, normalBlockHits, normalGuardMaxHits,
+                counterWindowTicksRemaining, counterWindowMaxTicks, vulnerableTicksRemaining, vulnerableMaxTicks,
+                guardCooldownTicks, guardCooldownMaxTicks, primedGradeOrdinal, chainBonusCount,
+                inputId, settingsMask, rankHoldTicksRemaining, false);
+    }
 
     public static IaijutsuSyncPacket inactive() {
         return new IaijutsuSyncPacket(
-                false, false, (byte) 0, 0.0F, 10,
-                0, 7, 12, 0, 2,
+                false, false, (byte) 0, 0.0F, 5,
+                0, 6, 11, 0, 2,
                 0, 60, 0, 40, 0, 10, (byte) 0, 0, 0L,
-                IaijutsuSettings.DEFAULT_MASK, 0
+                IaijutsuSettings.DEFAULT_MASK, 0, false
         );
     }
 
@@ -56,6 +87,7 @@ public record IaijutsuSyncPacket(
                                                IaijutsuIroncladState.PlayerData data,
                                                IaijutsuIroncladState.Params params,
                                                int settingsMask) {
+        int curStacks = data.stacks(params.maxPressureStacks());
         return new IaijutsuSyncPacket(
                 equipped,
                 holdingBlade,
@@ -63,8 +95,8 @@ public record IaijutsuSyncPacket(
                 (float) data.pressure(),
                 params.maxPressureStacks(),
                 data.guardElapsedTicks(),
-                params.perfectWindowTicks(),
-                params.preciseWindowTicks(),
+                params.computeEffectivePerfectWindowTicks(curStacks),
+                params.computeEffectivePreciseWindowTicks(curStacks),
                 data.normalBlockHitsThisStance(),
                 Math.max(1, params.normalGuardMaxHits()),
                 data.counterWindowTicksRemaining(),
@@ -77,12 +109,15 @@ public record IaijutsuSyncPacket(
                 data.activeChainBonusCount(),
                 data.activeInputId(),
                 settingsMask & IaijutsuSettings.VALID_MASK,
-                Math.max(0, data.rankHoldTicksRemaining())
+                Math.max(0, data.rankHoldTicksRemaining()),
+                data.isHoldAutoGuardActive()
         );
     }
 
     public static void encode(IaijutsuSyncPacket packet, FriendlyByteBuf buf) {
-        int flags = (packet.equipped ? 1 : 0) | (packet.holdingBlade ? 2 : 0);
+        int flags = (packet.equipped ? 1 : 0)
+                | (packet.holdingBlade ? 2 : 0)
+                | (packet.holdAutoGuard ? 4 : 0);
         buf.writeByte(flags);
         buf.writeByte(packet.phaseOrdinal);
         buf.writeFloat(packet.pressure);
@@ -128,7 +163,8 @@ public record IaijutsuSyncPacket(
                 buf.readVarInt(),
                 buf.readVarLong(),
                 buf.readVarInt() & IaijutsuSettings.VALID_MASK,
-                Math.max(0, buf.readVarInt())
+                Math.max(0, buf.readVarInt()),
+                (flags & 4) != 0
         );
     }
 

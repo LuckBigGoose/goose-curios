@@ -6,6 +6,7 @@
   "refmap": "goose_curios.refmap.json",
   "mixins": [
     "EntityPersistentDataAccessor",
+    "GooseEntityAttachmentMixin",
     "BondVanishingVisibilityMixin",
     "IaijutsuDamageSourceMixin",
     "IaijutsuForgeHooksMixin",
@@ -38,6 +39,7 @@
     "malum.MalumFloatingEntityMixin",
     "malum.MalumSpiritHarvestMixin",
     "malum.MalumIronsSpellsCompatMixin",
+    "goety.GoetyAbstractBeamSecondaryMixin",
     "goety.GoetyApostlePenetrationMixin",
     "goety.GoetyDarkWandQuickSwapMixin",
     "goety.GoetyWandUtilOverrideMixin",

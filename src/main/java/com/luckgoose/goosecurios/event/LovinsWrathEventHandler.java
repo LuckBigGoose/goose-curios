@@ -231,6 +231,10 @@ public class LovinsWrathEventHandler {
         if (event.getLevel().isClientSide() || event.loadedFromDisk()) {
             return;
         }
+        if (com.luckgoose.goosecurios.util.CurioPresenceIndex.hasTrackedPlayers()
+                && !com.luckgoose.goosecurios.util.CurioPresenceIndex.hasAnyTracked(com.luckgoose.goosecurios.util.CurioPresenceIndex.BIT_LOVINS_WRATH)) {
+            return;
+        }
         if (event.getEntity() instanceof Projectile projectile
                 && projectile.getOwner() instanceof ServerPlayer player
                 && LovinsWrathRules.hasLovinsWrath(player)) {
@@ -252,16 +256,18 @@ public class LovinsWrathEventHandler {
             return;
         }
         ItemStack stack = event.getStack();
+        String slotId = event.getSlotContext().identifier();
+        int slotIndex = event.getSlotContext().index();
 
         if (LovinsWrathItem.isLovinsWrath(stack)) {
-            boolean alreadyEquipped = LovinsWrathRules.hasLovinsWrath(entity);
-            if (alreadyEquipped) {
+            if (LovinsWrathRules.hasOtherLovinsWrath(entity, slotId, slotIndex)) {
                 event.setResult(Event.Result.DENY);
             }
             return;
         }
 
-        if (LovinsWrathRules.hasLovinsWrath(entity) && !LovinsWrathRules.isAllowedCurio(stack)) {
+        if (!LovinsWrathRules.isAllowedCurio(stack)
+                && LovinsWrathRules.hasOtherLovinsWrath(entity, slotId, slotIndex)) {
             event.setResult(Event.Result.DENY);
         }
     }
@@ -311,6 +317,10 @@ public class LovinsWrathEventHandler {
         if (event.getEntity().level().isClientSide()) {
             return;
         }
+        if (com.luckgoose.goosecurios.util.CurioPresenceIndex.hasTrackedPlayers()
+                && !com.luckgoose.goosecurios.util.CurioPresenceIndex.hasAnyTracked(com.luckgoose.goosecurios.util.CurioPresenceIndex.BIT_LOVINS_WRATH)) {
+            return;
+        }
         Player attacker = resolveDamagePlayer(event.getSource());
         if (attacker == null || event.getEntity() == attacker || !LovinsWrathRules.hasLovinsWrath(attacker)) {
             return;
@@ -332,6 +342,10 @@ public class LovinsWrathEventHandler {
         if (event.getEntity().level().isClientSide()) {
             return;
         }
+        if (com.luckgoose.goosecurios.util.CurioPresenceIndex.hasTrackedPlayers()
+                && !com.luckgoose.goosecurios.util.CurioPresenceIndex.hasAnyTracked(com.luckgoose.goosecurios.util.CurioPresenceIndex.BIT_LOVINS_WRATH)) {
+            return;
+        }
         Player attacker = resolveDamagePlayer(event.getSource());
         if (attacker == null || event.getEntity() == attacker) {
             return;
@@ -344,12 +358,23 @@ public class LovinsWrathEventHandler {
 
     @SubscribeEvent(priority = EventPriority.LOWEST)
     public void onLivingDeath(LivingDeathEvent event) {
-        Player killer = resolveKillPlayer(event.getEntity(), event.getSource());
+        LivingEntity killed = event.getEntity();
+        if (killed == null || (killed.level() != null && killed.level().isClientSide())) {
+            return;
+        }
+        if (com.luckgoose.goosecurios.util.CurioPresenceIndex.hasTrackedPlayers()
+                && !com.luckgoose.goosecurios.util.CurioPresenceIndex.hasAnyTracked(com.luckgoose.goosecurios.util.CurioPresenceIndex.BIT_LOVINS_WRATH)) {
+            return;
+        }
+        Player killer = resolveKillPlayer(killed, event.getSource());
         if (!(killer instanceof ServerPlayer player)) {
             return;
         }
+        if (Boolean.FALSE.equals(com.luckgoose.goosecurios.util.CurioPresenceIndex.getCachedServerPlayerBit(
+                player.getUUID(), com.luckgoose.goosecurios.util.CurioPresenceIndex.BIT_LOVINS_WRATH))) {
+            return;
+        }
 
-        LivingEntity killed = event.getEntity();
         LovinsWrathRules.getLovinsWrath(killer)
                 .map(top.theillusivec4.curios.api.SlotResult::stack)
                 .ifPresent(stack -> {
@@ -383,9 +408,16 @@ public class LovinsWrathEventHandler {
         if (event.getTo().isEmpty() || !LovinsWrathRules.isArmorSlot(event.getSlot())) {
             return;
         }
+        LivingEntity entity = event.getEntity();
+        if (entity == null || entity.level().isClientSide()) {
+            return;
+        }
+        if (com.luckgoose.goosecurios.util.CurioPresenceIndex.hasTrackedPlayers()
+                && !com.luckgoose.goosecurios.util.CurioPresenceIndex.hasAnyTracked(com.luckgoose.goosecurios.util.CurioPresenceIndex.BIT_LOVINS_WRATH)) {
+            return;
+        }
 
         EquipmentSlot slot = event.getSlot();
-        LivingEntity entity = event.getEntity();
         if (LovinsWrathRules.blocksArmor(entity, slot, event.getTo())) {
             LovinsWrathRules.dropArmorSlot(entity, slot);
         }
@@ -452,8 +484,8 @@ public class LovinsWrathEventHandler {
     }
 
     private static boolean isIronsSpellsDamage(DamageSource source) {
-        if (IronsCompat.isLoaded() && IronsCompat.isIronsSpellDamage(source)) {
-            return true;
+        if (IronsCompat.isLoaded()) {
+            return IronsCompat.isIronsSpellDamage(source);
         }
         ResourceLocation damageTypeLocation = source.typeHolder() == null ? null
                 : source.typeHolder().unwrapKey()

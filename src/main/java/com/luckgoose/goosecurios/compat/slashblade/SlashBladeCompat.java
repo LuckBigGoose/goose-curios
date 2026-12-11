@@ -194,6 +194,12 @@ public final class SlashBladeCompat {
         return isLoaded() && SlashBladeIaijutsuBridge.hasActiveCounterSaEntities();
     }
 
+    public static void removeTrackedCounterEntity(Entity entity) {
+        if (isLoaded() && entity != null) {
+            SlashBladeIaijutsuBridge.removeTrackedCounterEntity(entity);
+        }
+    }
+
     public static void removeTrackedCounterEntity(int entityId) {
         if (isLoaded()) {
             SlashBladeIaijutsuBridge.removeTrackedCounterEntity(entityId);

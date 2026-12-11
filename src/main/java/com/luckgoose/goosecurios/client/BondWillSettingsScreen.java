@@ -198,6 +198,7 @@ public class BondWillSettingsScreen extends Screen {
     @Override
     protected void init() {
         clearWidgets();
+        panelTarget.invalidateCache();
         computeLayout();
         if (!enteredOnce) {
             enteredOnce = true;
@@ -350,7 +351,7 @@ public class BondWillSettingsScreen extends Screen {
 
         float fast = 1.0F - (float) Math.exp(-dt * 16.0F);
         boolean resetHovered = resetButtonRect.contains(localMx, localMy);
-        resetHoverAnim += ((resetHovered ? 1.0F : 0.0F) - resetHoverAnim) * fast;
+        resetHoverAnim = approach(resetHoverAnim, resetHovered ? 1.0F : 0.0F, fast, 1.0E-3F);
 
         int hoveredRowIndex = -1;
         if (localMx >= 8 && localMx < mainW - 10 && localMy >= listTop && localMy < listBottom) {
@@ -364,34 +365,80 @@ public class BondWillSettingsScreen extends Screen {
         }
         for (int i = 0; i < rowHoverAnim.length; i++) {
             float target = i == hoveredRowIndex ? 1.0F : 0.0F;
-            rowHoverAnim[i] += (target - rowHoverAnim[i]) * fast;
+            rowHoverAnim[i] = approach(rowHoverAnim[i], target, fast, 1.0E-3F);
         }
 
         // Render floating 3D cards (staggered entrance alpha + inward dual-wing perspective)
         final int hoveredRow = hoveredRowIndex;
+        int backY = Math.max(navTopY + 3 * (navCardH + navGap), coreY + mainH - navCardH);
         panelTarget.beginFrame(graphics, minecraft, use3D);
         try {
             float topAlpha = 0.94F * entranceCurve(0.00F);
-            panelTarget.renderCard(graphics, minecraft, width, height, topProjection, -4.0F, 6.0F, topAlpha, use3D,
+            panelTarget.renderCachedCard(graphics, minecraft, width, height,
+                    0, topX, topY, 0L, false,
+                    topProjection, -4.0F, 6.0F, topAlpha, use3D,
                     (ox, oy) -> drawTopIdentityCard(graphics, ox, oy));
 
+            long coreKey = 17L;
+            coreKey = TacticalPanelTarget.mixKey(coreKey, cachedEnabledCount);
+            coreKey = TacticalPanelTarget.mixBool(coreKey, cachedDefaultProfile);
+            coreKey = TacticalPanelTarget.mixKey(coreKey, hoveredRow);
+            coreKey = TacticalPanelTarget.mixQuantized(coreKey, activeRatioAnim, 1000.0F);
+            for (float ta : toggleAnim) {
+                coreKey = TacticalPanelTarget.mixQuantized(coreKey, ta, 500.0F);
+            }
+            coreKey = TacticalPanelTarget.mixKey(coreKey, leftW);
+            coreKey = TacticalPanelTarget.mixKey(coreKey, coreH);
             float coreAlpha = 0.94F * entranceCurve(0.04F);
-            panelTarget.renderCard(graphics, minecraft, width, height, coreProjection, -5.0F, 7.0F, coreAlpha, use3D,
+            panelTarget.renderCachedCard(graphics, minecraft, width, height,
+                    1, leftX, coreY, coreKey, true,
+                    coreProjection, -5.0F, 7.0F, coreAlpha, use3D,
                     (ox, oy) -> drawCoreCard(graphics, ox, oy, hoveredRow));
 
             for (int i = 0; i < 4; i++) {
                 final int idx = i;
+                int slotY = i == 3 ? backY : navTopY + i * (navCardH + navGap);
+                long navKey = 31L;
+                navKey = TacticalPanelTarget.mixKey(navKey, i);
+                navKey = TacticalPanelTarget.mixKey(navKey, tab);
+                navKey = TacticalPanelTarget.mixQuantized(navKey, navHoverAnim[i], 500.0F);
+                navKey = TacticalPanelTarget.mixQuantized(navKey, navActiveAnim[i], 500.0F);
+                navKey = TacticalPanelTarget.mixKey(navKey, leftW);
+                navKey = TacticalPanelTarget.mixKey(navKey, navCardH);
                 float navAlpha = 0.93F * entranceCurve(0.08F + i * 0.035F);
-                panelTarget.renderCard(graphics, minecraft, width, height, navProjections[i], -4.0F, 6.0F, navAlpha, use3D,
+                panelTarget.renderCachedCard(graphics, minecraft, width, height,
+                        2 + i, leftX, slotY, navKey, true,
+                        navProjections[i], -4.0F, 6.0F, navAlpha, use3D,
                         (ox, oy) -> drawNavCard(graphics, ox, oy, idx));
             }
 
+            long mainKey = 53L;
+            mainKey = TacticalPanelTarget.mixKey(mainKey, tab);
+            mainKey = TacticalPanelTarget.mixKey(mainKey, cachedEnabledCount);
+            mainKey = TacticalPanelTarget.mixBool(mainKey, cachedDefaultProfile);
+            mainKey = TacticalPanelTarget.mixBool(mainKey, draggingScrollbar);
+            mainKey = TacticalPanelTarget.mixKey(mainKey, (int) scroll);
+            mainKey = TacticalPanelTarget.mixQuantized(mainKey, resetHoverAnim, 500.0F);
+            for (int i = 0; i < SettingOption.VALUES.length; i++) {
+                mainKey = TacticalPanelTarget.mixBool(mainKey, cachedOptionEnabled[i]);
+                mainKey = TacticalPanelTarget.mixQuantized(mainKey, rowHoverAnim[i], 500.0F);
+                mainKey = TacticalPanelTarget.mixQuantized(mainKey, toggleAnim[i], 500.0F);
+            }
+            mainKey = TacticalPanelTarget.mixKey(mainKey, mainW);
+            mainKey = TacticalPanelTarget.mixKey(mainKey, mainH);
             float mainAlpha = 0.95F * entranceCurve(0.05F) * (0.35F + 0.65F * easeOutCubic(tabTransition));
-            panelTarget.renderCard(graphics, minecraft, width, height, mainProjection, 6.0F, 8.0F, mainAlpha, use3D,
+            panelTarget.renderCachedCard(graphics, minecraft, width, height,
+                    6, mainX, mainY, mainKey, true,
+                    mainProjection, 6.0F, 8.0F, mainAlpha, use3D,
                     (ox, oy) -> drawMainCard(graphics, ox, oy, localMx, localMy));
         } finally {
             panelTarget.endFrame(minecraft);
         }
+    }
+
+    private static float approach(float current, float target, float factor, float epsilon) {
+        float next = current + (target - current) * factor;
+        return Math.abs(target - next) <= epsilon ? target : next;
     }
 
     private float updateMotion(int mouseX, int mouseY) {
@@ -416,25 +463,22 @@ public class BondWillSettingsScreen extends Screen {
 
         float targetX = use3D && width > 0 ? Mth.clamp(((float) mouseX / width - 0.5F) * 2.0F, -1.0F, 1.0F) * 2.2F : 0.0F;
         float targetY = use3D && height > 0 ? Mth.clamp(((float) mouseY / height - 0.5F) * 2.0F, -1.0F, 1.0F) * -1.4F : 0.0F;
-        tiltOffsetX += (targetX - tiltOffsetX) * smooth;
-        tiltOffsetY += (targetY - tiltOffsetY) * smooth;
+        tiltOffsetX = approach(tiltOffsetX, targetX, smooth, 1.0E-3F);
+        tiltOffsetY = approach(tiltOffsetY, targetY, smooth, 1.0E-3F);
 
         for (int i = 0; i < 4; i++) {
             float targetHover = hoveredNav == i ? 1.0F : 0.0F;
             float targetActive = (i < 3 && tab == i) ? 1.0F : 0.0F;
-            navHoverAnim[i] += (targetHover - navHoverAnim[i]) * fast;
-            navActiveAnim[i] += (targetActive - navActiveAnim[i]) * smooth;
+            navHoverAnim[i] = approach(navHoverAnim[i], targetHover, fast, 1.0E-3F);
+            navActiveAnim[i] = approach(navActiveAnim[i], targetActive, smooth, 1.0E-3F);
         }
 
         for (int i = 0; i < SettingOption.VALUES.length; i++) {
             float targetToggle = cachedOptionEnabled[i] ? 1.0F : 0.0F;
-            toggleAnim[i] += (targetToggle - toggleAnim[i]) * fast;
-            if (Math.abs(targetToggle - toggleAnim[i]) < 0.004F) {
-                toggleAnim[i] = targetToggle;
-            }
+            toggleAnim[i] = approach(toggleAnim[i], targetToggle, fast, 0.004F);
         }
         float targetRatio = (float) cachedEnabledCount / SettingOption.VALUES.length;
-        activeRatioAnim += (targetRatio - activeRatioAnim) * (1.0F - (float) Math.exp(-dt * 8.0F));
+        activeRatioAnim = approach(activeRatioAnim, targetRatio, 1.0F - (float) Math.exp(-dt * 8.0F), 5.0E-4F);
 
         if (!draggingScrollbar) {
             scrollTarget = Mth.clamp(scrollTarget, 0, maxScroll());

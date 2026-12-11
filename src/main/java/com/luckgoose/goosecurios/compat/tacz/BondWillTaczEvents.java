@@ -79,13 +79,20 @@ public class BondWillTaczEvents {
         if (event.phase != TickEvent.Phase.END || !(event.player instanceof ServerPlayer player)) {
             return;
         }
+        if (!BondWillState.hasAnyPendingOrActiveWork()) {
+            if (!player.getActiveEffectsMap().isEmpty() && BondWillState.isStealthActive(player)) {
+                cancel(player, true);
+            }
+            return;
+        }
 
         UUID uuid = player.getUUID();
         int currentTick = player.server.getTickCount();
         if (BondWillState.consumeDuePendingExposed(uuid, currentTick)) {
             GooseAdvancements.trigger(player, GooseAdvancements.BOND_EXPOSED);
         }
-        if (!BondWillState.isStealthActive(player) && BondWillState.clearCloakSynced(uuid)) {
+        boolean stealthActive = !player.getActiveEffectsMap().isEmpty() && BondWillState.isStealthActive(player);
+        if (!stealthActive && BondWillState.clearCloakSynced(uuid)) {
             syncCloak(player, false);
         }
         boolean settingsRefresh = BondWillState.consumeSettingsRefresh(uuid);
@@ -96,18 +103,19 @@ public class BondWillTaczEvents {
                 BondWillState.setCachedSettingsMask(uuid, BondWillSettings.DEFAULT_MASK);
                 cancel(player, false);
                 BondWillState.clearShotContexts(uuid);
+                stealthActive = false;
             } else {
                 refreshCachedSettingsMask(player);
             }
-            sync(player, BondWillState.isStealthActive(player), true);
+            sync(player, stealthActive, true);
         } else if (settingsRefresh) {
             if (BondWillState.isEquipped(uuid)) {
                 refreshCachedSettingsMask(player);
-                sync(player, BondWillState.isStealthActive(player), true);
+                sync(player, stealthActive, true);
             }
         }
         if (!BondWillState.isEquipped(uuid)) {
-            if (BondWillState.isStealthActive(player)
+            if (stealthActive
                     || BondWillState.hasAnyActiveState(uuid)
                     || BondWillTimeStopState.isTimeStopActive(uuid)) {
                 cancel(player, true);
@@ -169,6 +177,9 @@ public class BondWillTaczEvents {
      */
     @SubscribeEvent
     public void onLivingDamage(LivingDamageEvent event) {
+        if (!BondWillState.hasAnyEquipped()) {
+            return;
+        }
         DamageSource source = event.getSource();
         // 同时供枪械逻辑和冷却惩罚解析攻击者；先过滤非佩戴者与自伤，避免热路径上无谓检查伤害类型。
         ServerPlayer player = resolveGunPlayer(source);
@@ -344,6 +355,9 @@ public class BondWillTaczEvents {
     /** 击杀成功时，仅撤销本次射击建立的战斗状态；佩戴者自身死亡时立即解除隐身与时停。 */
     @SubscribeEvent
     public void onLivingDeath(net.minecraftforge.event.entity.living.LivingDeathEvent event) {
+        if (!BondWillState.hasAnyEquipped()) {
+            return;
+        }
         if (event.getEntity() instanceof ServerPlayer deadPlayer
                 && BondWillState.isEquipped(deadPlayer.getUUID())) {
             cancel(deadPlayer, true);

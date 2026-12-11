@@ -63,13 +63,14 @@ public final class BondWillHeadshotRenderer {
     private static LivingEntity cachedTarget;
     private static boolean cachePopulated;
     private static long cacheTickExpire;
+    private static long lastScanTick = Long.MIN_VALUE;
     private static float cachedLookYaw;
     private static float cachedLookPitch;
     private static double cachedEyeX;
     private static double cachedEyeY;
     private static double cachedEyeZ;
     private static final float CACHE_ANGLE_EPS_DEG = 0.75F;
-    private static final float EMPTY_CACHE_ANGLE_EPS_DEG = 0.15F;
+    private static final float EMPTY_CACHE_ANGLE_EPS_DEG = 0.25F;
     private static final double CACHE_EYE_MOVE_SQ = 0.01D;
 
     private BondWillHeadshotRenderer() {
@@ -119,6 +120,7 @@ public final class BondWillHeadshotRenderer {
         cachedTarget = null;
         cachePopulated = false;
         cacheTickExpire = 0L;
+        lastScanTick = Long.MIN_VALUE;
     }
 
     private static double resolveMaxDistance() {
@@ -147,10 +149,14 @@ public final class BondWillHeadshotRenderer {
                 || target.isInvisibleTo(player)
                 || BondWillCloakRenderState.shouldCloak(target));
 
-        if (!cachePopulated || currentTick >= cacheTickExpire || lookMoved || eyeMoved || targetInvalid) {
+        // 实体仅在 20Hz 客户端 tick 更新位置：同一 tick 内的 144FPS 连续渲染帧直接复用上次扫描结果（除非目标刚死亡失效）
+        boolean sameTick = currentTick == lastScanTick;
+        if (!cachePopulated || targetInvalid
+                || (!sameTick && (currentTick >= cacheTickExpire || lookMoved || eyeMoved))) {
             target = findLookTarget(minecraft, player, eye, end, maxDistance, partialTick);
             cachedTarget = target;
             cachePopulated = true;
+            lastScanTick = currentTick;
             cacheTickExpire = currentTick + (target != null ? TARGET_CACHE_TICKS : EMPTY_CACHE_TICKS);
             cachedLookYaw = yaw;
             cachedLookPitch = pitch;

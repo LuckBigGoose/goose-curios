@@ -95,6 +95,14 @@ public abstract class GoetyDarkWandQuickSwapMixin {
         }
     }
 
+    @Inject(method = "onUseTick", at = @At("HEAD"), cancellable = true, require = 0)
+    private void goose_curios$handleSecondaryOnlyChannelingTick(Level level, LivingEntity entity, ItemStack stack,
+                                                                int remainingUseDuration, CallbackInfo ci) {
+        if (NineCalamitiesVolleyManager.handleOnUseTickHead(level, entity, stack, remainingUseDuration)) {
+            ci.cancel();
+        }
+    }
+
     @Redirect(
             method = "onUseTick",
             at = @At(
@@ -137,6 +145,17 @@ public abstract class GoetyDarkWandQuickSwapMixin {
         }
     }
 
+    @Inject(
+            method = "MagicResults(Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/level/Level;Lnet/minecraft/world/entity/LivingEntity;Lcom/Polarice3/Goety/api/magic/ISpell;)V",
+            at = @At("HEAD"),
+            remap = false,
+            require = 0
+    )
+    private void goose_curios$onMagicResultsHead(ItemStack stack, Level level, LivingEntity entity,
+                                                 ISpell spell, CallbackInfo ci) {
+        NineCalamitiesVolleyManager.onMagicResultsHead((DarkWand) (Object) this, stack, level, entity, spell);
+    }
+
     @Redirect(
             method = "MagicResults(Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/level/Level;Lnet/minecraft/world/entity/LivingEntity;Lcom/Polarice3/Goety/api/magic/ISpell;)V",
             at = @At(
@@ -150,6 +169,7 @@ public abstract class GoetyDarkWandQuickSwapMixin {
     private void goose_curios$wrapMainHandSpellResult(ISpell targetSpell, ServerLevel serverLevel,
                                                       LivingEntity caster, ItemStack wandStack, SpellStat stat,
                                                       ItemStack stack, Level level, LivingEntity entity, ISpell spell) {
+        NineCalamitiesVolleyManager.markMainSpellResultRedirectObserved();
         NineCalamitiesVolleyManager.markMainSpellFired(entity, stack);
         boolean entered = PlaybookGoetyBridge.enterActiveSpellScope(caster, targetSpell);
         try {
@@ -159,6 +179,54 @@ public abstract class GoetyDarkWandQuickSwapMixin {
                 PlaybookGoetyBridge.exitActiveSpellScope();
             }
         }
+    }
+
+    /**
+     * 兼容 Goety-Revelation / RevelationFix：{@code GoetyClassNodeProcessor} 在 {@code Phase.BEFORE}（Mixin 之前）
+     * 会将 {@code DarkWand.MagicResults} 内的 {@code ISpell.SpellResult} 改写为静态调用
+     * {@code EventUtil.redirectSpellResult}，导致针对 {@code ISpell.SpellResult} 的 {@code @Redirect} 静默失配。
+     * 此处对称接管改写后的调用点，保留 RevelationFix 的禁魔校验与符文反应堆修正，同时恢复九魔·九厄主手打标与千面戏谱法术作用域。
+     */
+    @Redirect(
+            method = "MagicResults(Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/level/Level;Lnet/minecraft/world/entity/LivingEntity;Lcom/Polarice3/Goety/api/magic/ISpell;)V",
+            at = @At(
+                    value = "INVOKE",
+                    target = "Lcom/mega/revelationfix/util/EventUtil;redirectSpellResult(Lcom/Polarice3/Goety/api/magic/ISpell;Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/entity/LivingEntity;Lnet/minecraft/world/item/ItemStack;Lcom/Polarice3/Goety/common/magic/SpellStat;)V",
+                    remap = false
+            ),
+            remap = false,
+            require = 0
+    )
+    private void goose_curios$wrapRevelationFixMainHandSpellResult(
+            ISpell targetSpell, ServerLevel serverLevel,
+            LivingEntity caster, ItemStack wandStack, SpellStat stat,
+            ItemStack stack, Level level, LivingEntity entity, ISpell spell) {
+        NineCalamitiesVolleyManager.markMainSpellResultRedirectObserved();
+        boolean silenced = NineCalamitiesVolleyManager.isSilencedByRevelationFix(caster);
+        if (!silenced) {
+            NineCalamitiesVolleyManager.markMainSpellFired(entity, stack);
+        }
+        boolean entered = !silenced && PlaybookGoetyBridge.enterActiveSpellScope(caster, targetSpell);
+        try {
+            NineCalamitiesVolleyManager.invokeRevelationFixRedirectSpellResult(
+                    targetSpell, serverLevel, caster, wandStack, stat
+            );
+        } finally {
+            if (entered) {
+                PlaybookGoetyBridge.exitActiveSpellScope();
+            }
+        }
+    }
+
+    @Inject(
+            method = "MagicResults(Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/level/Level;Lnet/minecraft/world/entity/LivingEntity;Lcom/Polarice3/Goety/api/magic/ISpell;)V",
+            at = @At("RETURN"),
+            remap = false,
+            require = 0
+    )
+    private void goose_curios$onMagicResultsReturn(ItemStack stack, Level level, LivingEntity entity,
+                                                   ISpell spell, CallbackInfo ci) {
+        NineCalamitiesVolleyManager.onMagicResultsReturn(stack, level, entity);
     }
 
     @Inject(method = "finishUsingItem", at = @At("TAIL"), require = 0)
@@ -173,6 +241,9 @@ public abstract class GoetyDarkWandQuickSwapMixin {
     private void goose_curios$clearOnRelease(ItemStack stack, Level level,
                                              LivingEntity entity, int timeLeft, CallbackInfo ci) {
         PlaybookQuickSwapHooks.clearGoetyChargingBypass(entity);
+        if (level.isClientSide() && entity instanceof Player p && p.isLocalPlayer()) {
+            NineCalamitiesVolleyManager.clearClientState();
+        }
     }
 
     @Inject(method = "releaseUsing", at = @At("RETURN"), require = 0)

@@ -20,7 +20,7 @@ public class NineCalamitiesConfig extends BaseGooseConfig {
     public static final ForgeConfigSpec.DoubleValue FIRST_WAND_BONUS_PERCENT;
     public static final ForgeConfigSpec.DoubleValue BONUS_DECAY_PER_WAND_PERCENT;
     public static final ForgeConfigSpec.DoubleValue MIN_WAND_BONUS_PERCENT;
-    public static final ForgeConfigSpec.DoubleValue CAST_BONUS_PER_WAND_PERCENT;
+    public static final ForgeConfigSpec.DoubleValue CAST_BONUS_PER_LAYER_PERCENT;
     public static final ForgeConfigSpec.IntValue CAST_BONUS_DURATION_TICKS;
     public static final ForgeConfigSpec.DoubleValue PRIMARY_DAMAGE_MULTIPLIER;
     public static final ForgeConfigSpec.DoubleValue SECONDARY_DAMAGE_MULTIPLIER;
@@ -32,7 +32,7 @@ public class NineCalamitiesConfig extends BaseGooseConfig {
             double firstWandBonusPercent,
             double bonusDecayPerWandPercent,
             double minWandBonusPercent,
-            double castBonusPerWandPercent,
+            double castBonusPerLayerPercent,
             int castBonusDurationTicks,
             double primaryDamageMultiplier,
             double secondaryDamageMultiplier,
@@ -48,15 +48,15 @@ public class NineCalamitiesConfig extends BaseGooseConfig {
                 double firstWandBonusPercent,
                 double bonusDecayPerWandPercent,
                 double minWandBonusPercent,
-                double castBonusPerWandPercent,
+                double castBonusPerLayerPercent,
                 int castBonusDurationTicks
         ) {
             this(maxWands, firstWandBonusPercent, bonusDecayPerWandPercent, minWandBonusPercent,
-                    castBonusPerWandPercent, castBonusDurationTicks, 1.0D, 0.5D, 1.0D, Set.of());
+                    castBonusPerLayerPercent, castBonusDurationTicks, 1.0D, 0.5D, 1.0D, Set.of());
         }
 
         public static Params defaults() {
-            return new Params(9, 9.0D, 1.0D, 1.0D, 1.0D, 100, 1.0D, 0.5D, 1.0D, Set.of());
+            return new Params(9, 9.0D, 1.0D, 1.0D, 5.0D, 100, 1.0D, 0.5D, 1.0D, Set.of());
         }
 
         public boolean isFocusBlacklisted(@Nullable String focusId) {
@@ -93,7 +93,7 @@ public class NineCalamitiesConfig extends BaseGooseConfig {
                         FIRST_WAND_BONUS_PERCENT.get(),
                         BONUS_DECAY_PER_WAND_PERCENT.get(),
                         MIN_WAND_BONUS_PERCENT.get(),
-                        CAST_BONUS_PER_WAND_PERCENT.get(),
+                        CAST_BONUS_PER_LAYER_PERCENT.get(),
                         CAST_BONUS_DURATION_TICKS.get(),
                         PRIMARY_DAMAGE_MULTIPLIER.get(),
                         SECONDARY_DAMAGE_MULTIPLIER.get(),
@@ -151,9 +151,9 @@ public class NineCalamitiesConfig extends BaseGooseConfig {
         MIN_WAND_BONUS_PERCENT = builder.defineInRange("min_wand_bonus_percent", 1.0D, 0.0D, 10.0D);
 
         addComment(builder,
-                "施法加成：每根魔杖贡献的额外加成（百分比），范围：0-10，推荐：0.5-3.0",
-                "此加成在施放匹配流派的法术时生效");
-        CAST_BONUS_PER_WAND_PERCENT = builder.defineInRange("cast_bonus_per_wand_percent", 1.0D, 0.0D, 10.0D);
+                "施法共振：每叠加一层流派提供的额外伤害加成（百分比），范围：0-50，默认：5.0",
+                "总施法共振加成 = 每层加成 × 叠加层数，在施放与魔杖同流派法术时触发");
+        CAST_BONUS_PER_LAYER_PERCENT = builder.defineInRange("cast_bonus_per_layer_percent", 5.0D, 0.0D, 50.0D);
 
         addComment(builder,
                 "施法加成持续时间（tick），范围：1-72000（1tick-1小时），推荐：60-200（3-10秒）",

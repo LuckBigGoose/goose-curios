@@ -244,6 +244,9 @@ public final class PlaybookPlayerTransformRenderer {
         if (player == null || !mc.options.getCameraType().isFirstPerson()) {
             return;
         }
+        if (event.getHand() == net.minecraft.world.InteractionHand.OFF_HAND && event.getItemStack().isEmpty()) {
+            return;
+        }
         PlaybookMaskTransformClient.ActiveTransform tx = PlaybookMaskTransformClient.getActiveTransform(player.getUUID());
         if (tx == null || !shouldRenderBodyTransform(player.getUUID(), tx)) {
             return;
@@ -260,6 +263,7 @@ public final class PlaybookPlayerTransformRenderer {
         RenderType itemType = ItemBlockRenderTypes.getRenderType(event.getItemStack(), true);
         PlaybookItemInHandInvoker invoker = (PlaybookItemInHandInvoker) mc.gameRenderer.itemInHandRenderer;
         PoseStack src = event.getPoseStack();
+        PoseStack reusablePose = new PoseStack();
 
         for (int i = 0; i < GHOST_COUNT; i++) {
             float ratio = 1.0F - (float) i / (float) GHOST_COUNT;
@@ -269,12 +273,12 @@ public final class PlaybookPlayerTransformRenderer {
                 continue;
             }
             for (float side : SIDES) {
-                PoseStack pose = new PoseStack();
-                pose.last().pose().set(src.last().pose());
-                pose.last().normal().set(src.last().normal());
-                pose.translate(d * side, 0.0F, 0.0F);
-                applyHandGhostJitter(pose, tx.elapsedMs(), progress, d * side);
+                reusablePose.pushPose();
                 try {
+                    reusablePose.last().pose().set(src.last().pose());
+                    reusablePose.last().normal().set(src.last().normal());
+                    reusablePose.translate(d * side, 0.0F, 0.0F);
+                    applyHandGhostJitter(reusablePose, tx.elapsedMs(), progress, d * side);
                     invoker.goose_curios$renderArmWithItem(
                             player,
                             event.getPartialTick(),
@@ -283,11 +287,13 @@ public final class PlaybookPlayerTransformRenderer {
                             event.getSwingProgress(),
                             event.getItemStack(),
                             event.getEquipProgress(),
-                            pose,
+                            reusablePose,
                             new HandGhostBufferSource(event.getMultiBufferSource(), skin, itemType, a),
                             event.getPackedLight()
                     );
                 } catch (Exception ignored) {
+                } finally {
+                    reusablePose.popPose();
                 }
             }
         }
@@ -311,7 +317,6 @@ public final class PlaybookPlayerTransformRenderer {
         if (PlaybookOculusCompat.isShadowPass() || PlaybookFxOverlay.isMasking()) {
             return;
         }
-        resetGlForTranslucent(bufs);
 
         float maxDist = tx.isFullTransform() ? 1.20F : 0.68F;
         float dist = maxDist * PlaybookMaskTransformClient.ghostSpreadFactor(tx.progress());
@@ -336,12 +341,16 @@ public final class PlaybookPlayerTransformRenderer {
         final float g = tintG;
         final float b = tintB;
         if (PlaybookFxOverlay.active()) {
+            // 光影延迟路径下不在此处调用 resetGlForTranslucent / bs.endBatch()，避免打断主场景实体合批
             PlaybookFxOverlay.protect(player);
             PoseStack snap = new PoseStack();
             snap.last().pose().set(pose.last().pose());
             snap.last().normal().set(pose.last().normal());
             PlaybookFxOverlay.defer(() -> ghostPass(snap, bufs, pr, player, light, dist, baseAlpha, tx, ghostMaskStyle, r, g, b));
-        } else if (PlaybookOculusCompat.LOADED && !PlaybookOculusCompat.isShaderPackActive()) {
+            return;
+        }
+        resetGlForTranslucent(bufs);
+        if (PlaybookOculusCompat.LOADED && !PlaybookOculusCompat.isShaderPackActive()) {
             boolean held = keepDepth();
             if (!held) {
                 noDepthWrites();
@@ -409,6 +418,12 @@ public final class PlaybookPlayerTransformRenderer {
         float sinYaw = Mth.sin(yawRad);
 
         boolean oculus = PlaybookOculusCompat.LOADED;
+        boolean overlayDepthProtected = PlaybookFxOverlay.isOpen();
+        if (overlayDepthProtected) {
+            // 半透明残影仅做深度测试不写深度缓冲，保护世界与前景实体深度不被污染，免去切片阶段第二次全屏深度 Blit
+            RenderSystem.depthMask(false);
+            GL11.glDepthMask(false);
+        }
         RenderType ghostRt = oculus ? PlaybookAlphaBufferSource.ghostType(tex) : RenderType.entityTranslucent(tex);
         PlaybookAlphaBufferSource sharedOculusBuf = oculus ? PlaybookAlphaBufferSource.plain(1.0F) : null;
         try {
@@ -441,6 +456,10 @@ public final class PlaybookPlayerTransformRenderer {
         } finally {
             if (sharedOculusBuf != null) {
                 sharedOculusBuf.flush();
+            }
+            if (overlayDepthProtected) {
+                RenderSystem.depthMask(true);
+                GL11.glDepthMask(true);
             }
         }
     }

@@ -124,10 +124,27 @@ public class IaijutsuIroncladItem extends Item implements ICurioItem {
         tooltip.add(Component.translatable("tooltip.goose_curios.iaijutsu_ironclad.ability.1"));
         tooltip.add(Component.translatable("tooltip.goose_curios.iaijutsu_ironclad.ability.1.detail1",
                 ComponentUtils.gold(formatCompactNumber(params.pressurePerSecond())),
+                ComponentUtils.gold(params.effectiveAutoPressureCap()),
                 ComponentUtils.gold(params.guardPressureGain()),
-                ComponentUtils.gold(params.maxPressureStacks()),
-                ComponentUtils.percent(params.sheathedSpeedPerStack())));
-        tooltip.add(Component.translatable("tooltip.goose_curios.iaijutsu_ironclad.ability.1.detail2"));
+                ComponentUtils.gold(params.effectiveExtraPressureCap())));
+        boolean hasNaturalWindowBonus = params.naturalPreciseWindowBonusTicks() > 0 && params.effectiveAutoPressureCap() > 0;
+        boolean hasExtraWindowBonus = params.extraPerfectWindowBonusTicks() > 0 && params.effectiveExtraPressureCap() > 0;
+        if (hasNaturalWindowBonus && hasExtraWindowBonus) {
+            tooltip.add(Component.translatable("tooltip.goose_curios.iaijutsu_ironclad.ability.1.detail2",
+                    ComponentUtils.gold(Math.max(1, params.naturalPreciseWindowStepStacks())),
+                    ComponentUtils.gold(formatDurationSeconds(params.naturalPreciseWindowBonusTicks())),
+                    ComponentUtils.gold(Math.max(1, params.extraPerfectWindowStepStacks())),
+                    ComponentUtils.gold(formatDurationSeconds(params.extraPerfectWindowBonusTicks()))));
+        } else if (hasNaturalWindowBonus) {
+            tooltip.add(Component.translatable("tooltip.goose_curios.iaijutsu_ironclad.ability.1.detail2_natural",
+                    ComponentUtils.gold(Math.max(1, params.naturalPreciseWindowStepStacks())),
+                    ComponentUtils.gold(formatDurationSeconds(params.naturalPreciseWindowBonusTicks()))));
+        } else if (hasExtraWindowBonus) {
+            tooltip.add(Component.translatable("tooltip.goose_curios.iaijutsu_ironclad.ability.1.detail2_extra",
+                    ComponentUtils.gold(Math.max(1, params.extraPerfectWindowStepStacks())),
+                    ComponentUtils.gold(formatDurationSeconds(params.extraPerfectWindowBonusTicks()))));
+        }
+        tooltip.add(Component.translatable("tooltip.goose_curios.iaijutsu_ironclad.ability.1.detail3"));
         tooltip.add(Component.empty());
 
         tooltip.add(Component.translatable("tooltip.goose_curios.iaijutsu_ironclad.ability.2"));
@@ -178,5 +195,11 @@ public class IaijutsuIroncladItem extends Item implements ICurioItem {
                 ComponentUtils.percent(params.staggerExtraDamage())));
         tooltip.add(Component.translatable("tooltip.goose_curios.iaijutsu_ironclad.ability.4.detail2",
                 ComponentUtils.percent(params.unguardedExtraDamage())));
+        if (params.unguardedPressureDamageReductionPerStack() > 1.0E-4D) {
+            tooltip.add(Component.translatable("tooltip.goose_curios.iaijutsu_ironclad.ability.4.detail2_sub",
+                    ComponentUtils.percent(params.unguardedPressureDamageReductionPerStack())));
+        } else {
+            tooltip.add(Component.translatable("tooltip.goose_curios.iaijutsu_ironclad.ability.4.detail2_sub_clear_only"));
+        }
     }
 }

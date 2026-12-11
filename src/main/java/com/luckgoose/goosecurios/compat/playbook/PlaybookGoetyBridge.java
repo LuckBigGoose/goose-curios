@@ -52,14 +52,30 @@ public final class PlaybookGoetyBridge {
     }
 
     static void registerEvents() {
-        MinecraftForge.EVENT_BUS.addListener(EventPriority.NORMAL, false,
-                CastMagicEvent.class, PlaybookGoetyBridge::onCastMagic);
-        MinecraftForge.EVENT_BUS.addListener(EventPriority.NORMAL, false,
-                CastingMagicEvent.class, PlaybookGoetyBridge::onCastingMagic);
-        MinecraftForge.EVENT_BUS.addListener(EventPriority.NORMAL, false,
-                TouchMagicEvent.class, PlaybookGoetyBridge::onTouchMagic);
-        MinecraftForge.EVENT_BUS.addListener(EventPriority.NORMAL, false,
-                BlockMagicEvent.class, PlaybookGoetyBridge::onBlockMagic);
+        MinecraftForge.EVENT_BUS.register(new GoetyAsmListener());
+    }
+
+    /** ASM 生成事件监听器，替代 4 个 ConsumerEventHandler Lambda 监听以消除 EventBus.doCastFilter 开销。 */
+    public static final class GoetyAsmListener {
+        @net.minecraftforge.eventbus.api.SubscribeEvent(priority = EventPriority.NORMAL)
+        public void handleCastMagic(CastMagicEvent event) {
+            onCastMagic(event);
+        }
+
+        @net.minecraftforge.eventbus.api.SubscribeEvent(priority = EventPriority.NORMAL)
+        public void handleCastingMagic(CastingMagicEvent event) {
+            onCastingMagic(event);
+        }
+
+        @net.minecraftforge.eventbus.api.SubscribeEvent(priority = EventPriority.NORMAL)
+        public void handleTouchMagic(TouchMagicEvent event) {
+            onTouchMagic(event);
+        }
+
+        @net.minecraftforge.eventbus.api.SubscribeEvent(priority = EventPriority.NORMAL)
+        public void handleBlockMagic(BlockMagicEvent event) {
+            onBlockMagic(event);
+        }
     }
 
     private static void onCastMagic(CastMagicEvent event) {
@@ -109,14 +125,8 @@ public final class PlaybookGoetyBridge {
 
     public static void exitActiveSpellScope() {
         Deque<ServerPlayer> stack = ACTIVE_SPELL_CASTERS.get();
-        if (stack == null) {
-            return;
-        }
-        if (!stack.isEmpty()) {
+        if (stack != null && !stack.isEmpty()) {
             stack.pop();
-        }
-        if (stack.isEmpty()) {
-            ACTIVE_SPELL_CASTERS.remove();
         }
     }
 

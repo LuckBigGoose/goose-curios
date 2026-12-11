@@ -29,10 +29,12 @@ void main() {
     }
 
     float shakeAmplitude = (0.015 * safeDash) + (0.032 * safeShake) + (0.005 * safeGrab);
-    float shakeX = sin(Time * (80.0 + (safeShake * 40.0) + (safeGrab * 150.0))) * shakeAmplitude;
-    float shakeY = cos(Time * (95.0 + (safeShake * 40.0) + (safeGrab * 150.0))) * shakeAmplitude;
-
-    baseUv = clamp(baseUv + vec2(shakeX, shakeY), 0.001, 0.999);
+    if (shakeAmplitude > 0.0001) {
+        float shakeFreq = 40.0 * safeShake + 150.0 * safeGrab;
+        float shakeX = sin(Time * (80.0 + shakeFreq)) * shakeAmplitude;
+        float shakeY = cos(Time * (95.0 + shakeFreq)) * shakeAmplitude;
+        baseUv = clamp(baseUv + vec2(shakeX, shakeY), 0.001, 0.999);
+    }
 
     float dist = distance(baseUv, center);
     float effectRadius = smoothstep(0.1, 0.8, dist);

@@ -138,7 +138,8 @@ public class ClientForgeEvents {
 
     @SubscribeEvent(priority = EventPriority.HIGHEST)
     public static void onClientAttackEntity(AttackEntityEvent event) {
-        if (event.getEntity() != null
+        if (PlaybookQuickSwapHooks.hasAnyClientMeleePrime()
+                && event.getEntity() != null
                 && event.getEntity().level().isClientSide()
                 && event.getEntity().isLocalPlayer()
                 && PlaybookQuickSwapHooks.isValidMeleeQuickSwapItem(event.getEntity().getMainHandItem())) {

@@ -101,29 +101,50 @@ public record IaijutsuFxPacket(
     public static void encode(IaijutsuFxPacket packet, FriendlyByteBuf buf) {
         buf.writeByte(packet.kind.ordinal());
         buf.writeVarInt(packet.actorEntityId);
-        buf.writeDouble(packet.x);
-        buf.writeDouble(packet.y);
-        buf.writeDouble(packet.z);
-        buf.writeFloat(packet.yaw);
-        buf.writeFloat(packet.impactPower);
-        buf.writeByte(packet.flags);
-        buf.writeUtf(packet.comboId == null ? "" : packet.comboId, 128);
+        switch (packet.kind) {
+            case GUARD_STANCE, TARGET_ECHO -> buf.writeByte(packet.flags);
+            case SYNC_MOTION -> {
+                buf.writeFloat(packet.impactPower);
+                buf.writeUtf(packet.comboId == null ? "" : packet.comboId, 128);
+            }
+            case GUARD_BROKEN -> {
+                buf.writeDouble(packet.x);
+                buf.writeDouble(packet.y);
+                buf.writeDouble(packet.z);
+            }
+            case GUARD_CLASH -> {
+                buf.writeDouble(packet.x);
+                buf.writeDouble(packet.y);
+                buf.writeDouble(packet.z);
+                buf.writeFloat(packet.yaw);
+                buf.writeFloat(packet.impactPower);
+                buf.writeByte(packet.flags);
+            }
+        }
     }
 
     public static IaijutsuFxPacket decode(FriendlyByteBuf buf) {
         Kind[] kinds = Kind.VALUES;
         int ord = Math.max(0, Math.min(kinds.length - 1, buf.readUnsignedByte()));
-        return new IaijutsuFxPacket(
-                kinds[ord],
-                buf.readVarInt(),
-                buf.readDouble(),
-                buf.readDouble(),
-                buf.readDouble(),
-                buf.readFloat(),
-                buf.readFloat(),
-                buf.readByte(),
-                buf.readUtf(128)
-        );
+        Kind kind = kinds[ord];
+        int actorId = buf.readVarInt();
+        return switch (kind) {
+            case GUARD_STANCE -> {
+                byte f = buf.readByte();
+                yield new IaijutsuFxPacket(kind, actorId, 0.0D, 0.0D, 0.0D, 0.0F, (f & 1) != 0 ? 1.0F : 0.0F, f, "");
+            }
+            case TARGET_ECHO -> {
+                byte f = buf.readByte();
+                yield new IaijutsuFxPacket(kind, actorId, 0.0D, 0.0D, 0.0D, 0.0F, (f & FLAG_PERFECT) != 0 ? 1.0F : 0.75F, f, "");
+            }
+            case SYNC_MOTION -> new IaijutsuFxPacket(kind, actorId, 0.0D, 0.0D, 0.0D, 0.0F,
+                    buf.readFloat(), (byte) 0, buf.readUtf(128));
+            case GUARD_BROKEN -> new IaijutsuFxPacket(kind, actorId,
+                    buf.readDouble(), buf.readDouble(), buf.readDouble(), 0.0F, 0.0F, (byte) 0, "");
+            case GUARD_CLASH -> new IaijutsuFxPacket(kind, actorId,
+                    buf.readDouble(), buf.readDouble(), buf.readDouble(),
+                    buf.readFloat(), buf.readFloat(), buf.readByte(), "");
+        };
     }
 
     public static void handle(IaijutsuFxPacket packet, Supplier<NetworkEvent.Context> ctxSupplier) {

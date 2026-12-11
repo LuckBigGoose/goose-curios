@@ -83,6 +83,17 @@ public final class GooseAdvancements {
         LOGGER.debug("Registered advancement trigger {}", CurioEventTrigger.ID);
     }
 
+    public static boolean hasPendingListener(ServerPlayer player, String event) {
+        if (player == null || event == null) {
+            return false;
+        }
+        try {
+            return CURIO_EVENT.hasListener(player, event);
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
     public static void trigger(ServerPlayer player, String event) {
         if (player == null) {
             return;

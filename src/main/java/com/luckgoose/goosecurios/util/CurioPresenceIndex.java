@@ -230,6 +230,10 @@ public final class CurioPresenceIndex {
         if (handler == null) {
             return 0;
         }
+        Map<String, ICurioStacksHandler> curiosMap = handler.getCurios();
+        if (curiosMap == null || curiosMap.isEmpty()) {
+            return 0;
+        }
         int mask = 0;
         Item bondWill = ModItems.BOND_WILL.get();
         Item cyber = ModItems.CYBER_PSYCHOSIS.get();
@@ -239,7 +243,7 @@ public final class CurioPresenceIndex {
         Item bookburner = ModItems.BOOKBURNER_TONGUE_STUD.get();
         Item playbook = ModItems.THOUSAND_MASKS_PLAYBOOK.get();
 
-        for (Map.Entry<String, ICurioStacksHandler> entry : handler.getCurios().entrySet()) {
+        for (Map.Entry<String, ICurioStacksHandler> entry : curiosMap.entrySet()) {
             boolean matchSlotType = excludeSlotId != null && excludeSlotId.equals(entry.getKey());
             IDynamicStackHandler stacks = entry.getValue().getStacks();
             int slots = stacks.getSlots();
@@ -337,6 +341,15 @@ public final class CurioPresenceIndex {
             } else if (((fromBit | toBit) & BIT_LOVINS_WRATH) != 0) {
                 boolean has = (scanCurioMask(entity) & BIT_LOVINS_WRATH) != 0;
                 setNonPlayerLovinsWrath(entity.getUUID(), has);
+            }
+        }
+
+        @SubscribeEvent(priority = EventPriority.HIGHEST)
+        public void onPlayerClonePre(PlayerEvent.Clone event) {
+            if (event.getEntity() instanceof ServerPlayer player) {
+                // Curios 在 NORMAL 优先级通过 readTag -> isItemValid -> CurioEquipEvent 迁移饰品；
+                // 提前清理旧玩家 UUID 的残留掩码，防止克隆过程中其他逻辑读到旧实体状态。
+                removeServerPlayer(player.getUUID());
             }
         }
 

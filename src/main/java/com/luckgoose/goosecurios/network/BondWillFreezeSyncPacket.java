@@ -65,15 +65,24 @@ public class BondWillFreezeSyncPacket {
         buf.writeVarInt(msg.entityId);
         buf.writeUUID(msg.entityUuid);
         buf.writeBoolean(msg.frozen);
-        buf.writeDouble(msg.x);
-        buf.writeDouble(msg.y);
-        buf.writeDouble(msg.z);
-        buf.writeFloat(msg.xRot);
-        buf.writeFloat(msg.yRot);
+        if (msg.frozen) {
+            buf.writeDouble(msg.x);
+            buf.writeDouble(msg.y);
+            buf.writeDouble(msg.z);
+            buf.writeFloat(msg.xRot);
+            buf.writeFloat(msg.yRot);
+        }
     }
 
     public static BondWillFreezeSyncPacket decode(FriendlyByteBuf buf) {
-        return new BondWillFreezeSyncPacket(buf.readVarInt(), buf.readUUID(), buf.readBoolean(), buf.readDouble(), buf.readDouble(), buf.readDouble(), buf.readFloat(), buf.readFloat());
+        int entityId = buf.readVarInt();
+        UUID uuid = buf.readUUID();
+        boolean frozen = buf.readBoolean();
+        if (!frozen) {
+            return new BondWillFreezeSyncPacket(entityId, uuid, false, 0.0D, 0.0D, 0.0D, 0.0F, 0.0F);
+        }
+        return new BondWillFreezeSyncPacket(entityId, uuid, true,
+                buf.readDouble(), buf.readDouble(), buf.readDouble(), buf.readFloat(), buf.readFloat());
     }
 
     public static void handle(BondWillFreezeSyncPacket msg, Supplier<NetworkEvent.Context> ctx) {
