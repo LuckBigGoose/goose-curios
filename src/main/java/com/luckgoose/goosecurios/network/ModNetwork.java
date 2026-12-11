@@ -1,10 +1,16 @@
 package com.luckgoose.goosecurios.network;
 
 import com.luckgoose.goosecurios.GooseCuriosMod;
+import com.luckgoose.goosecurios.client.ClientPacketHandlers;
+import com.luckgoose.goosecurios.compat.slashblade.IaijutsuEventHandler;
+import com.luckgoose.goosecurios.data.LovinsWrathProgressSync;
+import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerPlayer;
-import net.minecraftforge.common.util.FakePlayer;
+import net.minecraftforge.api.distmarker.Dist;
+import net.minecraftforge.fml.DistExecutor;
 import net.minecraftforge.network.NetworkDirection;
+import net.minecraftforge.network.NetworkEvent;
 import net.minecraftforge.network.NetworkRegistry;
 import net.minecraftforge.network.PacketDistributor;
 import net.minecraftforge.network.simple.SimpleChannel;
@@ -13,15 +19,15 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.Optional;
+import java.util.function.BiConsumer;
+import java.util.function.Consumer;
+import java.util.function.Function;
+import java.util.function.Supplier;
 
-/**
- * 网络通道管理器
- *
- * @author luckgoose
- */
+/** 网络通道管理器。 */
 public class ModNetwork {
 
-    private static final String PROTOCOL_VERSION = "35";
+    private static final String PROTOCOL_VERSION = "36";
     private static final Logger LOGGER = LoggerFactory.getLogger(ModNetwork.class);
 
     public static final SimpleChannel CHANNEL = NetworkRegistry.newSimpleChannel(
@@ -31,88 +37,83 @@ public class ModNetwork {
             PROTOCOL_VERSION::equals
     );
 
+    private static int nextId = 0;
+
+    private static <T> void s2c(Class<T> type,
+                                BiConsumer<T, FriendlyByteBuf> encode,
+                                Function<FriendlyByteBuf, T> decode,
+                                Supplier<Consumer<T>> clientHandler) {
+        CHANNEL.registerMessage(nextId++, type, encode, decode, (msg, ctxSup) -> {
+            NetworkEvent.Context ctx = ctxSup.get();
+            ctx.enqueueWork(() -> DistExecutor.unsafeRunWhenOn(Dist.CLIENT, () -> () -> clientHandler.get().accept(msg)));
+            ctx.setPacketHandled(true);
+        }, Optional.of(NetworkDirection.PLAY_TO_CLIENT));
+    }
+
+    private static <T> void c2s(Class<T> type,
+                                BiConsumer<T, FriendlyByteBuf> encode,
+                                Function<FriendlyByteBuf, T> decode,
+                                BiConsumer<T, ServerPlayer> serverHandler) {
+        CHANNEL.registerMessage(nextId++, type, encode, decode, (msg, ctxSup) -> {
+            NetworkEvent.Context ctx = ctxSup.get();
+            ctx.enqueueWork(() -> {
+                ServerPlayer sender = ctx.getSender();
+                if (sender != null) {
+                    serverHandler.accept(msg, sender);
+                }
+            });
+            ctx.setPacketHandled(true);
+        }, Optional.of(NetworkDirection.PLAY_TO_SERVER));
+    }
+
     public static void register() {
-        int id = 0;
+        nextId = 0;
         try {
-            CHANNEL.registerMessage(id++, ShortStatusMessagePacket.class,
-                    ShortStatusMessagePacket::encode,
-                    ShortStatusMessagePacket::decode,
-                    ShortStatusMessagePacket::handle,
-                    Optional.of(NetworkDirection.PLAY_TO_CLIENT));
-            CHANNEL.registerMessage(id++, NineCalamitiesCastBonusSyncPacket.class,
-                    NineCalamitiesCastBonusSyncPacket::encode,
-                    NineCalamitiesCastBonusSyncPacket::decode,
-                    NineCalamitiesCastBonusSyncPacket::handle,
-                    Optional.of(NetworkDirection.PLAY_TO_CLIENT));
-            CHANNEL.registerMessage(id++, BondWillSyncPacket.class,
-                    BondWillSyncPacket::encode,
-                    BondWillSyncPacket::decode,
-                    BondWillSyncPacket::handle,
-                    Optional.of(NetworkDirection.PLAY_TO_CLIENT));
-            CHANNEL.registerMessage(id++, BondWillFreezeSyncPacket.class,
-                    BondWillFreezeSyncPacket::encode,
-                    BondWillFreezeSyncPacket::decode,
-                    BondWillFreezeSyncPacket::handle,
-                    Optional.of(NetworkDirection.PLAY_TO_CLIENT));
-            CHANNEL.registerMessage(id++, BondWillImpactPacket.class,
-                    BondWillImpactPacket::encode,
-                    BondWillImpactPacket::decode,
-                    BondWillImpactPacket::handle,
-                    Optional.of(NetworkDirection.PLAY_TO_CLIENT));
-            CHANNEL.registerMessage(id++, CurioSettingsUpdatePacket.class,
-                    CurioSettingsUpdatePacket::encode,
-                    CurioSettingsUpdatePacket::decode,
-                    CurioSettingsUpdatePacket::handle,
-                    Optional.of(NetworkDirection.PLAY_TO_SERVER));
-            CHANNEL.registerMessage(id++, LovinsWrathConfigPacket.class,
-                    LovinsWrathConfigPacket::encode,
-                    LovinsWrathConfigPacket::decode,
-                    LovinsWrathConfigPacket::handle,
-                    Optional.of(NetworkDirection.PLAY_TO_CLIENT));
-            CHANNEL.registerMessage(id++, LovinsWrathProgressRequest.class,
-                    LovinsWrathProgressRequest::encode, LovinsWrathProgressRequest::decode,
-                    LovinsWrathProgressRequest::handle, Optional.of(NetworkDirection.PLAY_TO_SERVER));
-            CHANNEL.registerMessage(id++, LovinsWrathProgressPacket.class,
-                    LovinsWrathProgressPacket::encode, LovinsWrathProgressPacket::decode,
-                    LovinsWrathProgressPacket::handle, Optional.of(NetworkDirection.PLAY_TO_CLIENT));
-            CHANNEL.registerMessage(id++, LovinsWrathSummaryPacket.class,
-                    LovinsWrathSummaryPacket::encode, LovinsWrathSummaryPacket::decode,
-                    LovinsWrathSummaryPacket::handle, Optional.of(NetworkDirection.PLAY_TO_CLIENT));
-            CHANNEL.registerMessage(id++, IaijutsuSyncPacket.class,
-                    IaijutsuSyncPacket::encode, IaijutsuSyncPacket::decode,
-                    IaijutsuSyncPacket::handle, Optional.of(NetworkDirection.PLAY_TO_CLIENT));
-            CHANNEL.registerMessage(id++, IaijutsuGuardInputPacket.class,
-                    IaijutsuGuardInputPacket::encode, IaijutsuGuardInputPacket::decode,
-                    IaijutsuGuardInputPacket::handle, Optional.of(NetworkDirection.PLAY_TO_SERVER));
-            CHANNEL.registerMessage(id++, IaijutsuFxPacket.class,
-                    IaijutsuFxPacket::encode, IaijutsuFxPacket::decode,
-                    IaijutsuFxPacket::handle, Optional.of(NetworkDirection.PLAY_TO_CLIENT));
-            CHANNEL.registerMessage(id++, BookburnerSyncPacket.class,
-                    BookburnerSyncPacket::encode, BookburnerSyncPacket::decode,
-                    BookburnerSyncPacket::handle, Optional.of(NetworkDirection.PLAY_TO_CLIENT));
-            CHANNEL.registerMessage(id++, BookburnerFxPacket.class,
-                    BookburnerFxPacket::encode, BookburnerFxPacket::decode,
-                    BookburnerFxPacket::handle, Optional.of(NetworkDirection.PLAY_TO_CLIENT));
-            // 葬仪师的提灯（Undertaker*）与枪巫的机匣（Receiver*）为停用 WIP 占位，停止注册空包通道
-            CHANNEL.registerMessage(id++, PlaybookSyncPacket.class,
-                    PlaybookSyncPacket::encode, PlaybookSyncPacket::decode,
-                    PlaybookSyncPacket::handle, Optional.of(NetworkDirection.PLAY_TO_CLIENT));
-            CHANNEL.registerMessage(id++, PlaybookFxPacket.class,
-                    PlaybookFxPacket::encode, PlaybookFxPacket::decode,
-                    PlaybookFxPacket::handle, Optional.of(NetworkDirection.PLAY_TO_CLIENT));
-            CHANNEL.registerMessage(id++, CurioConfigSyncPacket.class,
-                    CurioConfigSyncPacket::encode, CurioConfigSyncPacket::decode,
-                    CurioConfigSyncPacket::handle, Optional.of(NetworkDirection.PLAY_TO_CLIENT));
-            CHANNEL.registerMessage(id++, BondWillCloakSyncPacket.class,
-                    BondWillCloakSyncPacket::encode, BondWillCloakSyncPacket::decode,
-                    BondWillCloakSyncPacket::handle, Optional.of(NetworkDirection.PLAY_TO_CLIENT));
-            CHANNEL.registerMessage(id++, PlaybookMaskSyncPacket.class,
-                    PlaybookMaskSyncPacket::encode, PlaybookMaskSyncPacket::decode,
-                    PlaybookMaskSyncPacket::handle, Optional.of(NetworkDirection.PLAY_TO_CLIENT));
-            CHANNEL.registerMessage(id++, NineCalamitiesFloatingWandsSyncPacket.class,
-                    NineCalamitiesFloatingWandsSyncPacket::encode, NineCalamitiesFloatingWandsSyncPacket::decode,
-                    NineCalamitiesFloatingWandsSyncPacket::handle, Optional.of(NetworkDirection.PLAY_TO_CLIENT));
-            LOGGER.info("Successfully registered {} network packets", id);
+            s2c(ShortStatusMessagePacket.class, ShortStatusMessagePacket::encode, ShortStatusMessagePacket::decode,
+                    () -> m -> ClientPacketHandlers.handleShortStatusMessage(m.message(), m.durationTicks()));
+            s2c(NineCalamitiesCastBonusSyncPacket.class, NineCalamitiesCastBonusSyncPacket::encode, NineCalamitiesCastBonusSyncPacket::decode,
+                    () -> m -> ClientPacketHandlers.handleNineCalamitiesCastBonus(m.until(), m.typeMask()));
+            s2c(BondWillSyncPacket.class, BondWillSyncPacket::encode, BondWillSyncPacket::decode,
+                    () -> m -> ClientPacketHandlers.handleBondWill(m.progress(), m.bonus(), m.maxBonus(),
+                            m.active(), m.equipped(), m.cooldownTicks(), m.timeStopActive(), m.timeStopCountdownProgress(), m.settingsMask()));
+            s2c(BondWillFreezeSyncPacket.class, BondWillFreezeSyncPacket::encode, BondWillFreezeSyncPacket::decode,
+                    () -> m -> ClientPacketHandlers.handleBondWillFreeze(m.entityId(), m.entityUuid(), m.frozen(),
+                            m.x(), m.y(), m.z(), m.xRot(), m.yRot()));
+            s2c(BondWillImpactPacket.class, BondWillImpactPacket::encode, BondWillImpactPacket::decode,
+                    () -> m -> ClientPacketHandlers.handleBondWillImpact(m.entityId(), m.shooterEntityId(), m.progress()));
+            c2s(CurioSettingsUpdatePacket.class, CurioSettingsUpdatePacket::encode, CurioSettingsUpdatePacket::decode,
+                    CurioSettingsUpdatePacket::handleOnServer);
+            s2c(LovinsWrathConfigPacket.class, LovinsWrathConfigPacket::encode, LovinsWrathConfigPacket::decode,
+                    () -> m -> ClientPacketHandlers.handleLovinsWrathConfig(m.json()));
+            c2s(LovinsWrathProgressRequest.class, LovinsWrathProgressRequest::encode, LovinsWrathProgressRequest::decode,
+                    (m, p) -> LovinsWrathProgressSync.handle(p, m));
+            s2c(LovinsWrathProgressPacket.class, LovinsWrathProgressPacket::encode, LovinsWrathProgressPacket::decode,
+                    () -> ClientPacketHandlers::handleLovinsWrathProgress);
+            s2c(LovinsWrathSummaryPacket.class, LovinsWrathSummaryPacket::encode, LovinsWrathSummaryPacket::decode,
+                    () -> m -> ClientPacketHandlers.handleLovinsWrathSummary(m.wrath(), m.completed()));
+            s2c(IaijutsuSyncPacket.class, IaijutsuSyncPacket::encode, IaijutsuSyncPacket::decode,
+                    () -> ClientPacketHandlers::handleIaijutsuSync);
+            c2s(IaijutsuGuardInputPacket.class, IaijutsuGuardInputPacket::encode, IaijutsuGuardInputPacket::decode,
+                    (m, p) -> IaijutsuEventHandler.handleGuardInput(p, m.action(), m.inputId()));
+            s2c(IaijutsuFxPacket.class, IaijutsuFxPacket::encode, IaijutsuFxPacket::decode,
+                    () -> ClientPacketHandlers::handleIaijutsuFx);
+            s2c(BookburnerSyncPacket.class, BookburnerSyncPacket::encode, BookburnerSyncPacket::decode,
+                    () -> ClientPacketHandlers::handleBookburnerSync);
+            s2c(BookburnerFxPacket.class, BookburnerFxPacket::encode, BookburnerFxPacket::decode,
+                    () -> ClientPacketHandlers::handleBookburnerFx);
+            s2c(PlaybookSyncPacket.class, PlaybookSyncPacket::encode, PlaybookSyncPacket::decode,
+                    () -> ClientPacketHandlers::handlePlaybookSync);
+            s2c(PlaybookFxPacket.class, PlaybookFxPacket::encode, PlaybookFxPacket::decode,
+                    () -> ClientPacketHandlers::handlePlaybookFx);
+            s2c(CurioConfigSyncPacket.class, CurioConfigSyncPacket::encode, CurioConfigSyncPacket::decode,
+                    () -> ClientPacketHandlers::handleCurioConfigSync);
+            s2c(BondWillCloakSyncPacket.class, BondWillCloakSyncPacket::encode, BondWillCloakSyncPacket::decode,
+                    () -> m -> ClientPacketHandlers.handleBondWillCloak(m.entityId(), m.cloaked()));
+            s2c(PlaybookMaskSyncPacket.class, PlaybookMaskSyncPacket::encode, PlaybookMaskSyncPacket::decode,
+                    () -> ClientPacketHandlers::handlePlaybookMaskSync);
+            s2c(NineCalamitiesFloatingWandsSyncPacket.class, NineCalamitiesFloatingWandsSyncPacket::encode, NineCalamitiesFloatingWandsSyncPacket::decode,
+                    () -> ClientPacketHandlers::handleNineCalamitiesFloatingWands);
+            LOGGER.info("Successfully registered {} network packets", nextId);
         } catch (Exception e) {
             LOGGER.error("Failed to register network packets", e);
             throw new RuntimeException("Network packet registration failed", e);

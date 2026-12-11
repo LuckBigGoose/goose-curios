@@ -120,20 +120,17 @@ public final class GooseAdvancements {
                 || target.getType().is(net.minecraftforge.common.Tags.EntityTypes.BOSSES);
     }
 
-    /** 将已实装的七件饰品物品映射到对应的佩戴获得事件名；未实装饰品与无关物品返回 null。 */
     public static String obtainEventForStack(ItemStack stack) {
-        if (stack == null || stack.isEmpty()) {
-            return null;
-        }
-        Item item = stack.getItem();
-        if (item == ModItems.NINE_DEMONS_NINE_CALAMITIES.get()) return OBTAIN_NINE;
-        if (item == ModItems.CYBER_PSYCHOSIS.get()) return OBTAIN_CYBER;
-        if (item == ModItems.BOND_WILL.get()) return OBTAIN_BOND;
-        if (item == ModItems.LOVINS_WRATH.get()) return OBTAIN_LOVIN;
-        if (item == ModItems.IAIJUTSU_IRONCLAD.get()) return OBTAIN_IAIJUTSU;
-        if (item == ModItems.BOOKBURNER_TONGUE_STUD.get()) return OBTAIN_BOOKBURNER;
-        if (item == ModItems.THOUSAND_MASKS_PLAYBOOK.get()) return OBTAIN_PLAYBOOK;
-        return null;
+        return switch (com.luckgoose.goosecurios.util.CurioPresenceIndex.bitForItem(stack)) {
+            case com.luckgoose.goosecurios.util.CurioPresenceIndex.BIT_NINE_CALAMITIES -> OBTAIN_NINE;
+            case com.luckgoose.goosecurios.util.CurioPresenceIndex.BIT_CYBER_PSYCHOSIS -> OBTAIN_CYBER;
+            case com.luckgoose.goosecurios.util.CurioPresenceIndex.BIT_BOND_WILL -> OBTAIN_BOND;
+            case com.luckgoose.goosecurios.util.CurioPresenceIndex.BIT_LOVINS_WRATH -> OBTAIN_LOVIN;
+            case com.luckgoose.goosecurios.util.CurioPresenceIndex.BIT_IAIJUTSU_IRONCLAD -> OBTAIN_IAIJUTSU;
+            case com.luckgoose.goosecurios.util.CurioPresenceIndex.BIT_BOOKBURNER -> OBTAIN_BOOKBURNER;
+            case com.luckgoose.goosecurios.util.CurioPresenceIndex.BIT_PLAYBOOK -> OBTAIN_PLAYBOOK;
+            default -> null;
+        };
     }
 
     public static void triggerObtainedForStack(ServerPlayer player, ItemStack stack) {

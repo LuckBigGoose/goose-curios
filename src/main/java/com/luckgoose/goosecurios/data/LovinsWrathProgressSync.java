@@ -3,22 +3,20 @@ package com.luckgoose.goosecurios.data;
 import com.luckgoose.goosecurios.config.LovinsWrathConfig;
 import com.luckgoose.goosecurios.network.LovinsWrathProgressPacket;
 import com.luckgoose.goosecurios.network.LovinsWrathProgressRequest;
-import com.luckgoose.goosecurios.network.ModNetwork;
 import com.luckgoose.goosecurios.network.LovinsWrathSummaryPacket;
+import com.luckgoose.goosecurios.network.ModNetwork;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.item.ItemStack;
-import net.minecraftforge.network.PacketDistributor;
 
 import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
 import java.util.function.BiConsumer;
 
-/** Server-thread-only subscriptions; no progress is broadcast to nearby players. */
+/** 仅服务端主线程调用的界面进度订阅：打开时按版本变化推送单包完整快照。 */
 public final class LovinsWrathProgressSync {
     private static final Map<UUID, Subscription> VIEWS = new HashMap<>();
-    /** 记录每个玩家最近一次全量下发的服务端 tick 与配置版本，限制高频 OPEN 刷包触发全量同步。 */
     private static final Map<UUID, FullSyncStamp> LAST_FULL_SYNC = new HashMap<>();
     private static final int MIN_FULL_SYNC_INTERVAL_TICKS = 20;
 
@@ -35,29 +33,13 @@ public final class LovinsWrathProgressSync {
             }
             return;
         }
-        MinecraftServer server = player.getServer();
-        if (server == null) {
-            return;
-        }
-        if (request.action() != LovinsWrathProgressRequest.OPEN
-                && request.action() != LovinsWrathProgressRequest.KEEP_ALIVE) {
-            return;
-        }
-        if (request.action() == LovinsWrathProgressRequest.KEEP_ALIVE) {
-            if (current != null && current.request.viewId().equals(request.viewId())) {
-                current.expires = server.getTickCount() + 200;
-            } else if (current == null) {
-                // Re-establish an expired subscription if the client screen is still open.
-                VIEWS.put(player.getUUID(), new Subscription(request, server.getTickCount() + 200));
-            }
-        } else if (request.action() == LovinsWrathProgressRequest.OPEN) {
-            // Coalesce repeated open requests: the next five-tick flush handles only the latest.
-            VIEWS.put(player.getUUID(), new Subscription(request, server.getTickCount() + 200));
+        if (request.action() == LovinsWrathProgressRequest.OPEN && player.getServer() != null) {
+            VIEWS.put(player.getUUID(), new Subscription(request));
         }
     }
 
     public static void tick(MinecraftServer server) {
-        tick(server, LovinsWrathProgressSync::send);
+        tick(server, ModNetwork::sendToPlayer);
     }
 
     static void tick(MinecraftServer server, BiConsumer<ServerPlayer, LovinsWrathProgressPacket> sender) {
@@ -66,16 +48,16 @@ public final class LovinsWrathProgressSync {
         }
         var iterator = VIEWS.entrySet().iterator();
         while (iterator.hasNext()) {
-            var view = iterator.next();
-            ServerPlayer player = server.getPlayerList().getPlayer(view.getKey());
-            Subscription subscription = view.getValue();
-            if (player == null || server.getTickCount() > subscription.expires) {
+            var entry = iterator.next();
+            ServerPlayer player = server.getPlayerList().getPlayer(entry.getKey());
+            Subscription sub = entry.getValue();
+            if (player == null) {
                 iterator.remove();
                 continue;
             }
-            ItemStack stack = subscription.request.resolve(player);
+            ItemStack stack = sub.request.resolve(player);
             if (stack.isEmpty()) {
-                sender.accept(player, LovinsWrathProgressPacket.unavailable(subscription.request.viewId()));
+                sender.accept(player, LovinsWrathProgressPacket.unavailable(sub.request.viewId()));
                 iterator.remove();
                 continue;
             }
@@ -83,41 +65,34 @@ public final class LovinsWrathProgressSync {
             UUID playerId = player.getUUID();
             long version = data.ensuredVersion(playerId);
             String revision = LovinsWrathConfig.revision();
-            boolean full = !revision.equals(subscription.configRevision);
-            if (!full && subscription.version == version) {
+            boolean revisionChanged = !revision.equals(sub.configRevision);
+            if (!revisionChanged && sub.version == version) {
                 continue;
             }
-            if (full && subscription.version < 0) {
-                FullSyncStamp lastFull = LAST_FULL_SYNC.get(playerId);
-                if (lastFull != null && revision.equals(lastFull.configRevision())
-                        && server.getTickCount() - lastFull.tick() < MIN_FULL_SYNC_INTERVAL_TICKS) {
+            if (sub.version < 0L) {
+                FullSyncStamp last = LAST_FULL_SYNC.get(playerId);
+                if (last != null && revision.equals(last.configRevision())
+                        && server.getTickCount() - last.tick() < MIN_FULL_SYNC_INTERVAL_TICKS) {
                     continue;
                 }
             }
-            LovinsWrathSavedData.ViewSyncData syncData = data.buildSyncSnapshot(playerId, subscription.version, full);
-            for (var packet : LovinsWrathProgressPacket.split(subscription.request.viewId(),
-                    subscription.version, syncData.version(), revision, full, syncData.wrath(),
-                    syncData.completed(), syncData.snapshot())) {
-                sender.accept(player, packet);
-            }
-            if (full) {
+            LovinsWrathSavedData.ViewSyncData syncData = data.buildSyncSnapshot(playerId);
+            sender.accept(player, new LovinsWrathProgressPacket(
+                    sub.request.viewId(), syncData.version(), revision,
+                    syncData.wrath(), syncData.completed(), syncData.snapshot()));
+            if (sub.version < 0L || revisionChanged) {
                 LAST_FULL_SYNC.put(playerId, new FullSyncStamp(server.getTickCount(), revision));
             }
-            subscription.version = syncData.version();
-            subscription.configRevision = revision;
+            sub.version = syncData.version();
+            sub.configRevision = revision;
         }
-    }
-
-    private static void send(ServerPlayer player, LovinsWrathProgressPacket packet) {
-        ModNetwork.sendToPlayer(player, packet);
     }
 
     public static void sendSummary(ServerPlayer player) {
         if (!ModNetwork.isRealClientPlayer(player) || player.server == null) {
             return;
         }
-        LovinsWrathSavedData data = LovinsWrathSavedData.get(player.server);
-        int[] summary = data.peekSummary(player.getUUID());
+        int[] summary = LovinsWrathSavedData.get(player.server).peekSummary(player.getUUID());
         ModNetwork.sendToPlayer(player, new LovinsWrathSummaryPacket(summary[0], summary[1]));
     }
 
@@ -133,13 +108,11 @@ public final class LovinsWrathProgressSync {
 
     private static final class Subscription {
         private final LovinsWrathProgressRequest request;
-        private int expires;
-        private long version = -1;
+        private long version = -1L;
         private String configRevision = "";
 
-        private Subscription(LovinsWrathProgressRequest request, int expires) {
+        private Subscription(LovinsWrathProgressRequest request) {
             this.request = request;
-            this.expires = expires;
         }
     }
 }

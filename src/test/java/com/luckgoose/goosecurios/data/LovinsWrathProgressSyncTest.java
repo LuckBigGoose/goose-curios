@@ -20,17 +20,17 @@ import net.minecraftforge.common.util.LazyOptional;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-
-import java.lang.reflect.Field;
-import java.util.ArrayList;
-import java.util.List;
-import java.util.UUID;
-import java.util.Optional;
-import java.util.concurrent.atomic.AtomicInteger;
 import top.theillusivec4.curios.api.CuriosApi;
 import top.theillusivec4.curios.api.type.capability.ICuriosItemHandler;
 import top.theillusivec4.curios.api.type.inventory.ICurioStacksHandler;
 import top.theillusivec4.curios.api.type.inventory.IDynamicStackHandler;
+
+import java.lang.reflect.Field;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -106,7 +106,6 @@ class LovinsWrathProgressSyncTest {
             LovinsWrathProgressSync.handle(player, request(view, LovinsWrathProgressRequest.OPEN));
             flush(10);
             assertEquals(1, packets.size());
-            assertTrue(packets.get(0).full());
             flush(15);
             assertEquals(1, packets.size());
             data.recordKill(playerId, EntityType.ZOMBIE);
@@ -115,7 +114,6 @@ class LovinsWrathProgressSyncTest {
             assertEquals(1, packets.size());
             flush(20);
             assertEquals(2, packets.size());
-            assertFalse(packets.get(1).full());
             assertEquals(3, packets.get(1).progress().getCompound("minecraft:zombie").getInt("kills"));
             LovinsWrathProgressSync.handle(player, request(view, LovinsWrathProgressRequest.CLOSE));
             data.recordKill(playerId, EntityType.ZOMBIE);
@@ -138,37 +136,9 @@ class LovinsWrathProgressSyncTest {
             assertEquals(current, packets.get(0).viewId());
             contents.setItem(0, ItemStack.EMPTY);
             flush(10);
-            assertEquals(-1, packets.get(1).version());
+            assertEquals(-1L, packets.get(1).version());
             flush(15);
             assertEquals(2, packets.size());
-        }
-    }
-
-    @Test
-    void expiredViewStopsSendingAndKeepAliveReestablishesOpenScreen() {
-        LovinsWrathSavedData data = new LovinsWrathSavedData();
-        try (var mocked = mockStatic(LovinsWrathSavedData.class)) {
-            mocked.when(() -> LovinsWrathSavedData.get(server)).thenReturn(data);
-            UUID view = UUID.randomUUID();
-            LovinsWrathProgressSync.handle(player, request(view, LovinsWrathProgressRequest.OPEN));
-            flush(205);
-            assertTrue(packets.isEmpty());
-            assertTrue(new LovinsWrathProgressRequest(view, 0, 13, 0, false).resolve(player).isEmpty());
-
-            data.recordKill(playerId, EntityType.ZOMBIE);
-            LovinsWrathProgressSync.handle(player, request(view, LovinsWrathProgressRequest.KEEP_ALIVE));
-            flush(210);
-            assertEquals(1, packets.size());
-            assertTrue(packets.get(0).full());
-            assertEquals(view, packets.get(0).viewId());
-            assertEquals(1, packets.get(0).progress().getCompound("minecraft:zombie").getInt("kills"));
-
-            UUID stale = UUID.randomUUID();
-            LovinsWrathProgressSync.handle(player, request(stale, LovinsWrathProgressRequest.KEEP_ALIVE));
-            data.recordKill(playerId, EntityType.ZOMBIE);
-            flush(215);
-            assertEquals(2, packets.size());
-            assertEquals(view, packets.get(1).viewId());
         }
     }
 
@@ -193,16 +163,14 @@ class LovinsWrathProgressSyncTest {
             LovinsWrathProgressSync.handle(player, request);
             flush(5);
             assertEquals(1, packets.size());
-            assertTrue(packets.get(0).full());
             assertEquals(1, packets.get(0).progress().getCompound("minecraft:zombie").getInt("kills"));
             data.recordKill(playerId, EntityType.ZOMBIE);
             flush(10);
             assertEquals(2, packets.size());
-            assertFalse(packets.get(1).full());
             assertEquals(2, packets.get(1).progress().getCompound("minecraft:zombie").getInt("kills"));
             when(stacks.getStackInSlot(1)).thenReturn(ItemStack.EMPTY);
             flush(15);
-            assertEquals(-1, packets.get(2).version());
+            assertEquals(-1L, packets.get(2).version());
             flush(20);
             assertEquals(3, packets.size());
             verify(stacks, never()).extractItem(anyInt(), anyInt(), anyBoolean());

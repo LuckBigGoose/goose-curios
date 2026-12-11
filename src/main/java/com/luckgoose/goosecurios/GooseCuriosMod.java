@@ -146,7 +146,7 @@ public class GooseCuriosMod {
         server.execute(() -> {
             for (ServerPlayer player : server.getPlayerList().getPlayers()) {
                 if (syncCurioParams) {
-                    CurioConfigSyncPacket.sendTo(player, true);
+                    CurioConfigSyncPacket.sendTo(player);
                 }
                 if (syncBookburner) {
                     com.luckgoose.goosecurios.compat.irons.BookburnerState.requestEquipmentRefresh(player.getUUID());
@@ -163,8 +163,6 @@ public class GooseCuriosMod {
             BondWillConfig.invalidateCache();
         } else if (spec == CyberPsychosisConfig.SPEC) {
             CyberPsychosisConfig.invalidateCache();
-        } else if (spec == GooseClientConfig.SPEC) {
-            GooseClientConfig.refreshCache();
         } else if (spec == IaijutsuIroncladConfig.SPEC) {
             IaijutsuIroncladConfig.invalidateConfigCache();
             com.luckgoose.goosecurios.compat.slashblade.IaijutsuIroncladState.invalidateConfigCache();

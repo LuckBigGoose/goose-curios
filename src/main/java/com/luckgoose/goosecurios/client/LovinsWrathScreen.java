@@ -88,7 +88,6 @@ public final class LovinsWrathScreen extends Screen {
     private String revision = "";
     private LovinsWrathProgressView progressView;
     private LovinsWrathProgressRequest request;
-    private int heartbeatTicks;
     private int summaryWrath = -1;
     private int summaryCompleted = -1;
 
@@ -336,17 +335,12 @@ public final class LovinsWrathScreen extends Screen {
             onClose();
             return;
         }
-        if (request != null && (progressView == null || !progressView.unavailable()) && ++heartbeatTicks >= 100) {
-            heartbeatTicks = 0;
-            sendAction(LovinsWrathProgressRequest.KEEP_ALIVE);
-        }
         refresh();
     }
 
     private void requestProgress() {
         UUID viewId = UUID.randomUUID();
         progressView = new LovinsWrathProgressView(viewId);
-        heartbeatTicks = 0;
         if (slot instanceof CurioSlot curioSlot) {
             request = new LovinsWrathProgressRequest(viewId, LovinsWrathProgressRequest.OPEN, menu.containerId,
                     curioSlot.getSlotIndex(), false, curioSlot.getIdentifier(),
@@ -384,17 +378,14 @@ public final class LovinsWrathScreen extends Screen {
             return;
         }
         var result = progressView.accept(packet);
-        if (result == LovinsWrathProgressView.Result.RESYNC) {
-            requestProgress();
-        } else if (result == LovinsWrathProgressView.Result.UPDATED) {
+        if (result == LovinsWrathProgressView.Result.UPDATED) {
             LovinsWrathClientState.update(progressView.wrath(), progressView.completed());
             if (ledReveal < 0.25F) {
                 ledReveal = 0.0F;
             }
         }
         if (result == LovinsWrathProgressView.Result.UPDATED
-                || result == LovinsWrathProgressView.Result.UNAVAILABLE
-                || result == LovinsWrathProgressView.Result.RESYNC) {
+                || result == LovinsWrathProgressView.Result.UNAVAILABLE) {
             if (!refresh()) {
                 rebuildRows();
             }

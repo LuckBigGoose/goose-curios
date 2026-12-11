@@ -334,13 +334,15 @@ public final class IaijutsuClientDisplay {
                 || !equipped
                 || !holdingBlade;
 
-        maxStacks = Math.max(1, packet.maxStacks());
-        perfectWindowTicks = Math.max(1, packet.perfectWindowTicks());
-        preciseWindowTicks = Math.max(perfectWindowTicks + 1, packet.preciseWindowTicks());
-        normalGuardMaxHits = Math.max(1, packet.normalGuardMaxHits());
-        counterWindowMaxTicks = Math.max(1, packet.counterWindowMaxTicks());
-        vulnerableMaxTicks = Math.max(1, packet.vulnerableMaxTicks());
-        guardCooldownMaxTicks = Math.max(1, packet.guardCooldownMaxTicks());
+        IaijutsuIroncladState.Params params = IaijutsuIroncladState.getClientParams();
+        maxStacks = Math.max(1, params.maxPressureStacks());
+        int dynamicStacks = Math.min(maxStacks, (int) Math.floor(Math.max(0.0F, acceptPhase ? packet.pressure() : pressure) + 1.0E-4F));
+        perfectWindowTicks = Math.max(1, params.computeEffectivePerfectWindowTicks(dynamicStacks));
+        preciseWindowTicks = Math.max(perfectWindowTicks + 1, params.computeEffectivePreciseWindowTicks(dynamicStacks));
+        normalGuardMaxHits = Math.max(1, params.normalGuardMaxHits());
+        counterWindowMaxTicks = Math.max(1, params.counterLeftClickWindowTicks());
+        vulnerableMaxTicks = Math.max(1, params.staggerDurationTicks());
+        guardCooldownMaxTicks = Math.max(1, params.emptyReleaseCooldownTicks());
 
         if (acceptPhase) {
             rankHoldTicksRemaining = Math.max(0, packet.rankHoldTicksRemaining());

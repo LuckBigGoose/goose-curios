@@ -1,24 +1,9 @@
 package com.luckgoose.goosecurios.network;
 
-import com.luckgoose.goosecurios.client.ClientPacketHandlers;
 import net.minecraft.network.FriendlyByteBuf;
-import net.minecraftforge.api.distmarker.Dist;
-import net.minecraftforge.fml.DistExecutor;
-import net.minecraftforge.network.NetworkEvent;
 
-import java.util.function.Supplier;
-
-/**
- * 焚书者的舌钉客户端视觉与冲击演出数据包（S→C）
- */
-public record BookburnerFxPacket(
-        Kind kind,
-        int actorEntityId,
-        double x,
-        double y,
-        double z,
-        float intensity
-) {
+/** 焚书者的舌钉客户端视觉与冲击演出数据包（S → C）。 */
+public record BookburnerFxPacket(Kind kind, int actorEntityId, double x, double y, double z, float intensity) {
 
     public enum Kind {
         COOLDOWN_BORROW,
@@ -49,22 +34,8 @@ public record BookburnerFxPacket(
     }
 
     public static BookburnerFxPacket decode(FriendlyByteBuf buf) {
-        Kind[] kinds = Kind.VALUES;
-        int ord = Math.max(0, Math.min(kinds.length - 1, buf.readUnsignedByte()));
-        return new BookburnerFxPacket(
-                kinds[ord],
-                buf.readVarInt(),
-                buf.readDouble(),
-                buf.readDouble(),
-                buf.readDouble(),
-                buf.readFloat()
-        );
-    }
-
-    public static void handle(BookburnerFxPacket packet, Supplier<NetworkEvent.Context> ctxSupplier) {
-        NetworkEvent.Context ctx = ctxSupplier.get();
-        ctx.enqueueWork(() -> DistExecutor.unsafeRunWhenOn(Dist.CLIENT,
-                () -> () -> ClientPacketHandlers.handleBookburnerFx(packet)));
-        ctx.setPacketHandled(true);
+        int ord = Math.max(0, Math.min(Kind.VALUES.length - 1, buf.readUnsignedByte()));
+        return new BookburnerFxPacket(Kind.VALUES[ord], buf.readVarInt(),
+                buf.readDouble(), buf.readDouble(), buf.readDouble(), buf.readFloat());
     }
 }

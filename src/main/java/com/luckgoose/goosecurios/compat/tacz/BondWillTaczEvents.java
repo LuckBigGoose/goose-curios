@@ -507,7 +507,6 @@ public class BondWillTaczEvents {
                 syncCloak(player, false);
             }
             BondWillState.clear(player);
-            CurioConfigSyncPacket.clearSyncCache(player.getUUID());
         }
     }
 
@@ -515,7 +514,6 @@ public class BondWillTaczEvents {
     public void onServerStopped(ServerStoppedEvent event) {
         BondWillState.clearAll();
         BondWillTimeStopState.clearAll();
-        CurioConfigSyncPacket.clearAllSyncCache();
     }
 
     /**

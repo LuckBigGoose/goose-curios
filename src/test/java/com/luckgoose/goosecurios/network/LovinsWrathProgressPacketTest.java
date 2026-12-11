@@ -31,78 +31,54 @@ class LovinsWrathProgressPacketTest {
     }
 
     @Test
-    void threeHundredTargetsArriveInChunksAndSubsequentUpdateOnlyContainsOneTarget() {
+    void threeHundredTargetsRoundTripInSingleSnapshotPacket() {
         UUID session = UUID.randomUUID();
         CompoundTag progress = new CompoundTag();
         for (int i = 0; i < 300; i++) {
             progress.put("example:creature_" + i, target(10));
         }
-        var packets = LovinsWrathProgressPacket.split(session, -1, 300, "rules", true, 300, 300, progress);
-        assertEquals(5, packets.size());
+        var packet = new LovinsWrathProgressPacket(session, 300L, "rules", 300, 300, progress);
+        var decoded = roundTrip(packet);
+        assertEquals(packet, decoded);
+
         LovinsWrathProgressView view = new LovinsWrathProgressView(session);
-        int fullBytes = 0;
-        for (var packet : packets) {
-            assertTrue(packet.progress().size() <= 64);
-            var buffer = new FriendlyByteBuf(Unpooled.buffer());
-            try {
-                LovinsWrathProgressPacket.encode(packet, buffer);
-                fullBytes += buffer.readableBytes();
-                var decoded = LovinsWrathProgressPacket.decode(buffer);
-                assertEquals(packet, decoded);
-                var result = view.accept(decoded);
-                if (packet.last()) {
-                    assertEquals(LovinsWrathProgressView.Result.UPDATED, result);
-                } else {
-                    assertEquals(LovinsWrathProgressView.Result.WAITING, result);
-                    assertFalse(view.ready());
-                }
-            } finally {
-                buffer.release();
-            }
-        }
+        assertEquals(LovinsWrathProgressView.Result.UPDATED, view.accept(decoded));
+        assertTrue(view.ready());
         assertEquals(progress, view.progress());
-        CompoundTag delta = new CompoundTag();
-        delta.put("example:creature_1", target(15));
-        var packet = LovinsWrathProgressPacket.split(session, 300, 301, "rules", false, 300, 300, delta).get(0);
-        var buffer = new FriendlyByteBuf(Unpooled.buffer());
-        try {
-            LovinsWrathProgressPacket.encode(packet, buffer);
-            int deltaBytes = buffer.readableBytes();
-            assertTrue(deltaBytes * 50 < fullBytes);
-            System.out.printf("Lovin progress payload: 300-target full=%d bytes, one-target delta=%d bytes%n", fullBytes, deltaBytes);
-        } finally {
-            buffer.release();
-        }
-        assertEquals(LovinsWrathProgressView.Result.UPDATED, view.accept(roundTrip(packet)));
+
+        progress.put("example:creature_1", target(15));
+        var updated = new LovinsWrathProgressPacket(session, 301L, "rules", 300, 300, progress);
+        assertEquals(LovinsWrathProgressView.Result.UPDATED, view.accept(roundTrip(updated)));
         assertEquals(300, view.progress().size());
         assertEquals(15, view.progress().getCompound("example:creature_1").getInt("kills"));
         assertEquals(10, view.progress().getCompound("example:creature_2").getInt("kills"));
     }
 
     @Test
-    void oldScreenPacketsAreIgnoredAndRevisionGapsRequireFullResync() {
+    void oldScreenAndStaleVersionPacketsAreIgnoredAndUnavailableClearsReady() {
         UUID session = UUID.randomUUID();
         var view = new LovinsWrathProgressView(session);
-        var full = LovinsWrathProgressPacket.split(session, -1, 1, "rules", true, 5, 1, new CompoundTag()).get(0);
-        assertEquals(LovinsWrathProgressView.Result.UPDATED, view.accept(full));
-        var wrongSession = LovinsWrathProgressPacket.split(UUID.randomUUID(), 1, 2, "rules", false, 6, 2, new CompoundTag()).get(0);
-        assertEquals(LovinsWrathProgressView.Result.IGNORED, view.accept(wrongSession));
-        var missingDelta = LovinsWrathProgressPacket.split(session, 2, 3, "rules", false, 7, 3, new CompoundTag()).get(0);
-        assertEquals(LovinsWrathProgressView.Result.RESYNC, view.accept(missingDelta));
+        assertEquals(LovinsWrathProgressView.Result.UPDATED,
+                view.accept(new LovinsWrathProgressPacket(session, 2L, "rules", 5, 1, new CompoundTag())));
+        assertEquals(LovinsWrathProgressView.Result.IGNORED,
+                view.accept(new LovinsWrathProgressPacket(UUID.randomUUID(), 3L, "rules", 6, 2, new CompoundTag())));
+        assertEquals(LovinsWrathProgressView.Result.IGNORED,
+                view.accept(new LovinsWrathProgressPacket(session, 1L, "rules", 4, 0, new CompoundTag())));
         assertEquals(5, view.wrath());
-        assertEquals(LovinsWrathProgressView.Result.UNAVAILABLE, view.accept(LovinsWrathProgressPacket.unavailable(session)));
+        assertEquals(LovinsWrathProgressView.Result.UNAVAILABLE,
+                view.accept(LovinsWrathProgressPacket.unavailable(session)));
         assertFalse(view.ready());
     }
 
     @Test
-    void configurationFullSnapshotReplacesOldTargetsEvenAtSameProgressVersion() {
+    void configurationSnapshotReplacesOldTargetsEvenAtSameProgressVersion() {
         UUID session = UUID.randomUUID();
         var view = new LovinsWrathProgressView(session);
         CompoundTag old = new CompoundTag();
         old.put("example:removed", target(10));
-        view.accept(LovinsWrathProgressPacket.split(session, -1, 1, "old", true, 5, 1, old).get(0));
-        assertEquals(LovinsWrathProgressView.Result.UPDATED, view.accept(
-                LovinsWrathProgressPacket.split(session, 1, 1, "new", true, 5, 0, new CompoundTag()).get(0)));
+        view.accept(new LovinsWrathProgressPacket(session, 1L, "old", 5, 1, old));
+        assertEquals(LovinsWrathProgressView.Result.UPDATED,
+                view.accept(new LovinsWrathProgressPacket(session, 1L, "new", 5, 0, new CompoundTag())));
         assertTrue(view.progress().isEmpty());
         assertEquals(0, view.completed());
     }

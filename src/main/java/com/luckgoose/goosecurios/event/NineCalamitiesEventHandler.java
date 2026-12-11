@@ -105,16 +105,8 @@ public class NineCalamitiesEventHandler {
 
     // ==================== NBT 键名 ====================
     
-    /** NBT键：施法加成过期时间（游戏刻） */
     private static final String CAST_BONUS_UNTIL = "goose_curios.nine_calamities.cast_bonus_until";
-
-    /** NBT键：已施放的法术流派列表 */
-    private static final String CAST_BONUS_TYPES = "goose_curios.nine_calamities.cast_bonus_types";
-
-    /** NBT键：施法加成版本号（用于客户端同步） */
-    private static final String CAST_BONUS_VERSION = "goose_curios.nine_calamities.cast_bonus_version";
-
-    /** NBT键：伤害锁定提示冷却时间 */
+    private static final String CAST_BONUS_MASK = "goose_curios.nine_calamities.cast_bonus_mask";
     private static final String DAMAGE_LOCK_MESSAGE_COOLDOWN = "goose_curios.nine_calamities.damage_lock_cooldown";
 
     /** 实体 PersistentData 键：副魔杖生成实体的伤害倍率（默认 0.5） */
@@ -279,7 +271,6 @@ public class NineCalamitiesEventHandler {
     public void onPlayerLoggedIn(PlayerEvent.PlayerLoggedInEvent event) {
         if (event.getEntity() instanceof ServerPlayer serverPlayer && serverPlayer.connection != null) {
             NineCalamitiesVolleyManager.clearPlayer(serverPlayer.getUUID());
-            CurioConfigSyncPacket.sendTo(serverPlayer);
             syncActiveCastBonusIfPresent(serverPlayer);
         }
     }
@@ -287,9 +278,7 @@ public class NineCalamitiesEventHandler {
     @SubscribeEvent
     public void onPlayerChangedDimension(PlayerEvent.PlayerChangedDimensionEvent event) {
         if (event.getEntity() instanceof ServerPlayer serverPlayer && serverPlayer.connection != null) {
-            // 客户端切维度会通过 LevelEvent.Unload 清空浮空法杖状态，必须重置服务端增量同步指纹以触发全量重发
             NineCalamitiesVolleyManager.clearPlayer(serverPlayer.getUUID());
-            CurioConfigSyncPacket.sendTo(serverPlayer);
             syncActiveCastBonusIfPresent(serverPlayer);
         }
     }
@@ -298,7 +287,6 @@ public class NineCalamitiesEventHandler {
     public void onPlayerRespawn(PlayerEvent.PlayerRespawnEvent event) {
         if (event.getEntity() instanceof ServerPlayer serverPlayer && serverPlayer.connection != null) {
             NineCalamitiesVolleyManager.clearPlayer(serverPlayer.getUUID());
-            CurioConfigSyncPacket.sendTo(serverPlayer);
             syncActiveCastBonusIfPresent(serverPlayer);
         }
     }
@@ -834,14 +822,10 @@ public class NineCalamitiesEventHandler {
         if (getCastBonusRemainingTicks(player) <= 0L) {
             return;
         }
-        List<String> types = readCastBonusTypesRaw(player);
-        if (types.isEmpty()) {
-            return;
+        int mask = readCastBonusMaskRaw(player);
+        if (mask != 0) {
+            syncCastBonusToClient(player, player.getPersistentData().getLong(CAST_BONUS_UNTIL), mask);
         }
-        CompoundTag tag = player.getPersistentData();
-        long until = tag.getLong(CAST_BONUS_UNTIL);
-        long version = tag.getLong(CAST_BONUS_VERSION);
-        syncCastBonusToClient(player, until, types, version);
     }
     
     // ==================== 伤害拦截 ====================
@@ -1021,7 +1005,7 @@ public class NineCalamitiesEventHandler {
         double baseBonus = getBaseBonusForCount(wandCount, params);
         double castBonus = 0.0D;
         if (getCastBonusRemainingTicks(player) > 0L) {
-            int castLayers = countCastBonusTypesRaw(player);
+            int castLayers = Integer.bitCount(readCastBonusMaskRaw(player));
             castBonus = getSingleCastLayerBonus(params) * castLayers;
         }
         double bonus = baseBonus + castBonus;
@@ -1107,67 +1091,46 @@ public class NineCalamitiesEventHandler {
      * @param forceSync 是否强制同步（瞬发/完成施法为 true，持续引导为 false）
      */
     private void processSpellCast(Player player, ISpell spell, ItemStack stack, boolean forceSync) {
-        if (player == null || player.level().isClientSide() || !hasRing(player)) {
-            return;
-        }
-
-        if (!isWand(stack) || spell == null) {
-            return;
-        }
-
-        SpellType matchedSpellType = getMatchingSpellType(stack, spell);
-        if (matchedSpellType == null) {
-            return;
-        }
-
-        long gameTime = player.level().getGameTime();
-        long previousUntil = player.getPersistentData().getLong(CAST_BONUS_UNTIL);
-        List<String> types = getCastBonusTypes(player);
-        boolean typesChanged = addCastBonusTypeIfAbsent(player, types, matchedSpellType);
-
-        NineCalamitiesConfig.Params params = NineCalamitiesConfig.Params.fromConfig();
-        long until = gameTime + params.castBonusDurationTicks();
-        player.getPersistentData().putLong(CAST_BONUS_UNTIL, until);
-        // 成就：施法共振达到 3 层（流派变化时检查，避免持续施法每 tick 触发）
-        if (typesChanged) {
-            if (types.size() >= 3) {
-                GooseAdvancements.trigger(player, GooseAdvancements.NINE_RESONANCE);
-            }
-            checkNineWands(player, getWandTypeCount(player, params), params);
-        }
-        if (!(forceSync || typesChanged || previousUntil <= gameTime || gameTime % 10L == 0L)) {
-            return;
-        }
-
-        long version = nextCastBonusVersion(player);
-        syncCastBonusToClient(player, until, types, version);
+        recordSpellCastInternal(player, spell, stack, forceSync, false);
     }
 
-    /**
-     * 联合齐射中副魔杖施法时同步叠加「施法共振」，延迟至本波齐射结束统一发一次同步包。
-     */
     static void recordSpellCastFromVolley(ServerPlayer player, ISpell spell, ItemStack wandStack, boolean forceSync) {
-        if (player == null || spell == null || !isWand(wandStack) || !hasRing(player)) {
+        recordSpellCastInternal(player, spell, wandStack, forceSync, true);
+    }
+
+    private static void recordSpellCastInternal(Player player, ISpell spell, ItemStack stack, boolean forceSync, boolean deferred) {
+        if (player == null || player.level().isClientSide() || !isWand(stack) || spell == null || !hasRing(player)) {
             return;
         }
-        SpellType matchedSpellType = getMatchingSpellType(wandStack, spell);
-        if (matchedSpellType == null) {
+        SpellType matched = getMatchingSpellType(stack, spell);
+        if (matched == null) {
             return;
         }
         long gameTime = player.level().getGameTime();
+        long previousUntil = player.getPersistentData().getLong(CAST_BONUS_UNTIL);
+        int prevMask = getCastBonusMask(player);
+        int newMask = prevMask | spellTypeBit(matched);
+        boolean typesChanged = newMask != prevMask;
+        if (typesChanged) {
+            player.getPersistentData().putInt(CAST_BONUS_MASK, newMask);
+        }
+
         NineCalamitiesConfig.Params params = NineCalamitiesConfig.Params.fromConfig();
-        List<String> types = getCastBonusTypes(player);
-        boolean typesChanged = addCastBonusTypeIfAbsent(player, types, matchedSpellType);
         long until = gameTime + params.castBonusDurationTicks();
         player.getPersistentData().putLong(CAST_BONUS_UNTIL, until);
         if (typesChanged) {
-            if (types.size() >= 3) {
+            if (Integer.bitCount(newMask) >= 3) {
                 GooseAdvancements.trigger(player, GooseAdvancements.NINE_RESONANCE);
             }
             checkNineWands(player, getWandTypeCount(player, params), params);
         }
-        if (forceSync || typesChanged || gameTime % 10L == 0L) {
+        if (!shouldSyncCastBonus(gameTime, previousUntil, prevMask, newMask, forceSync)) {
+            return;
+        }
+        if (deferred) {
             DIRTY_CAST_BONUS_SYNC.add(player.getUUID());
+        } else {
+            syncCastBonusToClient(player, until, newMask);
         }
     }
 
@@ -1175,10 +1138,9 @@ public class NineCalamitiesEventHandler {
         if (player == null || !DIRTY_CAST_BONUS_SYNC.remove(player.getUUID())) {
             return;
         }
-        List<String> currentTypes = getCastBonusTypes(player);
+        int mask = getCastBonusMask(player);
         long until = player.getPersistentData().getLong(CAST_BONUS_UNTIL);
-        long version = nextCastBonusVersion(player);
-        syncCastBonusToClient(player, until, currentTypes, version);
+        syncCastBonusToClient(player, until, mask);
     }
 
     // ==================== 成就 ====================
@@ -1325,14 +1287,11 @@ public class NineCalamitiesEventHandler {
     }
 
     public static int getCastBonusLayerCount(Player player) {
-        if (getCastBonusRemainingTicks(player) <= 0L) {
-            return 0;
-        }
-        return readCastBonusTypesRaw(player).size();
+        return Integer.bitCount(getCastBonusMask(player));
     }
 
     public static int getActiveCastBonusLayerCount(Player player) {
-        return readCastBonusTypesRaw(player).size();
+        return Integer.bitCount(readCastBonusMaskRaw(player));
     }
 
     public static long getCastBonusRemainingTicks(Player player) {
@@ -1429,128 +1388,47 @@ public class NineCalamitiesEventHandler {
         }
     }
 
-    // ==================== 施法加成数据管理 ====================
-    
-    private static boolean addCastBonusTypeIfAbsent(Player player, List<String> types, SpellType spellType) {
-        String key = getSpellTypeKey(spellType);
-        if (types.contains(key)) {
-            return false;
-        }
-        types.add(key);
-        setCastBonusTypes(player, types);
-        return true;
+    // ==================== 施法加成数据管理（int 位掩码） ====================
+
+    public static int spellTypeBit(SpellType spellType) {
+        return 1 << (spellType.ordinal() & 31);
     }
 
-    private static String getSpellTypeKey(SpellType spellType) {
-        return spellType.name().toLowerCase(java.util.Locale.ROOT);
+    private static int getCastBonusMask(Player player) {
+        return getCastBonusRemainingTicks(player) <= 0L ? 0 : readCastBonusMaskRaw(player);
     }
 
-    private static List<String> getCastBonusTypes(Player player) {
-        if (getCastBonusRemainingTicks(player) <= 0L) {
-            return new ArrayList<>();
-        }
-        return readCastBonusTypesRaw(player);
-    }
-
-    private static int countCastBonusTypesRaw(Player player) {
+    private static int readCastBonusMaskRaw(Player player) {
         CompoundTag tag = com.luckgoose.goosecurios.util.EntityPersistentDataPeek.peek(player);
-        if (tag == null || !tag.contains(CAST_BONUS_TYPES, Tag.TAG_LIST)) {
-            return 0;
-        }
-        ListTag stored = tag.getList(CAST_BONUS_TYPES, Tag.TAG_STRING);
-        int len = stored.size();
-        if (len == 0) {
-            return 0;
-        }
-        int count = 0;
-        for (int i = 0; i < len; i++) {
-            String value = stored.getString(i);
-            if (value.isBlank()) {
-                continue;
-            }
-            boolean dup = false;
-            for (int j = 0; j < i; j++) {
-                if (value.equals(stored.getString(j))) {
-                    dup = true;
-                    break;
-                }
-            }
-            if (!dup) {
-                count++;
-            }
-        }
-        return count;
+        return tag == null ? 0 : tag.getInt(CAST_BONUS_MASK);
     }
 
-    private static List<String> readCastBonusTypesRaw(Player player) {
-        List<String> result = new ArrayList<>();
-        CompoundTag tag = com.luckgoose.goosecurios.util.EntityPersistentDataPeek.peek(player);
-        
-        if (tag == null || !tag.contains(CAST_BONUS_TYPES, Tag.TAG_LIST)) {
-            return result;
-        }
-        
-        ListTag stored = tag.getList(CAST_BONUS_TYPES, Tag.TAG_STRING);
-        for (int i = 0; i < stored.size(); i++) {
-            String value = stored.getString(i);
-            if (!value.isBlank() && !result.contains(value)) {
-                result.add(value);
-            }
-        }
-        return result;
-    }
-
-    private static void setCastBonusTypes(Player player, List<String> types) {
-        ListTag tag = new ListTag();
-        for (String type : types) {
-            tag.add(StringTag.valueOf(type));
-        }
-        player.getPersistentData().put(CAST_BONUS_TYPES, tag);
-    }
-
-    /**
-     * 清理施法加成相关的NBT数据
-     */
     private static void clearCastBonus(Player player) {
         CompoundTag tag = player.getPersistentData();
-        if (tag.contains(CAST_BONUS_UNTIL) || tag.contains(CAST_BONUS_TYPES)) {
+        if (tag.contains(CAST_BONUS_UNTIL) || tag.contains(CAST_BONUS_MASK)) {
             tag.remove(CAST_BONUS_UNTIL);
-            tag.remove(CAST_BONUS_TYPES);
+            tag.remove(CAST_BONUS_MASK);
         }
-        // Keep the connection's ordering watermark after the effect expires.
     }
 
-    private static long nextCastBonusVersion(Player player) {
-        long version = player.getPersistentData().getLong(CAST_BONUS_VERSION) + 1L;
-        player.getPersistentData().putLong(CAST_BONUS_VERSION, version);
-        return version;
-    }
-
-    /**
-     * 同步施法加成到客户端
-     */
-    public static void syncCastBonus(Player player, long until, List<String> types, long version) {
-        if (player.getPersistentData().getLong(CAST_BONUS_VERSION) > version) {
-            return;
-        }
-        if (until <= player.level().getGameTime() || types.isEmpty()) {
+    public static void syncCastBonus(Player player, long until, int typeMask) {
+        if (until <= player.level().getGameTime() || typeMask == 0) {
             clearCastBonus(player);
-            player.getPersistentData().putLong(CAST_BONUS_VERSION, version);
             return;
         }
-        player.getPersistentData().putLong(CAST_BONUS_VERSION, version);
-        player.getPersistentData().putLong(CAST_BONUS_UNTIL, until);
-        setCastBonusTypes(player, types);
+        CompoundTag tag = player.getPersistentData();
+        tag.putLong(CAST_BONUS_UNTIL, until);
+        tag.putInt(CAST_BONUS_MASK, typeMask);
     }
 
-    static boolean shouldSyncCastBonus(long gameTime, long previousUntil, List<String> previousTypes, List<String> currentTypes, boolean forceSync) {
-        return forceSync || !previousTypes.equals(currentTypes) || previousUntil <= gameTime || gameTime % 10L == 0L;
+    static boolean shouldSyncCastBonus(long gameTime, long previousUntil, int previousMask, int currentMask, boolean forceSync) {
+        return forceSync || previousMask != currentMask || previousUntil <= gameTime || gameTime % 10L == 0L;
     }
 
-    private static void syncCastBonusToClient(Player player, long until, List<String> types, long version) {
+    private static void syncCastBonusToClient(Player player, long until, int typeMask) {
         if (player instanceof ServerPlayer serverPlayer) {
             com.luckgoose.goosecurios.network.PlayerNetworkGuard.sendToPlayer(serverPlayer,
-                    new NineCalamitiesCastBonusSyncPacket(until, types, version));
+                    new NineCalamitiesCastBonusSyncPacket(until, typeMask));
         }
     }
 }

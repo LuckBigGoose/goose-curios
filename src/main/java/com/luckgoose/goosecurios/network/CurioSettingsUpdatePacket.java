@@ -19,11 +19,9 @@ import net.minecraft.world.inventory.ResultSlot;
 import net.minecraft.world.inventory.Slot;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
-import net.minecraftforge.network.NetworkEvent;
 import top.theillusivec4.curios.common.inventory.CurioSlot;
 
 import java.util.function.Consumer;
-import java.util.function.Supplier;
 
 /**
  * 统一饰品设置实时保存包（C → S），替代邦德/见切/戏谱三份同构包。
@@ -63,16 +61,11 @@ public record CurioSettingsUpdatePacket(Kind kind, int containerId, int slotInde
         return new CurioSettingsUpdatePacket(kind, buf.readVarInt(), buf.readVarInt(), buf.readVarInt());
     }
 
-    public static void handle(CurioSettingsUpdatePacket msg, Supplier<NetworkEvent.Context> supplier) {
-        NetworkEvent.Context ctx = supplier.get();
-        ctx.enqueueWork(() -> {
-            ServerPlayer player = ctx.getSender();
-            if (player != null && msg.applyToMenu(player.containerMenu, player)) {
-                player.containerMenu.broadcastChanges();
-                msg.kind.onSynced.accept(player);
-            }
-        });
-        ctx.setPacketHandled(true);
+    void handleOnServer(ServerPlayer player) {
+        if (applyToMenu(player.containerMenu, player)) {
+            player.containerMenu.broadcastChanges();
+            kind.onSynced.accept(player);
+        }
     }
 
     boolean applyToMenu(AbstractContainerMenu menu, Player player) {

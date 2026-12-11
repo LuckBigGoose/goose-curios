@@ -2,11 +2,7 @@ package com.luckgoose.goosecurios.config;
 
 import net.minecraftforge.common.ForgeConfigSpec;
 
-/**
- * 客户端配置类
- *
- * @author luckgoose
- */
+/** 客户端配置类（直接复用 ForgeConfigSpec.ConfigValue 内置缓存，零额外 volatile 副本）。 */
 public class GooseClientConfig {
 
     public static final ForgeConfigSpec SPEC;
@@ -60,76 +56,23 @@ public class GooseClientConfig {
         SPEC = builder.build();
     }
 
-    // 144 FPS 渲染热路径零解箱/零 Map 查找缓存；于 ModConfigEvent Loading/Reloading 刷新。
-    private static volatile boolean cachedBondWillHeadshotGuide = true;
-    private static volatile double cachedBondWillHeadshotGuideMaxDistance = 80.0D;
-    private static volatile boolean cachedNineCalamitiesHudEnabled = true;
-    private static volatile boolean cachedNineCalamitiesVfxEnabled = true;
-    private static volatile int cachedNineCalamitiesHudYOffset = 0;
-    private static volatile boolean cachedIaijutsuHudEnabled = true;
-    private static volatile boolean cachedIaijutsuVfxEnabled = true;
-    private static volatile boolean cachedIaijutsuTargetEchoEnabled = true;
-    private static volatile boolean cachedIaijutsuHitlagEnabled = false;
-    private static volatile boolean cachedIaijutsuImpactShaderEnabled = true;
-    private static volatile double cachedIaijutsuCameraMotionStrength = 1.0D;
-    private static volatile boolean cachedBookburnerVfxEnabled = true;
-    private static volatile boolean cachedPlaybookHudEnabled = true;
-    private static volatile boolean cachedPlaybookVfxEnabled = true;
-    private static volatile int cachedPlaybookHudYOffset = 0;
-
-    public static void refreshCache() {
-        if (!SPEC.isLoaded()) {
-            resetCacheToDefaults();
-            return;
-        }
-        cachedBondWillHeadshotGuide = BOND_WILL_HEADSHOT_GUIDE.get();
-        cachedBondWillHeadshotGuideMaxDistance = BOND_WILL_HEADSHOT_GUIDE_MAX_DISTANCE.get();
-        cachedNineCalamitiesHudEnabled = NINE_CALAMITIES_HUD_ENABLED.get();
-        cachedNineCalamitiesVfxEnabled = NINE_CALAMITIES_VFX_ENABLED.get();
-        cachedNineCalamitiesHudYOffset = NINE_CALAMITIES_HUD_Y_OFFSET.get();
-        cachedIaijutsuHudEnabled = IAIJUTSU_HUD_ENABLED.get();
-        cachedIaijutsuVfxEnabled = IAIJUTSU_VFX_ENABLED.get();
-        cachedIaijutsuTargetEchoEnabled = IAIJUTSU_TARGET_ECHO_ENABLED.get();
-        cachedIaijutsuHitlagEnabled = IAIJUTSU_HITLAG_ENABLED.get();
-        cachedIaijutsuImpactShaderEnabled = IAIJUTSU_IMPACT_SHADER_ENABLED.get();
-        cachedIaijutsuCameraMotionStrength = IAIJUTSU_CAMERA_MOTION_STRENGTH.get();
-        cachedBookburnerVfxEnabled = BOOKBURNER_VFX_ENABLED.get();
-        cachedPlaybookHudEnabled = PLAYBOOK_HUD_ENABLED.get();
-        cachedPlaybookVfxEnabled = PLAYBOOK_VFX_ENABLED.get();
-        cachedPlaybookHudYOffset = PLAYBOOK_HUD_Y_OFFSET.get();
+    private static <T> T read(ForgeConfigSpec.ConfigValue<T> v) {
+        return ConfigUtil.get(SPEC, v);
     }
 
-    public static void resetCacheToDefaults() {
-        cachedBondWillHeadshotGuide = true;
-        cachedBondWillHeadshotGuideMaxDistance = 80.0D;
-        cachedNineCalamitiesHudEnabled = true;
-        cachedNineCalamitiesVfxEnabled = true;
-        cachedNineCalamitiesHudYOffset = 0;
-        cachedIaijutsuHudEnabled = true;
-        cachedIaijutsuVfxEnabled = true;
-        cachedIaijutsuTargetEchoEnabled = true;
-        cachedIaijutsuHitlagEnabled = false;
-        cachedIaijutsuImpactShaderEnabled = true;
-        cachedIaijutsuCameraMotionStrength = 1.0D;
-        cachedBookburnerVfxEnabled = true;
-        cachedPlaybookHudEnabled = true;
-        cachedPlaybookVfxEnabled = true;
-        cachedPlaybookHudYOffset = 0;
-    }
-
-    public static boolean bondWillHeadshotGuide() { return cachedBondWillHeadshotGuide; }
-    public static double bondWillHeadshotGuideMaxDistance() { return cachedBondWillHeadshotGuideMaxDistance; }
-    public static boolean nineCalamitiesHudEnabled() { return cachedNineCalamitiesHudEnabled; }
-    public static boolean nineCalamitiesVfxEnabled() { return cachedNineCalamitiesVfxEnabled; }
-    public static int nineCalamitiesHudYOffset() { return cachedNineCalamitiesHudYOffset; }
-    public static boolean iaijutsuHudEnabled() { return cachedIaijutsuHudEnabled; }
-    public static boolean iaijutsuVfxEnabled() { return cachedIaijutsuVfxEnabled; }
-    public static boolean iaijutsuTargetEchoEnabled() { return cachedIaijutsuTargetEchoEnabled; }
-    public static boolean iaijutsuHitlagEnabled() { return cachedIaijutsuHitlagEnabled; }
-    public static boolean iaijutsuImpactShaderEnabled() { return cachedIaijutsuImpactShaderEnabled; }
-    public static double iaijutsuCameraMotionStrength() { return cachedIaijutsuCameraMotionStrength; }
-    public static boolean bookburnerVfxEnabled() { return cachedBookburnerVfxEnabled; }
-    public static boolean playbookHudEnabled() { return cachedPlaybookHudEnabled; }
-    public static boolean playbookVfxEnabled() { return cachedPlaybookVfxEnabled; }
-    public static int playbookHudYOffset() { return cachedPlaybookHudYOffset; }
+    public static boolean bondWillHeadshotGuide() { return read(BOND_WILL_HEADSHOT_GUIDE); }
+    public static double bondWillHeadshotGuideMaxDistance() { return read(BOND_WILL_HEADSHOT_GUIDE_MAX_DISTANCE); }
+    public static boolean nineCalamitiesHudEnabled() { return read(NINE_CALAMITIES_HUD_ENABLED); }
+    public static boolean nineCalamitiesVfxEnabled() { return read(NINE_CALAMITIES_VFX_ENABLED); }
+    public static int nineCalamitiesHudYOffset() { return read(NINE_CALAMITIES_HUD_Y_OFFSET); }
+    public static boolean iaijutsuHudEnabled() { return read(IAIJUTSU_HUD_ENABLED); }
+    public static boolean iaijutsuVfxEnabled() { return read(IAIJUTSU_VFX_ENABLED); }
+    public static boolean iaijutsuTargetEchoEnabled() { return read(IAIJUTSU_TARGET_ECHO_ENABLED); }
+    public static boolean iaijutsuHitlagEnabled() { return read(IAIJUTSU_HITLAG_ENABLED); }
+    public static boolean iaijutsuImpactShaderEnabled() { return read(IAIJUTSU_IMPACT_SHADER_ENABLED); }
+    public static double iaijutsuCameraMotionStrength() { return read(IAIJUTSU_CAMERA_MOTION_STRENGTH); }
+    public static boolean bookburnerVfxEnabled() { return read(BOOKBURNER_VFX_ENABLED); }
+    public static boolean playbookHudEnabled() { return read(PLAYBOOK_HUD_ENABLED); }
+    public static boolean playbookVfxEnabled() { return read(PLAYBOOK_VFX_ENABLED); }
+    public static int playbookHudYOffset() { return read(PLAYBOOK_HUD_Y_OFFSET); }
 }

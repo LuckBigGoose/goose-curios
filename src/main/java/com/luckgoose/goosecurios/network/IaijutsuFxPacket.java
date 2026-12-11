@@ -1,13 +1,7 @@
 package com.luckgoose.goosecurios.network;
 
-import com.luckgoose.goosecurios.client.ClientPacketHandlers;
 import com.luckgoose.goosecurios.compat.slashblade.IaijutsuIroncladState.GuardGrade;
 import net.minecraft.network.FriendlyByteBuf;
-import net.minecraftforge.api.distmarker.Dist;
-import net.minecraftforge.fml.DistExecutor;
-import net.minecraftforge.network.NetworkEvent;
-
-import java.util.function.Supplier;
 
 /**
  * 寸鞘·明镜见切三阶格挡火花、姿态与动作同步数据包（S → C）
@@ -145,12 +139,5 @@ public record IaijutsuFxPacket(
                     buf.readDouble(), buf.readDouble(), buf.readDouble(),
                     buf.readFloat(), buf.readFloat(), buf.readByte(), "");
         };
-    }
-
-    public static void handle(IaijutsuFxPacket packet, Supplier<NetworkEvent.Context> ctxSupplier) {
-        NetworkEvent.Context ctx = ctxSupplier.get();
-        ctx.enqueueWork(() -> DistExecutor.unsafeRunWhenOn(Dist.CLIENT,
-                () -> () -> ClientPacketHandlers.handleIaijutsuFx(packet)));
-        ctx.setPacketHandled(true);
     }
 }

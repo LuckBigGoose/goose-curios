@@ -62,24 +62,21 @@ class LovinsWrathRuntimeTest {
         assertEquals(5, data.wrath(playerId));
         assertEquals(2, data.setMilestones(playerId, all, null, true));
         assertEquals(17, data.wrath(playerId));
-        long version = data.version(playerId);
         assertEquals(1, data.setMilestones(playerId, zombie, 10, false));
         assertEquals(14, data.wrath(playerId));
-        var delta = data.snapshot(playerId, version, false);
-        assertEquals(1, delta.size());
-        assertEquals(9, delta.getCompound("minecraft:zombie").getInt("kills"));
-        assertFalse(delta.getCompound("minecraft:zombie").getCompound("claimed").getBoolean("10"));
-        assertTrue(delta.getCompound("minecraft:zombie").getCompound("claimed").getBoolean("20"));
+        var snap = data.snapshot(playerId);
+        assertEquals(9, snap.getCompound("minecraft:zombie").getInt("kills"));
+        assertFalse(snap.getCompound("minecraft:zombie").getCompound("claimed").getBoolean("10"));
+        assertTrue(snap.getCompound("minecraft:zombie").getCompound("claimed").getBoolean("20"));
         assertEquals(3, data.recordKill(playerId, EntityType.ZOMBIE));
         assertEquals(17, data.wrath(playerId));
-        version = data.version(playerId);
         assertEquals(3, data.setMilestones(playerId, all, null, false));
         assertEquals(2, data.wrath(playerId));
         assertEquals(0, data.completed(playerId));
-        delta = data.snapshot(playerId, version, false);
-        assertEquals(2, delta.size());
-        assertEquals(0, delta.getCompound("minecraft:zombie").getInt("kills"));
-        assertTrue(delta.getCompound("minecraft:zombie").getCompound("claimed").isEmpty());
+        snap = data.snapshot(playerId);
+        assertEquals(2, snap.size());
+        assertEquals(0, snap.getCompound("minecraft:zombie").getInt("kills"));
+        assertTrue(snap.getCompound("minecraft:zombie").getCompound("claimed").isEmpty());
         assertEquals(0, data.setMilestones(playerId, all, null, false));
         data = LovinsWrathSavedData.load(data.save(new net.minecraft.nbt.CompoundTag()));
         assertEquals(2, data.wrath(playerId));
@@ -122,7 +119,7 @@ class LovinsWrathRuntimeTest {
         long version = data.version(playerId);
         assertEquals(0, data.setMilestones(playerId, all, 10, false));
         assertEquals(version, data.version(playerId));
-        assertTrue(data.snapshot(playerId, -1, true).isEmpty());
+        assertTrue(data.snapshot(playerId).isEmpty());
     }
 
     @Test
@@ -159,7 +156,7 @@ class LovinsWrathRuntimeTest {
         data.setMilestones(playerId, List.of(LovinsWrathConfig.growthTargets().get(1)), 10, true);
         for (int i = 0; i < 60; i++) data.recordKill(playerId, EntityType.ZOMBIE);
         data.recordKill(playerId, EntityType.SLIME);
-        var progress = data.snapshot(playerId, -1, true);
+        var progress = data.snapshot(playerId);
         var pending = com.luckgoose.goosecurios.client.LovinsWrathHuntRows.targets(LovinsWrathConfig.growthTargets(), progress, 1);
         assertEquals(List.of("minecraft:zombie", "minecraft:skeleton"), pending.stream().map(LovinsWrathConfig.GrowthTarget::key).toList());
         assertEquals(List.of(100), com.luckgoose.goosecurios.client.LovinsWrathHuntRows
@@ -182,13 +179,13 @@ class LovinsWrathRuntimeTest {
         for (int i = 0; i < 60; i++) data.recordKill(playerId, EntityType.SKELETON);
         for (int i = 0; i < 9; i++) data.recordKill(playerId, EntityType.ZOMBIE);
         var configured = LovinsWrathConfig.growthTargets();
-        var progress = data.snapshot(playerId, -1, true);
+        var progress = data.snapshot(playerId);
         var rows = com.luckgoose.goosecurios.client.LovinsWrathHuntRows.targets(configured, progress, 1);
         assertEquals(List.of("minecraft:zombie", "minecraft:skeleton", "minecraft:slime"),
                 rows.stream().map(LovinsWrathConfig.GrowthTarget::key).toList());
         assertEquals(0.9D, com.luckgoose.goosecurios.client.LovinsWrathHuntRows.nextCompletion(rows.get(0), progress));
         data.recordKill(playerId, EntityType.ZOMBIE);
-        progress = data.snapshot(playerId, -1, true);
+        progress = data.snapshot(playerId);
         rows = com.luckgoose.goosecurios.client.LovinsWrathHuntRows.targets(configured, progress, 1);
         assertEquals(List.of("minecraft:skeleton", "minecraft:zombie", "minecraft:slime"),
                 rows.stream().map(LovinsWrathConfig.GrowthTarget::key).toList());
@@ -443,10 +440,10 @@ class LovinsWrathRuntimeTest {
             assertEquals(2, LovinsWrathConfig.matchingGrowthTargets(EntityType.ZOMBIE).size());
             ItemStack stack = new ItemStack(Items.STICK);
             assertEquals(2, data.recordKill(playerId, EntityType.ZOMBIE));
-            var exactProgress = data.snapshot(playerId, -1, true).getCompound("minecraft:zombie").copy();
+            var exactProgress = data.snapshot(playerId).getCompound("minecraft:zombie").copy();
             assertEquals(0, data.recordKill(playerId, EntityType.ZOMBIE));
             assertEquals(4, data.recordKill(playerId, EntityType.ZOMBIE));
-            assertEquals(exactProgress, data.snapshot(playerId, -1, true).getCompound("minecraft:zombie"));
+            assertEquals(exactProgress, data.snapshot(playerId).getCompound("minecraft:zombie"));
             data.updateSummary(stack, playerId);
             ItemStack completed = stack.copy();
             assertEquals(0, data.recordKill(playerId, EntityType.ZOMBIE));
@@ -473,7 +470,7 @@ class LovinsWrathRuntimeTest {
         assertEquals(0, data.recordKill(playerId, EntityType.ZOMBIE));
         assertEquals(5, data.recordKill(playerId, EntityType.ZOMBIE));
         assertEquals(104, data.wrath(playerId));
-        assertEquals(3, LovinsWrathMilestones.kills(data.snapshot(playerId, -1, true), "minecraft:zombie"));
+        assertEquals(3, LovinsWrathMilestones.kills(data.snapshot(playerId), "minecraft:zombie"));
     }
 
     @Test
@@ -545,11 +542,10 @@ class LovinsWrathRuntimeTest {
         for (int i = 0; i < 10; i++) {
             data.recordKill(playerId, EntityType.ZOMBIE);
         }
-        var delta = data.snapshot(playerId, baseline, false);
-        assertEquals(1, delta.size());
-        assertEquals(10, delta.getCompound("minecraft:zombie").getInt("kills"));
-        assertFalse(delta.contains("minecraft:skeleton"));
-        assertEquals(2, data.snapshot(playerId, -1, true).size());
-        assertTrue(data.snapshot(playerId, data.version(playerId), false).isEmpty());
+        var snap = data.snapshot(playerId);
+        assertEquals(2, snap.size());
+        assertEquals(10, snap.getCompound("minecraft:zombie").getInt("kills"));
+        assertEquals(1, snap.getCompound("minecraft:skeleton").getInt("kills"));
+        assertTrue(data.version(playerId) > baseline);
     }
 }

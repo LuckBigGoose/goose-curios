@@ -203,10 +203,9 @@ class IaijutsuClientInputBufferTest {
         IaijutsuClientDisplay.setClientPredictionForTest(6L, IaijutsuIroncladState.Phase.GUARDING, true);
         IaijutsuSyncPacket staleCounterReady = new IaijutsuSyncPacket(
                 true, true, (byte) IaijutsuIroncladState.Phase.COUNTER_READY.ordinal(),
-                8.0F, 10, 0, 7, 12, 0, 2,
-                55, 60, 0, 40, 0, 10,
+                8.0F, 0, 0, 55, 0, 0,
                 (byte) IaijutsuIroncladState.GuardGrade.PERFECT_GUARD.ordinal(),
-                1, 5L, IaijutsuSettings.DEFAULT_MASK, 60);
+                1, 5L, IaijutsuSettings.DEFAULT_MASK, 60, false);
         IaijutsuClientDisplay.acceptSync(staleCounterReady);
         assertEquals(IaijutsuIroncladState.Phase.GUARDING, IaijutsuClientDisplay.getServerPhaseForTest());
         assertTrue(IaijutsuClientDisplay.isPredictedGuardingForTest());
@@ -214,10 +213,9 @@ class IaijutsuClientInputBufferTest {
         // 匹配最新 inputId = 6 的 COUNTER_READY(6) 则正常接受
         IaijutsuSyncPacket freshCounterReady = new IaijutsuSyncPacket(
                 true, true, (byte) IaijutsuIroncladState.Phase.COUNTER_READY.ordinal(),
-                10.0F, 10, 0, 7, 12, 0, 2,
-                60, 60, 0, 40, 0, 10,
+                10.0F, 0, 0, 60, 0, 0,
                 (byte) IaijutsuIroncladState.GuardGrade.PERFECT_GUARD.ordinal(),
-                2, 6L, IaijutsuSettings.DEFAULT_MASK, 60);
+                2, 6L, IaijutsuSettings.DEFAULT_MASK, 60, false);
         IaijutsuClientDisplay.acceptSync(freshCounterReady);
         assertEquals(IaijutsuIroncladState.Phase.COUNTER_READY, IaijutsuClientDisplay.getServerPhaseForTest());
         assertFalse(IaijutsuClientDisplay.isPredictedGuardingForTest());
@@ -304,29 +302,26 @@ class IaijutsuClientInputBufferTest {
         assertEquals(5, audioHudTab.size());
         assertEquals(11, IaijutsuSettings.ORDERED_KEYS.size());
 
-        // 2. IaijutsuSyncPacket 根据当前自然/额外剑势层数同步实时生效的完美与精准窗口
+        // 2. 客户端根据同步的 pressure + Params 实时计算生效的完美与精准窗口
         IaijutsuIroncladState.Params params = IaijutsuIroncladState.Params.defaults();
         IaijutsuIroncladState.PlayerData data = new IaijutsuIroncladState.PlayerData();
 
-        IaijutsuSyncPacket p0 = IaijutsuSyncPacket.fromState(true, true, data, params);
-        assertEquals(6, p0.perfectWindowTicks());
-        assertEquals(11, p0.preciseWindowTicks());
+        assertEquals(6, params.computeEffectivePerfectWindowTicks(data.stacks(params.maxPressureStacks())));
+        assertEquals(11, params.computeEffectivePreciseWindowTicks(data.stacks(params.maxPressureStacks())));
 
         // 纳刀 3 秒蓄满自然上限 3 层（每层精准窗 +0.1s = +2t -> 11 + 6 = 17t）
         for (int i = 0; i < 60; i++) {
             IaijutsuIroncladState.tick(data, true, params);
         }
-        IaijutsuSyncPacket p3 = IaijutsuSyncPacket.fromState(true, true, data, params);
-        assertEquals(6, p3.perfectWindowTicks());
-        assertEquals(17, p3.preciseWindowTicks());
+        assertEquals(6, params.computeEffectivePerfectWindowTicks(data.stacks(params.maxPressureStacks())));
+        assertEquals(17, params.computeEffectivePreciseWindowTicks(data.stacks(params.maxPressureStacks())));
 
         // 两次弹反获得 +2 层额外剑势（总 5 层满势：完美窗 +0.2s = 10t，精准窗顺延至 21t）
         assertTrue(IaijutsuIroncladState.tryStartGuard(data, 1L, params));
         IaijutsuIroncladState.evaluateIncomingHit(data, true, true, params);
         assertTrue(IaijutsuIroncladState.tryStartGuard(data, 2L, params));
         IaijutsuIroncladState.evaluateIncomingHit(data, true, true, params);
-        IaijutsuSyncPacket p5 = IaijutsuSyncPacket.fromState(true, true, data, params);
-        assertEquals(10, p5.perfectWindowTicks());
-        assertEquals(21, p5.preciseWindowTicks());
+        assertEquals(10, params.computeEffectivePerfectWindowTicks(data.stacks(params.maxPressureStacks())));
+        assertEquals(21, params.computeEffectivePreciseWindowTicks(data.stacks(params.maxPressureStacks())));
     }
 }

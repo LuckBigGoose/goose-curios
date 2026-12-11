@@ -147,12 +147,11 @@ class LovinsWrathProgressRequestTest {
             try {
                 LovinsWrathProgressRequest.encode(request, buffer);
                 assertEquals(request, LovinsWrathProgressRequest.decode(buffer));
-                var heartbeat = request.withAction(LovinsWrathProgressRequest.KEEP_ALIVE);
-                assertEquals(request.curioIdentifier(), heartbeat.curioIdentifier());
-                assertEquals(request.slotIndex(), heartbeat.slotIndex());
-                assertEquals(cosmetic, heartbeat.cosmetic());
-                assertEquals(request, heartbeat.withAction(LovinsWrathProgressRequest.OPEN));
-                assertEquals(request.curioIdentifier(), request.withAction(LovinsWrathProgressRequest.CLOSE).curioIdentifier());
+                var close = request.withAction(LovinsWrathProgressRequest.CLOSE);
+                assertEquals(request.curioIdentifier(), close.curioIdentifier());
+                assertEquals(request.slotIndex(), close.slotIndex());
+                assertEquals(cosmetic, close.cosmetic());
+                assertEquals(request, close.withAction(LovinsWrathProgressRequest.OPEN));
             } finally {
                 buffer.release();
             }

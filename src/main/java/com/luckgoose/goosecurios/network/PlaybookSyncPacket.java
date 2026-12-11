@@ -1,13 +1,7 @@
 package com.luckgoose.goosecurios.network;
 
-import com.luckgoose.goosecurios.client.ClientPacketHandlers;
 import com.luckgoose.goosecurios.compat.playbook.PlaybookSettings;
 import net.minecraft.network.FriendlyByteBuf;
-import net.minecraftforge.api.distmarker.Dist;
-import net.minecraftforge.fml.DistExecutor;
-import net.minecraftforge.network.NetworkEvent;
-
-import java.util.function.Supplier;
 
 /**
  * 倦怠剧场的千面戏谱状态同步数据包（S → C）
@@ -134,12 +128,5 @@ public record PlaybookSyncPacket(
                 buf.readBoolean(),
                 Math.max(0, buf.readVarInt())
         );
-    }
-
-    public static void handle(PlaybookSyncPacket msg, Supplier<NetworkEvent.Context> ctxSupplier) {
-        NetworkEvent.Context ctx = ctxSupplier.get();
-        ctx.enqueueWork(() -> DistExecutor.unsafeRunWhenOn(Dist.CLIENT, () -> () ->
-                ClientPacketHandlers.handlePlaybookSync(msg)));
-        ctx.setPacketHandled(true);
     }
 }

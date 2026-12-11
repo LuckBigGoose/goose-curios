@@ -1,43 +1,24 @@
 package com.luckgoose.goosecurios.item;
 
 import com.luckgoose.goosecurios.compat.irons.BookburnerState;
-import com.luckgoose.goosecurios.util.ClientUtils;
+import com.luckgoose.goosecurios.compat.irons.IronsCompat;
 import com.luckgoose.goosecurios.util.ComponentUtils;
 import net.minecraft.ChatFormatting;
 import net.minecraft.network.chat.Component;
-import net.minecraft.network.chat.Style;
 import net.minecraft.server.level.ServerPlayer;
-import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.TooltipFlag;
 import net.minecraft.world.level.Level;
-import net.minecraftforge.fml.loading.FMLEnvironment;
 import org.jetbrains.annotations.Nullable;
 import top.theillusivec4.curios.api.SlotContext;
-import top.theillusivec4.curios.api.type.capability.ICurioItem;
 
 import java.util.List;
-import java.util.Locale;
 
-/**
- * 焚书者的舌钉 - 铁之咒语与魔法零吟唱近身过载饰品
- */
-public class BookburnerTongueStudItem extends Item implements ICurioItem {
-
-    private static final Style NAME_STYLE = Style.EMPTY.withColor(ChatFormatting.RED);
+/** 焚书者的舌钉：铁之咒语与魔法零吟唱近身过载饰品。 */
+public class BookburnerTongueStudItem extends BaseGooseCurioItem {
 
     public BookburnerTongueStudItem(Properties properties) {
         super(properties);
-    }
-
-    @Override
-    public Component getName(ItemStack stack) {
-        return Component.translatable(this.getDescriptionId()).setStyle(NAME_STYLE);
-    }
-
-    @Override
-    public boolean canEquipFromUse(SlotContext slotContext, ItemStack stack) {
-        return true;
     }
 
     @Override
@@ -51,31 +32,25 @@ public class BookburnerTongueStudItem extends Item implements ICurioItem {
     }
 
     private static void requestRefresh(SlotContext context) {
-        if (context.entity() instanceof ServerPlayer player
-                && com.luckgoose.goosecurios.compat.irons.IronsCompat.isLoaded()) {
+        if (context.entity() instanceof ServerPlayer player && IronsCompat.isLoaded()) {
             BookburnerState.requestEquipmentRefresh(player.getUUID());
         }
     }
 
     @Override
     public void appendHoverText(ItemStack stack, @Nullable Level level, List<Component> tooltip, TooltipFlag flag) {
-        tooltip.add(Component.translatable("tooltip.goose_curios.bookburner.lore.1"));
-        tooltip.add(Component.translatable("tooltip.goose_curios.bookburner.lore.2"));
-        tooltip.add(Component.empty());
-
+        addTranslationLines(tooltip,
+                "tooltip.goose_curios.bookburner.lore.1",
+                "tooltip.goose_curios.bookburner.lore.2", "");
         if ((level == null || level.isClientSide) && isShiftDownClient()) {
             addDetailedTooltip(tooltip);
         } else {
-            tooltip.add(Component.translatable("tooltip.goose_curios.bookburner.ability.1"));
-            tooltip.add(Component.translatable("tooltip.goose_curios.bookburner.ability.2"));
-            tooltip.add(Component.translatable("tooltip.goose_curios.bookburner.ability.3"));
-            tooltip.add(Component.empty());
-            tooltip.add(Component.translatable("tooltip.goose_curios.bookburner.hold_shift"));
+            addTranslationLines(tooltip,
+                    "tooltip.goose_curios.bookburner.ability.1",
+                    "tooltip.goose_curios.bookburner.ability.2",
+                    "tooltip.goose_curios.bookburner.ability.3", "",
+                    "tooltip.goose_curios.bookburner.hold_shift");
         }
-    }
-
-    private static boolean isShiftDownClient() {
-        return FMLEnvironment.dist.isClient() && ClientUtils.isShiftKeyDown();
     }
 
     private void addDetailedTooltip(List<Component> tooltip) {
@@ -92,18 +67,18 @@ public class BookburnerTongueStudItem extends Item implements ICurioItem {
                     coloredPercent(invertRatio, ChatFormatting.GOLD)));
         }
         tooltip.add(Component.translatable("tooltip.goose_curios.bookburner.ability.1.detail2",
-                ComponentUtils.gold(formatDecimal(Math.max(0.01D, params.castTimeBonusStepSeconds()))),
+                ComponentUtils.gold(formatCompactNumber(Math.max(0.01D, params.castTimeBonusStepSeconds()))),
                 coloredPercent(params.castTimeBonusPerStep(), ChatFormatting.GOLD),
                 coloredPercent(params.maxCastTimeBonus(), ChatFormatting.GOLD)));
         tooltip.add(Component.empty());
 
         tooltip.add(Component.translatable("tooltip.goose_curios.bookburner.ability.2"));
         tooltip.add(Component.translatable("tooltip.goose_curios.bookburner.ability.2.detail1",
-                ComponentUtils.gold(formatDecimal(peakRange)),
+                ComponentUtils.gold(formatCompactNumber(peakRange)),
                 coloredPercent(params.pointBlankPeakBonus(), ChatFormatting.GOLD)));
         tooltip.add(Component.translatable("tooltip.goose_curios.bookburner.ability.2.detail2",
                 coloredPercent(params.edgeMinMultiplier(), ChatFormatting.RED),
-                ComponentUtils.gold(formatDecimal(maxRange))));
+                ComponentUtils.gold(formatCompactNumber(maxRange))));
         tooltip.add(Component.empty());
 
         tooltip.add(Component.translatable("tooltip.goose_curios.bookburner.ability.3"));
@@ -120,25 +95,10 @@ public class BookburnerTongueStudItem extends Item implements ICurioItem {
                     coloredPercent(params.hpCostPerCooldownStep(), ChatFormatting.RED)));
         } else {
             tooltip.add(Component.translatable("tooltip.goose_curios.bookburner.ability.3.detail2_step",
-                    ComponentUtils.gold(formatDecimal(borrowStep)),
+                    ComponentUtils.gold(formatCompactNumber(borrowStep)),
                     coloredPercent(params.hpCostPerCooldownStep(), ChatFormatting.RED)));
         }
         tooltip.add(Component.translatable("tooltip.goose_curios.bookburner.ability.3.detail3",
                 coloredPercent(params.nonChantedDamagePenalty(), ChatFormatting.RED)));
-    }
-
-    private static Component coloredPercent(double value, ChatFormatting color) {
-        return Component.literal(formatDecimal(value * 100.0D) + "%").withStyle(color);
-    }
-
-    private static String formatDecimal(double value) {
-        if (Math.abs(value - Math.rint(value)) <= 1.0E-4D) {
-            return String.format(Locale.ROOT, "%.0f", value);
-        }
-        double rounded1 = Math.rint(value * 10.0D) / 10.0D;
-        if (Math.abs(value - rounded1) <= 1.0E-4D) {
-            return String.format(Locale.ROOT, "%.1f", value);
-        }
-        return String.format(Locale.ROOT, "%.2f", value);
     }
 }

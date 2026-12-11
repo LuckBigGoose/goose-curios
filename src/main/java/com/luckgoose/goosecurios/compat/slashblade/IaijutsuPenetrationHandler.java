@@ -1,6 +1,7 @@
 package com.luckgoose.goosecurios.compat.slashblade;
 
 import com.luckgoose.goosecurios.compat.slashblade.IaijutsuIroncladState.GuardGrade;
+import com.luckgoose.goosecurios.config.ConfigUtil;
 import com.luckgoose.goosecurios.config.IaijutsuIroncladConfig;
 import com.luckgoose.goosecurios.mixin.IaijutsuServerPlayerAccessor;
 import com.luckgoose.goosecurios.mixin.LivingEntityPenetrationAccessor;
@@ -131,28 +132,29 @@ public final class IaijutsuPenetrationHandler {
             if (cached != null) {
                 return cached;
             }
+            var spec = IaijutsuIroncladConfig.SPEC;
             PenetrationPolicy loaded = new PenetrationPolicy(
-                    IaijutsuIroncladConfig.safeGetBool(IaijutsuIroncladConfig.COUNTER_PENETRATION_ENABLED, true),
-                    IaijutsuIroncladConfig.safeGetBool(IaijutsuIroncladConfig.PRECISE_COUNTER_PENETRATION_ENABLED, false),
-                    IaijutsuIroncladConfig.safeGetBool(IaijutsuIroncladConfig.PRECISE_COUNTER_FULL_PENETRATION, false),
-                    ResistanceBypassMode.parse(IaijutsuIroncladConfig.safeGetString(
-                            IaijutsuIroncladConfig.RESISTANCE_BYPASS_MODE, "TEMPORARY_ONLY")),
-                    IaijutsuIroncladConfig.safeGetInt(IaijutsuIroncladConfig.TEMPORARY_RESISTANCE_MAX_DURATION_TICKS, 600),
-                    IaijutsuIroncladConfig.safeGetInt(IaijutsuIroncladConfig.EXTREME_RESISTANCE_AMPLIFIER_THRESHOLD, 20),
-                    IaijutsuIroncladConfig.safeGetBool(IaijutsuIroncladConfig.BYPASS_INVULNERABILITY, true),
-                    IaijutsuIroncladConfig.safeGetBool(IaijutsuIroncladConfig.BYPASS_HARD_DAMAGE_CAPS, true),
-                    IaijutsuIroncladConfig.safeGetBool(IaijutsuIroncladConfig.BYPASS_CHAMPION_AFFIXES, true),
-                    IaijutsuIroncladConfig.safeGetBool(IaijutsuIroncladConfig.IMMUNE_TO_COUNTER_REFLECTION, true),
-                    IaijutsuIroncladConfig.safeGetBool(IaijutsuIroncladConfig.PREVENT_ELEMENTAL_COMBAT_HEALING, true),
-                    IaijutsuIroncladConfig.safeGetBool(IaijutsuIroncladConfig.BYPASS_PURE_RESISTANCE, false),
-                    IaijutsuIroncladConfig.safeGetBool(IaijutsuIroncladConfig.BYPASS_OAKSKIN, false),
-                    IaijutsuIroncladConfig.safeGetBool(IaijutsuIroncladConfig.RESPECT_PHASE_HEALTH_LOCK, true),
-                    IaijutsuIroncladConfig.safeGetStringList(
-                            IaijutsuIroncladConfig.PENETRATION_BLACKLIST, IaijutsuIroncladConfig.DEFAULT_PENETRATION_BLACKLIST),
-                    IaijutsuIroncladConfig.safeGetStringList(
-                            IaijutsuIroncladConfig.FORCE_BYPASS_RESISTANCE_ENTITIES, List.of()),
-                    IaijutsuIroncladConfig.safeGetStringList(
-                            IaijutsuIroncladConfig.PRESERVE_RESISTANCE_ENTITIES, List.of())
+                    ConfigUtil.get(spec, IaijutsuIroncladConfig.COUNTER_PENETRATION_ENABLED),
+                    ConfigUtil.get(spec, IaijutsuIroncladConfig.PRECISE_COUNTER_PENETRATION_ENABLED),
+                    ConfigUtil.get(spec, IaijutsuIroncladConfig.PRECISE_COUNTER_FULL_PENETRATION),
+                    ResistanceBypassMode.parse(ConfigUtil.getString(
+                            spec, IaijutsuIroncladConfig.RESISTANCE_BYPASS_MODE, "TEMPORARY_ONLY")),
+                    ConfigUtil.get(spec, IaijutsuIroncladConfig.TEMPORARY_RESISTANCE_MAX_DURATION_TICKS),
+                    ConfigUtil.get(spec, IaijutsuIroncladConfig.EXTREME_RESISTANCE_AMPLIFIER_THRESHOLD),
+                    ConfigUtil.get(spec, IaijutsuIroncladConfig.BYPASS_INVULNERABILITY),
+                    ConfigUtil.get(spec, IaijutsuIroncladConfig.BYPASS_HARD_DAMAGE_CAPS),
+                    ConfigUtil.get(spec, IaijutsuIroncladConfig.BYPASS_CHAMPION_AFFIXES),
+                    ConfigUtil.get(spec, IaijutsuIroncladConfig.IMMUNE_TO_COUNTER_REFLECTION),
+                    ConfigUtil.get(spec, IaijutsuIroncladConfig.PREVENT_ELEMENTAL_COMBAT_HEALING),
+                    ConfigUtil.get(spec, IaijutsuIroncladConfig.BYPASS_PURE_RESISTANCE),
+                    ConfigUtil.get(spec, IaijutsuIroncladConfig.BYPASS_OAKSKIN),
+                    ConfigUtil.get(spec, IaijutsuIroncladConfig.RESPECT_PHASE_HEALTH_LOCK),
+                    ConfigUtil.getStringList(
+                            spec, IaijutsuIroncladConfig.PENETRATION_BLACKLIST, IaijutsuIroncladConfig.DEFAULT_PENETRATION_BLACKLIST),
+                    ConfigUtil.getStringList(
+                            spec, IaijutsuIroncladConfig.FORCE_BYPASS_RESISTANCE_ENTITIES, List.of()),
+                    ConfigUtil.getStringList(
+                            spec, IaijutsuIroncladConfig.PRESERVE_RESISTANCE_ENTITIES, List.of())
             );
             if (IaijutsuIroncladConfig.SPEC.isLoaded()) {
                 cachedPenetrationBlacklistSet = IaijutsuIroncladConfig.CompiledEntityRuleSet.compile(loaded.penetrationBlacklist());

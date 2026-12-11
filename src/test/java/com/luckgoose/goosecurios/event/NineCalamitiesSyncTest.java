@@ -40,7 +40,7 @@ class NineCalamitiesSyncTest {
     }
 
     @Test
-    void expiredEffectKeepsVersionAndAcceptsNextCastWhileHudWasHidden() throws Exception {
+    void expiredEffectClearsAndAcceptsNextCastWhileHudWasHidden() {
         Level level = mock(Level.class);
         when(level.getGameTime()).thenReturn(100L);
         Player server = mock(Player.class);
@@ -51,28 +51,27 @@ class NineCalamitiesSyncTest {
         when(client.level()).thenReturn(level);
         when(server.getPersistentData()).thenReturn(serverData);
         when(client.getPersistentData()).thenReturn(clientData);
-        NineCalamitiesEventHandler.syncCastBonus(server, 110L, List.of("necromancy"), 20L);
-        NineCalamitiesEventHandler.syncCastBonus(client, 110L, List.of("necromancy"), 20L);
+        NineCalamitiesEventHandler.syncCastBonus(server, 110L, 1 << 0);
+        NineCalamitiesEventHandler.syncCastBonus(client, 110L, 1 << 0);
 
         when(level.getGameTime()).thenReturn(120L);
         assertEquals(0, NineCalamitiesEventHandler.getCastBonusRemainingTicks(server));
-        Method next = NineCalamitiesEventHandler.class.getDeclaredMethod("nextCastBonusVersion", Player.class);
-        next.setAccessible(true);
-        long version = (long) next.invoke(null, server);
-        assertEquals(21L, version);
-        NineCalamitiesEventHandler.syncCastBonus(client, 220L, List.of("wind"), version);
+        NineCalamitiesEventHandler.syncCastBonus(client, 220L, 1 << 2);
         assertEquals(100L, NineCalamitiesEventHandler.getCastBonusRemainingTicks(client));
         assertEquals(1, NineCalamitiesEventHandler.getCastBonusLayerCount(client));
+        NineCalamitiesEventHandler.syncCastBonus(client, 220L, (1 << 2) | (1 << 4));
+        assertEquals(2, NineCalamitiesEventHandler.getCastBonusLayerCount(client));
     }
 
     @Test
     void shouldSyncCastBonusForcesSyncForInstantAndThrottlesContinuous() {
-        List<String> same = List.of("wind");
-        assertFalse(NineCalamitiesEventHandler.shouldSyncCastBonus(103L, 200L, same, same, false));
-        assertTrue(NineCalamitiesEventHandler.shouldSyncCastBonus(103L, 200L, same, same, true));
-        assertTrue(NineCalamitiesEventHandler.shouldSyncCastBonus(110L, 200L, same, same, false));
-        assertTrue(NineCalamitiesEventHandler.shouldSyncCastBonus(103L, 100L, same, same, false));
-        assertTrue(NineCalamitiesEventHandler.shouldSyncCastBonus(103L, 200L, List.of("wind"), List.of("wind", "frost"), false));
+        int wind = 1 << 2;
+        int windAndFrost = wind | (1 << 3);
+        assertFalse(NineCalamitiesEventHandler.shouldSyncCastBonus(103L, 200L, wind, wind, false));
+        assertTrue(NineCalamitiesEventHandler.shouldSyncCastBonus(103L, 200L, wind, wind, true));
+        assertTrue(NineCalamitiesEventHandler.shouldSyncCastBonus(110L, 200L, wind, wind, false));
+        assertTrue(NineCalamitiesEventHandler.shouldSyncCastBonus(103L, 100L, wind, wind, false));
+        assertTrue(NineCalamitiesEventHandler.shouldSyncCastBonus(103L, 200L, wind, windAndFrost, false));
     }
 
     @Test

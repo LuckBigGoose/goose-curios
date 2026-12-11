@@ -1,58 +1,30 @@
 package com.luckgoose.goosecurios.item;
 
 import com.luckgoose.goosecurios.compat.slashblade.IaijutsuIroncladState;
-import com.luckgoose.goosecurios.util.ClientUtils;
+import com.luckgoose.goosecurios.compat.slashblade.SlashBladeCompat;
 import com.luckgoose.goosecurios.util.ComponentUtils;
 import net.minecraft.ChatFormatting;
 import net.minecraft.network.chat.Component;
-import net.minecraft.network.chat.Style;
-import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.LivingEntity;
-import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.TooltipFlag;
 import net.minecraft.world.level.Level;
-import net.minecraftforge.fml.loading.FMLEnvironment;
 import org.jetbrains.annotations.Nullable;
-import top.theillusivec4.curios.api.CuriosApi;
 import top.theillusivec4.curios.api.SlotContext;
-import top.theillusivec4.curios.api.type.capability.ICurioItem;
 
 import java.util.List;
-import java.util.Locale;
 
-/**
- * 寸鞘·明镜见切饰品物品类
- */
-public class IaijutsuIroncladItem extends Item implements ICurioItem {
+/** 寸鞘·明镜见切饰品物品类。 */
+public class IaijutsuIroncladItem extends BaseGooseCurioItem {
 
-    private static final Style NAME_STYLE = Style.EMPTY.withColor(ChatFormatting.AQUA);
-
-    public IaijutsuIroncladItem(Properties properties) {
-        super(properties);
-    }
+    public IaijutsuIroncladItem(Properties properties) { super(properties); }
 
     @Override
-    public Component getName(ItemStack stack) {
-        return Component.translatable(this.getDescriptionId()).setStyle(NAME_STYLE);
-    }
+    protected ChatFormatting nameColor() { return ChatFormatting.AQUA; }
 
     @Override
     public boolean canEquip(SlotContext slotContext, ItemStack stack) {
-        LivingEntity entity = slotContext.entity();
-        if (entity == null) {
-            return true;
-        }
-        return CuriosApi.getCuriosInventory(entity)
-                .map(inv -> inv.findCurios(this).stream().noneMatch(existing ->
-                        !(existing.slotContext().identifier().equals(slotContext.identifier())
-                                && existing.slotContext().index() == slotContext.index())))
-                .orElse(true);
-    }
-
-    @Override
-    public boolean canEquipFromUse(SlotContext slotContext, ItemStack stack) {
-        return canEquip(slotContext, stack);
+        return canEquipUnique(slotContext);
     }
 
     @Override
@@ -67,54 +39,27 @@ public class IaijutsuIroncladItem extends Item implements ICurioItem {
 
     private static void requestRefresh(SlotContext context) {
         LivingEntity entity = context.entity();
-        if (entity != null && !entity.level().isClientSide()
-                && com.luckgoose.goosecurios.compat.slashblade.SlashBladeCompat.isLoaded()) {
+        if (entity != null && !entity.level().isClientSide() && SlashBladeCompat.isLoaded()) {
             IaijutsuIroncladState.requestEquipmentRefresh(entity.getUUID());
         }
     }
 
     @Override
     public void appendHoverText(ItemStack stack, @Nullable Level level, List<Component> tooltip, TooltipFlag flag) {
-        tooltip.add(Component.translatable("tooltip.goose_curios.iaijutsu_ironclad.lore.1"));
-        tooltip.add(Component.translatable("tooltip.goose_curios.iaijutsu_ironclad.lore.2"));
-        tooltip.add(Component.empty());
-
+        addTranslationLines(tooltip,
+                "tooltip.goose_curios.iaijutsu_ironclad.lore.1",
+                "tooltip.goose_curios.iaijutsu_ironclad.lore.2", "");
         if (level != null && level.isClientSide && isShiftDownClient()) {
-            addDetailedTooltip(tooltip);
+            addDetailedTooltip(tooltip, IaijutsuIroncladState.getClientParams());
         } else {
-            tooltip.add(Component.translatable("tooltip.goose_curios.iaijutsu_ironclad.ability.1"));
-            tooltip.add(Component.translatable("tooltip.goose_curios.iaijutsu_ironclad.ability.2"));
-            tooltip.add(Component.translatable("tooltip.goose_curios.iaijutsu_ironclad.ability.3"));
-            tooltip.add(Component.translatable("tooltip.goose_curios.iaijutsu_ironclad.ability.4"));
-            tooltip.add(Component.empty());
-            tooltip.add(Component.translatable("tooltip.goose_curios.iaijutsu_ironclad.hold_shift"));
-            tooltip.add(Component.translatable("tooltip.goose_curios.iaijutsu_ironclad.open_settings"));
+            addTranslationLines(tooltip,
+                    "tooltip.goose_curios.iaijutsu_ironclad.ability.1",
+                    "tooltip.goose_curios.iaijutsu_ironclad.ability.2",
+                    "tooltip.goose_curios.iaijutsu_ironclad.ability.3",
+                    "tooltip.goose_curios.iaijutsu_ironclad.ability.4", "",
+                    "tooltip.goose_curios.iaijutsu_ironclad.hold_shift",
+                    "tooltip.goose_curios.iaijutsu_ironclad.open_settings");
         }
-    }
-
-    private static boolean isShiftDownClient() {
-        return FMLEnvironment.dist.isClient() && ClientUtils.isShiftKeyDown();
-    }
-
-    private static String formatCompactNumber(double value) {
-        if (Math.abs(value - Math.rint(value)) < 1.0E-4D) {
-            return String.valueOf(Math.round(value));
-        }
-        String twoDec = String.format(Locale.ROOT, "%.2f", value);
-        return twoDec.endsWith("0") ? twoDec.substring(0, twoDec.length() - 1) : twoDec;
-    }
-
-    private static String formatDurationSeconds(int ticks) {
-        double sec = ticks / 20.0D;
-        if (Math.abs(sec - Math.rint(sec)) < 1.0E-4D) {
-            return String.format(Locale.ROOT, "%.1f", sec);
-        }
-        String twoDec = String.format(Locale.ROOT, "%.2f", sec);
-        return twoDec.endsWith("0") ? twoDec.substring(0, twoDec.length() - 1) : twoDec;
-    }
-
-    private void addDetailedTooltip(List<Component> tooltip) {
-        addDetailedTooltip(tooltip, IaijutsuIroncladState.getClientParams());
     }
 
     public static void addDetailedTooltip(List<Component> tooltip, IaijutsuIroncladState.Params params) {
@@ -127,28 +72,27 @@ public class IaijutsuIroncladItem extends Item implements ICurioItem {
                 ComponentUtils.gold(params.effectiveAutoPressureCap()),
                 ComponentUtils.gold(params.guardPressureGain()),
                 ComponentUtils.gold(params.effectiveExtraPressureCap())));
-        boolean hasNaturalWindowBonus = params.naturalPreciseWindowBonusTicks() > 0 && params.effectiveAutoPressureCap() > 0;
-        boolean hasExtraWindowBonus = params.extraPerfectWindowBonusTicks() > 0 && params.effectiveExtraPressureCap() > 0;
-        if (hasNaturalWindowBonus && hasExtraWindowBonus) {
+        boolean hasNatural = params.naturalPreciseWindowBonusTicks() > 0 && params.effectiveAutoPressureCap() > 0;
+        boolean hasExtra = params.extraPerfectWindowBonusTicks() > 0 && params.effectiveExtraPressureCap() > 0;
+        if (hasNatural && hasExtra) {
             tooltip.add(Component.translatable("tooltip.goose_curios.iaijutsu_ironclad.ability.1.detail2",
                     ComponentUtils.gold(Math.max(1, params.naturalPreciseWindowStepStacks())),
                     ComponentUtils.gold(formatDurationSeconds(params.naturalPreciseWindowBonusTicks())),
                     ComponentUtils.gold(Math.max(1, params.extraPerfectWindowStepStacks())),
                     ComponentUtils.gold(formatDurationSeconds(params.extraPerfectWindowBonusTicks()))));
-        } else if (hasNaturalWindowBonus) {
+        } else if (hasNatural) {
             tooltip.add(Component.translatable("tooltip.goose_curios.iaijutsu_ironclad.ability.1.detail2_natural",
                     ComponentUtils.gold(Math.max(1, params.naturalPreciseWindowStepStacks())),
                     ComponentUtils.gold(formatDurationSeconds(params.naturalPreciseWindowBonusTicks()))));
-        } else if (hasExtraWindowBonus) {
+        } else if (hasExtra) {
             tooltip.add(Component.translatable("tooltip.goose_curios.iaijutsu_ironclad.ability.1.detail2_extra",
                     ComponentUtils.gold(Math.max(1, params.extraPerfectWindowStepStacks())),
                     ComponentUtils.gold(formatDurationSeconds(params.extraPerfectWindowBonusTicks()))));
         }
-        tooltip.add(Component.translatable("tooltip.goose_curios.iaijutsu_ironclad.ability.1.detail3"));
-        tooltip.add(Component.empty());
-
-        tooltip.add(Component.translatable("tooltip.goose_curios.iaijutsu_ironclad.ability.2"));
-        tooltip.add(Component.translatable("tooltip.goose_curios.iaijutsu_ironclad.ability.2.detail1"));
+        addTranslationLines(tooltip,
+                "tooltip.goose_curios.iaijutsu_ironclad.ability.1.detail3", "",
+                "tooltip.goose_curios.iaijutsu_ironclad.ability.2",
+                "tooltip.goose_curios.iaijutsu_ironclad.ability.2.detail1");
         tooltip.add(Component.translatable("tooltip.goose_curios.iaijutsu_ironclad.ability.2.detail2",
                 ComponentUtils.gold(formatCompactNumber(params.aggroRadius()))));
         tooltip.add(Component.empty());

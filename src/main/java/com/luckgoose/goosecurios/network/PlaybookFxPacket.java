@@ -1,12 +1,6 @@
 package com.luckgoose.goosecurios.network;
 
-import com.luckgoose.goosecurios.client.ClientPacketHandlers;
 import net.minecraft.network.FriendlyByteBuf;
-import net.minecraftforge.api.distmarker.Dist;
-import net.minecraftforge.fml.DistExecutor;
-import net.minecraftforge.network.NetworkEvent;
-
-import java.util.function.Supplier;
 
 /**
  * 倦怠剧场的千面戏谱视效反馈包（S → C）
@@ -55,12 +49,5 @@ public record PlaybookFxPacket(
                 buf.readVarInt(),
                 buf.readVarInt() - 1
         );
-    }
-
-    public static void handle(PlaybookFxPacket msg, Supplier<NetworkEvent.Context> ctxSupplier) {
-        NetworkEvent.Context ctx = ctxSupplier.get();
-        ctx.enqueueWork(() -> DistExecutor.unsafeRunWhenOn(Dist.CLIENT, () -> () ->
-                ClientPacketHandlers.handlePlaybookFx(msg)));
-        ctx.setPacketHandled(true);
     }
 }

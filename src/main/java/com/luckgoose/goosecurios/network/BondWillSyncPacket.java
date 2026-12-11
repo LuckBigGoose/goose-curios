@@ -1,13 +1,7 @@
 package com.luckgoose.goosecurios.network;
 
-import com.luckgoose.goosecurios.client.ClientPacketHandlers;
 import com.luckgoose.goosecurios.compat.tacz.bondwill.BondWillSettings;
 import net.minecraft.network.FriendlyByteBuf;
-import net.minecraftforge.api.distmarker.Dist;
-import net.minecraftforge.fml.DistExecutor;
-import net.minecraftforge.network.NetworkEvent;
-
-import java.util.function.Supplier;
 
 public record BondWillSyncPacket(
         float progress,
@@ -58,14 +52,5 @@ public record BondWillSyncPacket(
         float timeStopCountdownProgress = timeStopActive ? buf.readFloat() : 0.0F;
         return new BondWillSyncPacket(progress, bonus, maxBonus, active, equipped, cooldownTicks,
                 timeStopActive, timeStopCountdownProgress, settingsMask);
-    }
-
-    public static void handle(BondWillSyncPacket msg, Supplier<NetworkEvent.Context> ctx) {
-        ctx.get().enqueueWork(() -> DistExecutor.unsafeRunWhenOn(Dist.CLIENT, () -> () ->
-                ClientPacketHandlers.handleBondWill(
-                        msg.progress, msg.bonus, msg.maxBonus, msg.active, msg.equipped,
-                        msg.cooldownTicks, msg.timeStopActive, msg.timeStopCountdownProgress, msg.settingsMask
-                )));
-        ctx.get().setPacketHandled(true);
     }
 }

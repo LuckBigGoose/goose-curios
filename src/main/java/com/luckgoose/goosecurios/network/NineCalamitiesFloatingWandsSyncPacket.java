@@ -1,16 +1,11 @@
 package com.luckgoose.goosecurios.network;
 
-import com.luckgoose.goosecurios.client.ClientPacketHandlers;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.world.item.ItemStack;
-import net.minecraftforge.api.distmarker.Dist;
-import net.minecraftforge.fml.DistExecutor;
-import net.minecraftforge.network.NetworkEvent;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
-import java.util.function.Supplier;
 
 /**
  * 九魔·九厄：玩家背后悬浮副魔杖阵列、联合吟唱进度与齐射爆发特效同步包（S → C，面向追踪者与本人）。
@@ -116,12 +111,5 @@ public record NineCalamitiesFloatingWandsSyncPacket(
                 uuid, active, entries, chanting, channeling, chantTotal, chantElapsed, burst, burstCount,
                 !active || wandsIncluded
         );
-    }
-
-    public static void handle(NineCalamitiesFloatingWandsSyncPacket msg, Supplier<NetworkEvent.Context> ctxSupplier) {
-        NetworkEvent.Context ctx = ctxSupplier.get();
-        ctx.enqueueWork(() -> DistExecutor.unsafeRunWhenOn(Dist.CLIENT, () -> () ->
-                ClientPacketHandlers.handleNineCalamitiesFloatingWands(msg)));
-        ctx.setPacketHandled(true);
     }
 }

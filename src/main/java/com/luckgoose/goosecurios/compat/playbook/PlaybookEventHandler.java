@@ -158,7 +158,6 @@ public class PlaybookEventHandler {
     public void onPlayerRespawn(PlayerEvent.PlayerRespawnEvent event) {
         if (event.getEntity() instanceof ServerPlayer player) {
             LAST_SENT_SYNC.remove(player.getUUID());
-            CurioConfigSyncPacket.sendTo(player);
             refreshEquipment(player, true);
         }
     }
@@ -173,7 +172,6 @@ public class PlaybookEventHandler {
                 broadcastFinaleRetract(stage, 6);
             }
             LAST_SENT_SYNC.remove(uuid);
-            CurioConfigSyncPacket.sendTo(player);
             refreshEquipment(player, true);
         }
     }

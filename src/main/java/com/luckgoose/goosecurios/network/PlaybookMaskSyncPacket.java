@@ -1,14 +1,9 @@
 package com.luckgoose.goosecurios.network;
 
-import com.luckgoose.goosecurios.client.ClientPacketHandlers;
 import com.luckgoose.goosecurios.compat.playbook.PlaybookSettings;
 import net.minecraft.network.FriendlyByteBuf;
-import net.minecraftforge.api.distmarker.Dist;
-import net.minecraftforge.fml.DistExecutor;
-import net.minecraftforge.network.NetworkEvent;
 
 import java.util.UUID;
-import java.util.function.Supplier;
 
 /**
  * 倦怠剧场的千面戏谱：玩家佩戴面具状态与变身/变脸特效广播包（S → C，面向追踪者与本人）。
@@ -61,12 +56,5 @@ public record PlaybookMaskSyncPacket(
         int actionOrd = Math.max(0, Math.min(Action.VALUES.length - 1, buf.readUnsignedByte()));
         int mask = buf.readVarInt() & PlaybookSettings.VALID_MASK;
         return new PlaybookMaskSyncPacket(uuid, equipped, styleOrd, prevStyleOrd, Action.VALUES[actionOrd], mask);
-    }
-
-    public static void handle(PlaybookMaskSyncPacket msg, Supplier<NetworkEvent.Context> ctxSupplier) {
-        NetworkEvent.Context ctx = ctxSupplier.get();
-        ctx.enqueueWork(() -> DistExecutor.unsafeRunWhenOn(Dist.CLIENT, () -> () ->
-                ClientPacketHandlers.handlePlaybookMaskSync(msg)));
-        ctx.setPacketHandled(true);
     }
 }

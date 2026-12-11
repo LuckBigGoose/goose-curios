@@ -526,7 +526,6 @@ public class IaijutsuEventHandler {
         if (event.getEntity() instanceof ServerPlayer player) {
             LAST_SENT_SYNC.remove(player.getUUID());
             refreshEquipment(player);
-            CurioConfigSyncPacket.sendTo(player);
         }
     }
 
@@ -535,7 +534,6 @@ public class IaijutsuEventHandler {
         if (event.getEntity() instanceof ServerPlayer player) {
             LAST_SENT_SYNC.remove(player.getUUID());
             refreshEquipment(player);
-            CurioConfigSyncPacket.sendTo(player);
         }
     }
 
@@ -562,7 +560,6 @@ public class IaijutsuEventHandler {
             SlashBladeCompat.clearPlayer(uuid);
             LAST_SENT_SYNC.remove(uuid);
             refreshEquipment(player);
-            CurioConfigSyncPacket.sendTo(player);
         }
     }
 
@@ -3528,14 +3525,7 @@ public class IaijutsuEventHandler {
         if (cur.equipped() != last.equipped()
                 || cur.holdingBlade() != last.holdingBlade()
                 || cur.phaseOrdinal() != last.phaseOrdinal()
-                || cur.maxStacks() != last.maxStacks()
-                || cur.perfectWindowTicks() != last.perfectWindowTicks()
-                || cur.preciseWindowTicks() != last.preciseWindowTicks()
                 || cur.normalBlockHits() != last.normalBlockHits()
-                || cur.normalGuardMaxHits() != last.normalGuardMaxHits()
-                || cur.counterWindowMaxTicks() != last.counterWindowMaxTicks()
-                || cur.vulnerableMaxTicks() != last.vulnerableMaxTicks()
-                || cur.guardCooldownMaxTicks() != last.guardCooldownMaxTicks()
                 || cur.primedGradeOrdinal() != last.primedGradeOrdinal()
                 || cur.chainBonusCount() != last.chainBonusCount()
                 || cur.inputId() != last.inputId()

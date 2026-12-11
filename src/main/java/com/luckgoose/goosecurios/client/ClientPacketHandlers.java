@@ -35,10 +35,10 @@ public final class ClientPacketHandlers {
         }
     }
 
-    public static void handleNineCalamitiesCastBonus(long until, List<String> types, long version) {
+    public static void handleNineCalamitiesCastBonus(long until, int typeMask) {
         if (Minecraft.getInstance().player != null) {
             int prevLayers = NineCalamitiesEventHandler.getCastBonusLayerCount(Minecraft.getInstance().player);
-            NineCalamitiesEventHandler.syncCastBonus(Minecraft.getInstance().player, until, types, version);
+            NineCalamitiesEventHandler.syncCastBonus(Minecraft.getInstance().player, until, typeMask);
             int curLayers = NineCalamitiesEventHandler.getCastBonusLayerCount(Minecraft.getInstance().player);
             NineCalamitiesClientDisplay.notifyLocalResonanceUpdated(prevLayers, curLayers);
         }

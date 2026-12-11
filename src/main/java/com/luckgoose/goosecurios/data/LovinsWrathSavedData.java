@@ -80,9 +80,9 @@ public final class LovinsWrathSavedData extends SavedData {
         return ensureAndGetEntry(id).version;
     }
 
-    ViewSyncData buildSyncSnapshot(UUID id, long sinceVersion, boolean full) {
+    ViewSyncData buildSyncSnapshot(UUID id) {
         Entry entry = ensureAndGetEntry(id);
-        return new ViewSyncData(entry.version, entry.wrath, entry.completed, entry.buildSnapshot(sinceVersion, full));
+        return new ViewSyncData(entry.version, entry.wrath, entry.completed, entry.buildFullSnapshot());
     }
 
     int[] peekSummary(UUID id) {
@@ -139,7 +139,6 @@ public final class LovinsWrathSavedData extends SavedData {
                     entry.version++;
                 }
                 changed = true;
-                entry.targetVersions.put(target.key(), entry.version);
                 if (result.reward() > 0) {
                     claimed = true;
                     claimedReward = LovinsWrathMilestones.saturatingAdd(claimedReward, result.reward());
@@ -177,9 +176,8 @@ public final class LovinsWrathSavedData extends SavedData {
     }
 
     /** Only active targets and active thresholds are included in network snapshots. */
-    public CompoundTag snapshot(UUID id, long sinceVersion, boolean full) {
-        Entry entry = ensureAndGetEntry(id);
-        return entry.buildSnapshot(sinceVersion, full);
+    public CompoundTag snapshot(UUID id) {
+        return ensureAndGetEntry(id).buildFullSnapshot();
     }
 
     /** Changes completion flags rather than adding/subtracting an accumulated reward. */
@@ -229,7 +227,6 @@ public final class LovinsWrathSavedData extends SavedData {
                 }
                 changed = true;
                 entry.progress.put(target.key(), state);
-                entry.targetVersions.put(target.key(), entry.version);
             }
         }
         if (changed) {
@@ -247,7 +244,6 @@ public final class LovinsWrathSavedData extends SavedData {
 
     private static final class Entry {
         private CompoundTag progress = new CompoundTag();
-        private final Map<String, Long> targetVersions = new HashMap<>();
         private long version;
         private int wrath;
         private int completed;
@@ -295,36 +291,18 @@ public final class LovinsWrathSavedData extends SavedData {
             }
         }
 
-        private CompoundTag buildSnapshot(long sinceVersion, boolean full) {
+        private CompoundTag buildFullSnapshot() {
             CompoundTag result = new CompoundTag();
             if (progress.isEmpty()) {
-                return result;
-            }
-            if (!full) {
-                if (targetVersions.isEmpty()) {
-                    return result;
-                }
-                for (Map.Entry<String, Long> verEntry : targetVersions.entrySet()) {
-                    if (verEntry.getValue() <= sinceVersion) {
-                        continue;
-                    }
-                    String targetKey = verEntry.getKey();
-                    LovinsWrathConfig.GrowthTarget target = LovinsWrathConfig.growthTargetByKey(targetKey);
-                    if (target == null || !progress.contains(targetKey, Tag.TAG_COMPOUND)) {
-                        continue;
-                    }
-                    appendTargetSnapshot(result, target, targetKey);
-                }
                 return result;
             }
             List<LovinsWrathConfig.GrowthTarget> targets = LovinsWrathConfig.growthTargets();
             for (int t = 0, tn = targets.size(); t < tn; t++) {
                 LovinsWrathConfig.GrowthTarget target = targets.get(t);
                 String targetKey = target.key();
-                if (!progress.contains(targetKey, Tag.TAG_COMPOUND)) {
-                    continue;
+                if (progress.contains(targetKey, Tag.TAG_COMPOUND)) {
+                    appendTargetSnapshot(result, target, targetKey);
                 }
-                appendTargetSnapshot(result, target, targetKey);
             }
             return result;
         }

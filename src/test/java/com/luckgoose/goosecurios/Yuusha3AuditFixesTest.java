@@ -196,22 +196,14 @@ class Yuusha3AuditFixesTest {
             buf.release();
         }
 
-        // NineCalamitiesCastBonusSyncPacket 拒绝非法负数与超大 size
-        FriendlyByteBuf neg = new FriendlyByteBuf(Unpooled.buffer());
+        // NineCalamitiesCastBonusSyncPacket 位掩码精确往返编解码
+        FriendlyByteBuf maskBuf = new FriendlyByteBuf(Unpooled.buffer());
         try {
-            neg.writeLong(100L);
-            neg.writeVarInt(-1);
-            assertThrows(DecoderException.class, () -> NineCalamitiesCastBonusSyncPacket.decode(neg));
+            NineCalamitiesCastBonusSyncPacket expected = new NineCalamitiesCastBonusSyncPacket(250L, 0b10101);
+            NineCalamitiesCastBonusSyncPacket.encode(expected, maskBuf);
+            assertEquals(expected, NineCalamitiesCastBonusSyncPacket.decode(maskBuf));
         } finally {
-            neg.release();
-        }
-        FriendlyByteBuf huge = new FriendlyByteBuf(Unpooled.buffer());
-        try {
-            huge.writeLong(100L);
-            huge.writeVarInt(999);
-            assertThrows(DecoderException.class, () -> NineCalamitiesCastBonusSyncPacket.decode(huge));
-        } finally {
-            huge.release();
+            maskBuf.release();
         }
     }
 
