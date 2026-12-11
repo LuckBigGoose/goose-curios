@@ -205,7 +205,7 @@ public final class PlaybookSliceTearRenderer {
 
         try {
             if (oculus) {
-                PlaybookAlphaBufferSource own = PlaybookAlphaBufferSource.offscreen();
+                PlaybookAlphaBufferSource own = PlaybookAlphaBufferSource.mask();
                 PlaybookAlphaBufferSource.fillingScratch(true);
                 try {
                     singleRender.render(own);

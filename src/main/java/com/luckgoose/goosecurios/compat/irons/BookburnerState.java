@@ -105,10 +105,6 @@ public final class BookburnerState {
         final Map<String, CastSnapshot> lastSpellCastSnapshots = new ConcurrentHashMap<>();
         final Map<String, CarriedCooldown> pendingCarriedCooldowns = new ConcurrentHashMap<>();
 
-        public void recordSpellLevel(String spellId, int spellLevel) {
-            recordSpellCast(spellId, spellLevel, 1.0D);
-        }
-
         public void recordSpellCast(String spellId, int spellLevel, double castTimeReduction) {
             if (spellId != null && !spellId.isEmpty()) {
                 double safeCdr = Double.isFinite(castTimeReduction) ? castTimeReduction : 1.0D;
@@ -118,11 +114,6 @@ public final class BookburnerState {
 
         public CastSnapshot getRecordedCastSnapshot(String spellId) {
             return spellId == null ? null : lastSpellCastSnapshots.get(spellId);
-        }
-
-        public int getRecordedSpellLevel(String spellId) {
-            CastSnapshot snapshot = getRecordedCastSnapshot(spellId);
-            return snapshot != null ? snapshot.spellLevel() : 1;
         }
 
         public void recordCarriedCooldown(String spellId, int remainingTicks, long gameTime) {

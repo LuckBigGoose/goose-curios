@@ -151,12 +151,6 @@ public final class PlaybookFxOverlay {
         inWorld = false;
     }
 
-    public static void refreshWorldDepth() {
-        if (isOpen()) {
-            copyWorldDepth();
-        }
-    }
-
     public static void clear() {
         DEFERRED.clear();
         pending = false;

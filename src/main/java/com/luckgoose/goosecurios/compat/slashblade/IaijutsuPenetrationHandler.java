@@ -611,7 +611,7 @@ public final class IaijutsuPenetrationHandler {
         if (typeId == null) {
             return false;
         }
-        if (typeId.getPath().contains("dummy") || typeId.getPath().toLowerCase(Locale.ROOT).contains("dummy")) {
+        if (typeId.getPath().contains("dummy")) {
             return true;
         }
         return matchesPenetrationBlacklist(typeId, policy);
@@ -632,36 +632,9 @@ public final class IaijutsuPenetrationHandler {
     }
 
     private static int getServerPlayerSpawnInvulnerableTime(ServerPlayer sp) {
-        if (sp instanceof IaijutsuServerPlayerAccessor accessor) {
-            return accessor.goose_curios$getSpawnInvulnerableTime();
-        }
-        if (!spawnInvulFieldLookedUp) {
-            spawnInvulFieldLookedUp = true;
-            Field f = null;
-            try {
-                f = ServerPlayer.class.getDeclaredField("spawnInvulnerableTime");
-            } catch (NoSuchFieldException ignored) {
-                try {
-                    f = ServerPlayer.class.getDeclaredField("f_8921_");
-                } catch (NoSuchFieldException ignored2) {
-                }
-            }
-            if (f != null) {
-                try {
-                    f.setAccessible(true);
-                    spawnInvulField = f;
-                } catch (Throwable ignored) {
-                }
-            }
-        }
-        Field f = spawnInvulField;
-        if (f != null) {
-            try {
-                return f.getInt(sp);
-            } catch (Throwable ignored) {
-            }
-        }
-        return 0;
+        return sp instanceof IaijutsuServerPlayerAccessor accessor
+                ? accessor.goose_curios$getSpawnInvulnerableTime()
+                : 0;
     }
 
     @Nullable

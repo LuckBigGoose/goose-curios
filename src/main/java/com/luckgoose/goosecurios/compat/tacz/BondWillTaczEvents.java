@@ -666,8 +666,9 @@ public class BondWillTaczEvents {
         return mask;
     }
 
-    /** 统计玩家装备的邦德的意志数量 */
     private static int countEquipped(ServerPlayer player) {
-        return com.luckgoose.goosecurios.util.CuriosUtils.countEquippedCurios(player, ModItems.BOND_WILL.get());
+        return CuriosApi.getCuriosInventory(player)
+                .map(handler -> handler.findCurios(ModItems.BOND_WILL.get()).size())
+                .orElse(0);
     }
 }

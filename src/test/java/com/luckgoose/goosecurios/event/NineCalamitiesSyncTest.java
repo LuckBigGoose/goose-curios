@@ -209,7 +209,6 @@ class NineCalamitiesSyncTest {
             assertEquals(0.35D, NineCalamitiesEventHandler.getBaseBonusForCount(2, synced), 1.0E-6D);
             // 施法共振移除快捷栏魔杖数乘区：每层固定为 castBonusPerLayerPercent%，与魔杖数无关
             assertEquals(0.03D, NineCalamitiesEventHandler.getSingleCastLayerBonus(synced), 1.0E-6D);
-            assertEquals(0.03D, NineCalamitiesEventHandler.getSingleCastLayerBonusForCount(2, synced), 1.0E-6D);
             assertEquals(0.05D, NineCalamitiesEventHandler.getSingleCastLayerBonus(NineCalamitiesConfig.Params.defaults()), 1.0E-6D);
             assertEquals(0L, NineCalamitiesEventHandler.getCastBonusRemainingTicks(clientPlayer));
             assertTrue(tag.isEmpty());

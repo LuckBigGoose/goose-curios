@@ -647,51 +647,6 @@ public final class NineCalamitiesFloatingWandRenderer {
         return norm * maxSpread;
     }
 
-    private static Vec3 computeSmoothRelativeOffset(
-            float bodyYawDeg,
-            boolean crouching,
-            float continuousIndex,
-            float continuousTotal,
-            float animTimeSec,
-            float chantProgress,
-            float recoilProgress,
-            Vec3 lookDir
-    ) {
-        double yawRad = Math.toRadians(bodyYawDeg);
-        Vec3 forward = new Vec3(-Math.sin(yawRad), 0.0D, Math.cos(yawRad));
-        Vec3 back = new Vec3(Math.sin(yawRad), 0.0D, -Math.cos(yawRad));
-        Vec3 right = new Vec3(-Math.cos(yawRad), 0.0D, -Math.sin(yawRad));
-
-        float safeTotal = Math.max(1.0F, continuousTotal);
-        float fanAngleDeg;
-        if (safeTotal <= 1.05F) {
-            fanAngleDeg = 0.0F;
-        } else {
-            float maxSpread = Math.min(74.0F, 20.0F * (safeTotal - 1.0F));
-            float norm = Mth.clamp((2.0F * continuousIndex / (safeTotal - 1.0F)) - 1.0F, -1.0F, 1.0F);
-            fanAngleDeg = norm * maxSpread;
-        }
-        double angleRad = Math.toRadians(fanAngleDeg);
-
-        double arcRadius = 0.72D + 0.038D * Math.min(NineCalamitiesFormationMath.MAX_FLOATING_SLOTS, safeTotal) + 0.14D * chantProgress;
-        double backDist = 0.78D - 0.20D * (1.0D - Math.cos(angleRad)) - 0.14D * chantProgress;
-        double baseY = crouching ? 1.04D : 1.32D;
-
-        double lateral = Math.sin(angleRad) * arcRadius;
-        double vertical = Math.cos(angleRad) * (arcRadius * 0.58D) - 0.06D;
-        double bobAmp = 0.052D * (1.0D - 0.45D * chantProgress);
-        double bobY = Math.sin(animTimeSec * 2.7D + continuousIndex * 1.05D) * bobAmp;
-
-        Vec3 aim = lookDir.lengthSqr() > 1.0E-5D ? lookDir.normalize() : forward;
-        double thrust = Math.sin(Mth.clamp(recoilProgress, 0.0F, 1.0F) * Math.PI) * 0.34D;
-
-        return new Vec3(
-                back.x * backDist + right.x * lateral + aim.x * thrust,
-                baseY + vertical + bobY + aim.y * thrust,
-                back.z * backDist + right.z * lateral + aim.z * thrust
-        );
-    }
-
     private static int countPresent(PlayerFloatingState state) {
         int count = 0;
         for (WandAnimSlot slot : state.slots.values()) {

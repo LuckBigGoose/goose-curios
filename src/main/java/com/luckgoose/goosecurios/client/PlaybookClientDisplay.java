@@ -116,10 +116,6 @@ public final class PlaybookClientDisplay {
         }
     }
 
-    public static int getSettingsMask() {
-        return settingsMask;
-    }
-
     public static boolean isHudEnabled() {
         return GooseClientConfig.playbookHudEnabled()
                 && PlaybookSettings.isHudDisplayEnabled(settingsMask);

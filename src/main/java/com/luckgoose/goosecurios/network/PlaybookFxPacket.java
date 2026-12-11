@@ -22,25 +22,9 @@ public record PlaybookFxPacket(
         int extraData,
         int actorEntityId
 ) {
-
-    public PlaybookFxPacket(Kind kind, double x, double y, double z, int rgbColor, int tierOrdinal) {
-        this(kind, x, y, z, rgbColor, tierOrdinal, -1, 0, -1);
-    }
-
-    public PlaybookFxPacket(Kind kind, double x, double y, double z, int rgbColor, int tierOrdinal, int targetEntityId) {
-        this(kind, x, y, z, rgbColor, tierOrdinal, targetEntityId, 0, -1);
-    }
-
-    public PlaybookFxPacket(Kind kind, double x, double y, double z, int rgbColor, int tierOrdinal,
-                            int targetEntityId, int extraData) {
-        this(kind, x, y, z, rgbColor, tierOrdinal, targetEntityId, extraData, -1);
-    }
-
     public enum Kind {
-        VARIATION_SPARK,
         SPOTLIGHT_ECHO,
         GRAND_FINALE,
-        FATIGUE_BUZZ,
         FINALE_MASK_FLIP,
         FINALE_RETRACT;
         static final Kind[] VALUES = values();

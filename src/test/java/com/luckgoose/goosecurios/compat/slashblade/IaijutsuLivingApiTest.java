@@ -194,8 +194,8 @@ class IaijutsuLivingApiTest {
         when(maid.getCapability(any())).thenReturn(net.minecraftforge.common.util.LazyOptional.empty());
         when(maid.getCapability(any(), any())).thenReturn(net.minecraftforge.common.util.LazyOptional.empty());
 
-        // 1. requireCurio = true (default 3-arg & explicit 4-arg) rejects a maid without Curios slots
-        assertFalse(IaijutsuLivingApi.syncExternalWearer(maid, true, true));
+        // 1. requireCurio = true rejects a maid without Curios slots
+        assertFalse(IaijutsuLivingApi.syncExternalWearer(maid, true, true, true));
         assertFalse(IaijutsuLivingApi.isExternalWearerActive(maid));
 
         // 2. requireCurio = false activates cleanly without Curios slots and defaults settings mask

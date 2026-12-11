@@ -78,19 +78,6 @@ public class BondWillClientDisplay {
     private static String cachedCooldownText = "";
     private static final Component READY_COMPONENT = Component.translatable("hud.goose_curios.bond_will.ready");
 
-    public static void set(float value, float valueBonus, float valueMaxBonus, boolean valueActive) {
-        set(value, valueBonus, valueMaxBonus, valueActive, valueActive, 0);
-    }
-
-    public static void set(float value, float valueBonus, float valueMaxBonus, boolean valueActive, boolean valueEquipped, int valueCooldownTicks) {
-        set(value, valueBonus, valueMaxBonus, valueActive, valueEquipped, valueCooldownTicks, false, 0.0F, BondWillSettings.DEFAULT_MASK);
-    }
-
-    public static void set(float value, float valueBonus, float valueMaxBonus, boolean valueActive, boolean valueEquipped, int valueCooldownTicks, boolean valueTimeStopActive, float valueTimeStopCountdownProgress, CompoundTag settings) {
-        set(value, valueBonus, valueMaxBonus, valueActive, valueEquipped, valueCooldownTicks,
-                valueTimeStopActive, valueTimeStopCountdownProgress, BondWillSettings.maskOf(settings));
-    }
-
     public static void set(float value, float valueBonus, float valueMaxBonus, boolean valueActive, boolean valueEquipped, int valueCooldownTicks, boolean valueTimeStopActive, float valueTimeStopCountdownProgress, int settingsMask) {
         progress = Math.max(0.0F, Math.min(1.0F, value));
         bonus = Math.max(0.0F, valueBonus);
@@ -263,7 +250,7 @@ public class BondWillClientDisplay {
     }
 
     private static void renderStatus(RenderGuiEvent.Post event, Minecraft minecraft) {
-        if (!equipped || !TaczClientCompat.mainhandHoldGun(minecraft.player)) {
+        if (!equipped || !com.tacz.guns.api.item.IGun.mainhandHoldGun(minecraft.player)) {
             return;
         }
         GuiGraphics graphics = event.getGuiGraphics();

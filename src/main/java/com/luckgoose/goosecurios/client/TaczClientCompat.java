@@ -9,20 +9,12 @@ import com.tacz.guns.client.sound.SoundPlayManager;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.item.ItemStack;
-import net.minecraftforge.client.event.RenderLevelStageEvent;
 
 import java.util.Map;
 
 final class TaczClientCompat {
 
     private TaczClientCompat() {
-    }
-
-    static boolean mainhandHoldGun(LivingEntity entity) {
-        if (entity == null) {
-            return false;
-        }
-        return IGun.mainhandHoldGun(entity);
     }
 
     static void snapReloadAnimation(LivingEntity entity) {
@@ -72,18 +64,6 @@ final class TaczClientCompat {
             SoundPlayManager.stopPlayGunSound();
         } catch (Throwable ignored) {
         }
-    }
-
-    static void renderHeadshot(RenderLevelStageEvent event) {
-        BondWillHeadshotRenderer.render(event);
-    }
-
-    static void clearHeadshotCache() {
-        BondWillHeadshotRenderer.clear();
-    }
-
-    static boolean isGun(ItemStack stack) {
-        return stack.getItem() instanceof IGun;
     }
 
     static ItemStack representativeGun(ItemStack item) {

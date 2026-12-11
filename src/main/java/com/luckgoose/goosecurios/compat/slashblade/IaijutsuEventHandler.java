@@ -1114,17 +1114,17 @@ public class IaijutsuEventHandler {
         return wasHoldingStance;
     }
 
-    static IaijutsuLivingApi.CounterTriggerResult handleLivingCounterTrigger(
+    static boolean handleLivingCounterTrigger(
             LivingEntity wearer,
             long inputId,
             @Nullable Entity preferredTarget,
             @Nullable BiFunction<LivingEntity, Boolean, String> customSaLauncher) {
         if (wearer == null || wearer.level().isClientSide() || !wearer.isAlive()) {
-            return IaijutsuLivingApi.CounterTriggerResult.NONE;
+            return false;
         }
         UUID uuid = wearer.getUUID();
         if (!IaijutsuIroncladState.isEquipped(uuid)) {
-            return IaijutsuLivingApi.CounterTriggerResult.NONE;
+            return false;
         }
         ItemStack mainHand = wearer.getMainHandItem();
         boolean holdingBlade = SlashBladeCompat.isSlashBlade(mainHand);
@@ -1133,7 +1133,7 @@ public class IaijutsuEventHandler {
         if (!holdingBlade || data.phase() != IaijutsuIroncladState.Phase.COUNTER_READY) {
             data.setActiveInputId(inputId);
             syncToClientIfPlayer(wearer, holdingBlade, data, params, true);
-            return IaijutsuLivingApi.CounterTriggerResult.NONE;
+            return false;
         }
 
         Entity fallbackTarget = preferredTarget != null && preferredTarget.isAlive()
@@ -1145,15 +1145,14 @@ public class IaijutsuEventHandler {
                 IaijutsuIroncladState.triggerLeftClickCounter(data, inputId, params);
         if (!leftOut.triggered()) {
             syncToClientIfPlayer(wearer, true, data, params, true);
-            return IaijutsuLivingApi.CounterTriggerResult.NONE;
+            return false;
         }
 
         String saCombo = SlashBladeCompat.triggerCounterSlashArt(
                 wearer, leftOut.perfectSaFreeAndCrit(), fallbackTarget, customSaLauncher);
-        IaijutsuLivingApi.CounterTriggerResult result;
-        if (saCombo.isEmpty()) {
+        boolean triggered = !saCombo.isEmpty();
+        if (!triggered) {
             IaijutsuIroncladState.rollbackTriggeredSa(data, snapshot);
-            result = IaijutsuLivingApi.CounterTriggerResult.NONE;
         } else {
             if (wasHoldingStance) {
                 sendToTrackingAndOptionalSelf(wearer, IaijutsuFxPacket.guardStance(wearer.getId(), false));
@@ -1173,20 +1172,10 @@ public class IaijutsuEventHandler {
             }
             sendToTrackingAndOptionalSelf(wearer,
                     IaijutsuFxPacket.syncMotion(wearer.getId(), saCombo, (float) leftOut.saSpeedBonus()));
-            result = new IaijutsuLivingApi.CounterTriggerResult(
-                    true,
-                    leftOut.grade(),
-                    leftOut.consumedStacks(),
-                    leftOut.chainBonusCount(),
-                    leftOut.multiplier(),
-                    leftOut.perfectSaFreeAndCrit(),
-                    (float) leftOut.saSpeedBonus(),
-                    saCombo
-            );
         }
         updateMovementModifiers(wearer, true, data, params);
         syncToClientIfPlayer(wearer, true, data, params, true);
-        return result;
+        return triggered;
     }
 
     static void handleLivingGuardInput(LivingEntity wearer,

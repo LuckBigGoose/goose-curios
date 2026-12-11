@@ -23,10 +23,6 @@ public class GooseClientConfig {
     public static final ForgeConfigSpec.BooleanValue IAIJUTSU_IMPACT_SHADER_ENABLED;
     public static final ForgeConfigSpec.DoubleValue IAIJUTSU_CAMERA_MOTION_STRENGTH;
     public static final ForgeConfigSpec.BooleanValue BOOKBURNER_VFX_ENABLED;
-    public static final ForgeConfigSpec.BooleanValue UNDERTAKER_HUD_ENABLED;
-    public static final ForgeConfigSpec.BooleanValue UNDERTAKER_VFX_ENABLED;
-    public static final ForgeConfigSpec.BooleanValue RECEIVER_HUD_ENABLED;
-    public static final ForgeConfigSpec.BooleanValue RECEIVER_VFX_ENABLED;
     public static final ForgeConfigSpec.BooleanValue PLAYBOOK_HUD_ENABLED;
     public static final ForgeConfigSpec.BooleanValue PLAYBOOK_VFX_ENABLED;
     public static final ForgeConfigSpec.IntValue PLAYBOOK_HUD_Y_OFFSET;
@@ -56,14 +52,6 @@ public class GooseClientConfig {
         builder.push("bookburner_tongue_stud");
         BOOKBURNER_VFX_ENABLED = builder.define("vfx_enabled", true);
         builder.pop();
-        builder.push("undertaker_lantern");
-        UNDERTAKER_HUD_ENABLED = builder.define("hud_enabled", true);
-        UNDERTAKER_VFX_ENABLED = builder.define("vfx_enabled", true);
-        builder.pop();
-        builder.push("gun_witchs_receiver");
-        RECEIVER_HUD_ENABLED = builder.define("hud_enabled", true);
-        RECEIVER_VFX_ENABLED = builder.define("vfx_enabled", true);
-        builder.pop();
         builder.push("thousand_masks_playbook");
         PLAYBOOK_HUD_ENABLED = builder.define("hud_enabled", true);
         PLAYBOOK_VFX_ENABLED = builder.define("vfx_enabled", true);
@@ -85,10 +73,6 @@ public class GooseClientConfig {
     private static volatile boolean cachedIaijutsuImpactShaderEnabled = true;
     private static volatile double cachedIaijutsuCameraMotionStrength = 1.0D;
     private static volatile boolean cachedBookburnerVfxEnabled = true;
-    private static volatile boolean cachedUndertakerHudEnabled = true;
-    private static volatile boolean cachedUndertakerVfxEnabled = true;
-    private static volatile boolean cachedReceiverHudEnabled = true;
-    private static volatile boolean cachedReceiverVfxEnabled = true;
     private static volatile boolean cachedPlaybookHudEnabled = true;
     private static volatile boolean cachedPlaybookVfxEnabled = true;
     private static volatile int cachedPlaybookHudYOffset = 0;
@@ -110,10 +94,6 @@ public class GooseClientConfig {
         cachedIaijutsuImpactShaderEnabled = IAIJUTSU_IMPACT_SHADER_ENABLED.get();
         cachedIaijutsuCameraMotionStrength = IAIJUTSU_CAMERA_MOTION_STRENGTH.get();
         cachedBookburnerVfxEnabled = BOOKBURNER_VFX_ENABLED.get();
-        cachedUndertakerHudEnabled = UNDERTAKER_HUD_ENABLED.get();
-        cachedUndertakerVfxEnabled = UNDERTAKER_VFX_ENABLED.get();
-        cachedReceiverHudEnabled = RECEIVER_HUD_ENABLED.get();
-        cachedReceiverVfxEnabled = RECEIVER_VFX_ENABLED.get();
         cachedPlaybookHudEnabled = PLAYBOOK_HUD_ENABLED.get();
         cachedPlaybookVfxEnabled = PLAYBOOK_VFX_ENABLED.get();
         cachedPlaybookHudYOffset = PLAYBOOK_HUD_Y_OFFSET.get();
@@ -132,10 +112,6 @@ public class GooseClientConfig {
         cachedIaijutsuImpactShaderEnabled = true;
         cachedIaijutsuCameraMotionStrength = 1.0D;
         cachedBookburnerVfxEnabled = true;
-        cachedUndertakerHudEnabled = true;
-        cachedUndertakerVfxEnabled = true;
-        cachedReceiverHudEnabled = true;
-        cachedReceiverVfxEnabled = true;
         cachedPlaybookHudEnabled = true;
         cachedPlaybookVfxEnabled = true;
         cachedPlaybookHudYOffset = 0;
@@ -153,10 +129,6 @@ public class GooseClientConfig {
     public static boolean iaijutsuImpactShaderEnabled() { return cachedIaijutsuImpactShaderEnabled; }
     public static double iaijutsuCameraMotionStrength() { return cachedIaijutsuCameraMotionStrength; }
     public static boolean bookburnerVfxEnabled() { return cachedBookburnerVfxEnabled; }
-    public static boolean undertakerHudEnabled() { return cachedUndertakerHudEnabled; }
-    public static boolean undertakerVfxEnabled() { return cachedUndertakerVfxEnabled; }
-    public static boolean receiverHudEnabled() { return cachedReceiverHudEnabled; }
-    public static boolean receiverVfxEnabled() { return cachedReceiverVfxEnabled; }
     public static boolean playbookHudEnabled() { return cachedPlaybookHudEnabled; }
     public static boolean playbookVfxEnabled() { return cachedPlaybookVfxEnabled; }
     public static int playbookHudYOffset() { return cachedPlaybookHudYOffset; }

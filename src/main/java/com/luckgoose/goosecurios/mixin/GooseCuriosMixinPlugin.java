@@ -31,23 +31,9 @@ public class GooseCuriosMixinPlugin implements IMixinConfigPlugin {
         if (mixinClassName.contains(".irons.")) {
             return hasModAndTargetClass("irons_spellbooks", targetClassName);
         }
-        // 葬仪师的提灯（.malum.）与枪巫的机匣（GoetySpellTargetingMixin / GoetyMobUtilMixin）暂未完成，功能 Mixin 先注释停用
-        if (mixinClassName.contains(".malum.")) {
-            return false;
-            /*
-            if (mixinClassName.endsWith("MalumIronsSpellsCompatMixin")) {
-                LoadingModList modList = FMLLoader.getLoadingModList();
-                return modList != null
-                        && modList.getModFileById("malum") != null
-                        && modList.getModFileById("irons_spellbooks") != null;
-            }
-            LoadingModList modList = FMLLoader.getLoadingModList();
-            return modList != null && modList.getModFileById("malum") != null;
-            */
-        }
-        if (mixinClassName.endsWith(".GoetySpellTargetingMixin")
-                || mixinClassName.endsWith(".GoetyMobUtilMixin")) {
-            return false;
+        if (mixinClassName.endsWith("MalumIronsSpellsCompatMixin")) {
+            return hasModAndTargetClass("malum", targetClassName)
+                    && hasModAndTargetClass("irons_spellbooks", "io.redspace.ironsspellbooks.api.magic.MagicData");
         }
         if (mixinClassName.contains(".goety.")) {
             return hasModAndTargetClass("goety", targetClassName);
@@ -65,9 +51,6 @@ public class GooseCuriosMixinPlugin implements IMixinConfigPlugin {
         }
         if (mixinClassName.contains(".slashblade.")) {
             return hasModAndTargetClass("slashblade", targetClassName);
-        }
-        if (mixinClassName.contains(".tacz.")) {
-            return hasModAndTargetClass("tacz", targetClassName);
         }
         if (mixinClassName.contains(".belatedgift.")) {
             return hasModAndTargetClass("slashblade",

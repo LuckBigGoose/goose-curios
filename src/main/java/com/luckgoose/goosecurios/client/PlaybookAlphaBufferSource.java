@@ -59,19 +59,11 @@ public final class PlaybookAlphaBufferSource implements MultiBufferSource {
         this.offscreen = offscreen;
     }
 
-    public static PlaybookAlphaBufferSource tinted(float r, float g, float b, float alpha) {
-        return new PlaybookAlphaBufferSource(r, g, b, alpha, false);
-    }
-
     public static PlaybookAlphaBufferSource plain(float alpha) {
         return new PlaybookAlphaBufferSource(1.0F, 1.0F, 1.0F, alpha, false);
     }
 
     public static PlaybookAlphaBufferSource mask() {
-        return new PlaybookAlphaBufferSource(1.0F, 1.0F, 1.0F, 1.0F, true);
-    }
-
-    public static PlaybookAlphaBufferSource offscreen() {
         return new PlaybookAlphaBufferSource(1.0F, 1.0F, 1.0F, 1.0F, true);
     }
 

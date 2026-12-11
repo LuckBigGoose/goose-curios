@@ -50,7 +50,6 @@ class TaczClientCompatTest {
             api.when(() -> TimelessAPI.getCommonGunIndex(id)).thenReturn(Optional.of(commonIndex));
             manager.when(() -> GunItemManager.getGunItemRegistryObject("modern_kinetic")).thenReturn(registered);
             builders.when(GunItemBuilder::create).thenReturn(builder);
-            assertTrue(TaczClientCompat.isGun(bare));
             assertSame(preview, TaczClientCompat.representativeGun(bare));
             verify(builder).setId(id);
             api.when(() -> TimelessAPI.getCommonGunIndex(id)).thenReturn(Optional.empty());

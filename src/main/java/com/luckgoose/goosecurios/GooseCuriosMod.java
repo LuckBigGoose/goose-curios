@@ -17,7 +17,6 @@ import com.luckgoose.goosecurios.config.IaijutsuIroncladConfig;
 import com.luckgoose.goosecurios.config.LovinsWrathConfig;
 import com.luckgoose.goosecurios.config.NineCalamitiesConfig;
 import com.luckgoose.goosecurios.config.ThousandMasksConfig;
-import com.luckgoose.goosecurios.event.GoetyEventBridge;
 import com.luckgoose.goosecurios.event.LovinsWrathEventHandler;
 import com.luckgoose.goosecurios.event.NineCalamitiesEventHandler;
 import com.luckgoose.goosecurios.util.CurioPresenceIndex;
@@ -101,9 +100,7 @@ public class GooseCuriosMod {
 
     private void registerEventHandlers() {
         MinecraftForge.EVENT_BUS.register(new CurioPresenceIndex.Events());
-        NineCalamitiesEventHandler nineCalamitiesEventHandler = new NineCalamitiesEventHandler();
-        MinecraftForge.EVENT_BUS.register(nineCalamitiesEventHandler);
-        GoetyEventBridge.register(nineCalamitiesEventHandler);
+        MinecraftForge.EVENT_BUS.register(new NineCalamitiesEventHandler());
 
         MinecraftForge.EVENT_BUS.register(new CyberPsychosisTaczEvents());
         MinecraftForge.EVENT_BUS.register(new BondWillTaczEvents());

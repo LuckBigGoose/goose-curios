@@ -1039,6 +1039,7 @@ public class NineCalamitiesEventHandler {
      * 
      * @param event 施法事件
      */
+    @SubscribeEvent
     public void handleCastMagic(CastMagicEvent event) {
         if (!(event.getEntity() instanceof Player player)) {
             return;
@@ -1053,6 +1054,7 @@ public class NineCalamitiesEventHandler {
      * 
      * @param event 持续施法事件
      */
+    @SubscribeEvent
     public void handleCastingMagic(CastingMagicEvent event) {
         ISpell spell = event.getSpell();
         if (!(spell instanceof IChargingSpell charging)) {
@@ -1299,28 +1301,6 @@ public class NineCalamitiesEventHandler {
         return count;
     }
 
-    /**
-     * 获取基础伤害加成
-     * 
-     * <p>基础加成 = Σ(第i个魔杖加成)，其中每个魔杖加成会递减
-     * 
-     * @param player 玩家
-     * @return 基础加成百分比（例如0.2表示20%）
-     */
-    public static double getBaseBonus(Player player) {
-        NineCalamitiesConfig.Params params = paramsFor(player);
-        int count = getWandTypeCount(player, params);
-        return getBaseBonusForCount(count, params);
-    }
-
-    /**
-     * 根据魔杖数量计算基础加成
-     * 
-     * <p>使用递减公式：第i个魔杖加成 = max(首个加成 - 递减 × i, 最小加成)
-     * 
-     * @param count 魔杖数量
-     * @return 基础加成百分比
-     */
     public static double getBaseBonusForCount(int count) {
         return getBaseBonusForCount(count, NineCalamitiesConfig.Params.fromConfig());
     }
@@ -1330,38 +1310,12 @@ public class NineCalamitiesEventHandler {
         double decay = params.bonusDecayPerWandPercent() / 100.0D;
         double min = params.minWandBonusPercent() / 100.0D;
         double total = 0.0D;
-        
         for (int i = 0; i < count; i++) {
             total += Math.max(first - decay * i, min);
         }
         return total;
     }
 
-    /**
-     * 获取施法加成
-     * 
-     * <p>施法加成 = 单层加成（默认 5%）× 施法层数
-     * <p>施法层数 = 已施放的不同流派数量
-     * 
-     * @param player 玩家
-     * @return 施法加成百分比
-     */
-    public static double getCastBonus(Player player) {
-        if (getCastBonusRemainingTicks(player) <= 0L) {
-            return 0.0D;
-        }
-        NineCalamitiesConfig.Params params = paramsFor(player);
-        return getSingleCastLayerBonus(params) * readCastBonusTypesRaw(player).size();
-    }
-
-    /**
-     * 获取单层施法加成
-     * 
-     * <p>单层加成 = 单层施法共振百分比（不再乘以快捷栏魔杖数）
-     * 
-     * @param player 玩家
-     * @return 单层施法加成百分比
-     */
     public static double getSingleCastLayerBonus(Player player) {
         return getSingleCastLayerBonus(paramsFor(player));
     }
@@ -1370,28 +1324,6 @@ public class NineCalamitiesEventHandler {
         return params.castBonusPerLayerPercent() / 100.0D;
     }
 
-    public static double getSingleCastLayerBonusForCount(int wandCount, NineCalamitiesConfig.Params params) {
-        return getSingleCastLayerBonus(params);
-    }
-
-    /**
-     * 获取当前激活的施法共振流派列表（只读副本，供 HUD 按流派色渲染叠层宝石）。
-     */
-    public static List<String> getActiveCastBonusTypes(Player player) {
-        if (player == null) {
-            return List.of();
-        }
-        return readCastBonusTypesRaw(player);
-    }
-
-    /**
-     * 获取施法加成层数
-     * 
-     * <p>层数 = 已施放的不同流派数量（最多等于魔杖种类数）
-     * 
-     * @param player 玩家
-     * @return 施法加成层数
-     */
     public static int getCastBonusLayerCount(Player player) {
         if (getCastBonusRemainingTicks(player) <= 0L) {
             return 0;
@@ -1399,19 +1331,10 @@ public class NineCalamitiesEventHandler {
         return readCastBonusTypesRaw(player).size();
     }
 
-    /** 调用方已确认剩余时间 > 0 时直接读取激活层数，避免重复检查并修改 NBT。 */
     public static int getActiveCastBonusLayerCount(Player player) {
         return readCastBonusTypesRaw(player).size();
     }
 
-    /**
-     * 获取施法加成剩余时间
-     * 
-     * <p>如果已过期则自动清理NBT数据
-     * 
-     * @param player 玩家
-     * @return 剩余游戏刻数
-     */
     public static long getCastBonusRemainingTicks(Player player) {
         long remainingTicks = player.getPersistentData().getLong(CAST_BONUS_UNTIL) - player.level().getGameTime();
         if (remainingTicks <= 0L) {
@@ -1419,22 +1342,6 @@ public class NineCalamitiesEventHandler {
             return 0L;
         }
         return remainingTicks;
-    }
-
-    /**
-     * 获取总加成：基础加成 + 施法加成
-     * 
-     * @param player 玩家
-     * @return 总加成百分比
-     */
-    public static double getTotalBonus(Player player) {
-        NineCalamitiesConfig.Params params = paramsFor(player);
-        int wandCount = getWandTypeCount(player, params);
-        double base = getBaseBonusForCount(wandCount, params);
-        if (getCastBonusRemainingTicks(player) <= 0L) {
-            return base;
-        }
-        return base + getSingleCastLayerBonus(params) * readCastBonusTypesRaw(player).size();
     }
 
     // ==================== 匹配逻辑 ====================

@@ -1654,7 +1654,7 @@ class IaijutsuIroncladTest {
         assertEquals(5, IaijutsuLivingApi.StateSnapshot.INACTIVE.maxStacks());
         assertEquals(6, IaijutsuLivingApi.StateSnapshot.INACTIVE.perfectWindowTicks());
         assertEquals(11, IaijutsuLivingApi.StateSnapshot.INACTIVE.preciseWindowTicks());
-        assertEquals(3, IaijutsuLivingApi.getEffectiveAutoPressureCap());
+        assertEquals(3, IaijutsuLivingApi.StateSnapshot.INACTIVE.autoPressureCap());
         IaijutsuPenetrationHandler.PenetrationPolicy defaultPolicy = IaijutsuPenetrationHandler.PenetrationPolicy.defaults();
         PlayerData maidData = new PlayerData();
         maidData.pressure = 0.0D;

@@ -16,19 +16,11 @@ class BondWillImpactPacketTest {
             BondWillImpactPacket.encode(packet, buffer);
 
             BondWillImpactPacket decoded = BondWillImpactPacket.decode(buffer);
-            assertEquals(42, decoded.getEntityId());
-            assertEquals(7, decoded.getShooterEntityId());
-            assertEquals(0.98F, decoded.getProgress(), 1.0E-6F);
+            assertEquals(42, decoded.entityId());
+            assertEquals(7, decoded.shooterEntityId());
+            assertEquals(0.98F, decoded.progress(), 1.0E-6F);
         } finally {
             buffer.release();
         }
-    }
-
-    @Test
-    void legacyTwoArgConstructorDefaultsShooterIdToMinusOne() {
-        BondWillImpactPacket packet = new BondWillImpactPacket(19, 1.0F);
-        assertEquals(19, packet.getEntityId());
-        assertEquals(-1, packet.getShooterEntityId());
-        assertEquals(1.0F, packet.getProgress(), 1.0E-6F);
     }
 }

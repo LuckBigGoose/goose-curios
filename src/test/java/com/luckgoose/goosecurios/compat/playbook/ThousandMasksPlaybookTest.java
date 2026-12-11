@@ -288,9 +288,6 @@ class ThousandMasksPlaybookTest {
                 PlaybookSettings.DEFAULT_MASK, true, 95);
         PlaybookFxPacket fx = new PlaybookFxPacket(PlaybookFxPacket.Kind.FINALE_MASK_FLIP,
                 12.5D, 65.0D, -8.25D, 0x4DC8FF, CombatStyle.SLASHBLADE.ordinal(), 42, 3, 77);
-        PlaybookFxPacket legacyFx = new PlaybookFxPacket(PlaybookFxPacket.Kind.SPOTLIGHT_ECHO,
-                1.0D, 2.0D, 3.0D, 0xFFE680, Tier.S.ordinal(), 42, 0);
-        assertEquals(-1, legacyFx.actorEntityId());
         CurioConfigSyncPacket cfgSync = new CurioConfigSyncPacket(
                 IaijutsuIroncladState.Params.defaults(), Params.defaults());
 
@@ -303,9 +300,6 @@ class ThousandMasksPlaybookTest {
             PlaybookFxPacket decodedFx = PlaybookFxPacket.decode(buf);
             assertEquals(fx, decodedFx);
             assertEquals(77, decodedFx.actorEntityId());
-
-            PlaybookFxPacket.encode(legacyFx, buf);
-            assertEquals(legacyFx, PlaybookFxPacket.decode(buf));
 
             CurioConfigSyncPacket.encode(cfgSync, buf);
             assertEquals(cfgSync, CurioConfigSyncPacket.decode(buf));

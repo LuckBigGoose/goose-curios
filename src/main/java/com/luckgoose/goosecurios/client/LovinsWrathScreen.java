@@ -598,7 +598,7 @@ public final class LovinsWrathScreen extends Screen {
             ItemStack icon = !tag && id != null
                     ? BuiltInRegistries.ITEM.getOptional(id).map(ItemStack::new).orElse(ItemStack.EMPTY)
                     : ItemStack.EMPTY;
-            boolean gun = !icon.isEmpty() && ModList.get().isLoaded("tacz") && TaczClientCompat.isGun(icon);
+            boolean gun = !icon.isEmpty() && icon.getItem() instanceof com.tacz.guns.api.item.IGun;
             Component label = gun ? Component.translatable(PREFIX + "tacz_guns")
                     : icon.isEmpty() ? Component.literal(value) : icon.getHoverName();
             Component detail = Component.literal(value);

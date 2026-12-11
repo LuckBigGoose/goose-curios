@@ -266,10 +266,6 @@ public final class PlaybookSingularityRenderer {
     private PlaybookSingularityRenderer() {
     }
 
-    public static void spawn(Vec3 center, int targetEntityId, int durationTicks) {
-        spawn(center, -1, targetEntityId, durationTicks);
-    }
-
     public static void spawn(Vec3 center, int actorEntityId, int targetEntityId, int durationTicks) {
         ACTIVE.removeIf(stage -> targetEntityId >= 0
                 && matchesStage(stage.actorEntityId, stage.targetEntityId, actorEntityId, targetEntityId, false));
@@ -290,10 +286,6 @@ public final class PlaybookSingularityRenderer {
         PlaybookFinaleFeedback.triggerUnfurl(stage.center);
     }
 
-    public static void flipMask(int targetEntityId, int slotIndex, int styleOrdinal, int rgbColor) {
-        flipMask(-1, targetEntityId, slotIndex, styleOrdinal, rgbColor);
-    }
-
     public static void flipMask(int actorEntityId, int targetEntityId, int slotIndex, int styleOrdinal, int rgbColor) {
         for (int i = ACTIVE.size() - 1; i >= 0; i--) {
             FinaleStage stage = ACTIVE.get(i);
@@ -303,10 +295,6 @@ public final class PlaybookSingularityRenderer {
                 return;
             }
         }
-    }
-
-    public static void retractEarly(int targetEntityId, int remainTicks) {
-        retractEarly(-1, targetEntityId, remainTicks);
     }
 
     public static void retractEarly(int actorEntityId, int targetEntityId, int remainTicks) {

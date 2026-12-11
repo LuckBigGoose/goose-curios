@@ -2,7 +2,6 @@ package com.luckgoose.goosecurios.client;
 
 import com.luckgoose.goosecurios.event.NineCalamitiesEventHandler;
 import net.minecraft.client.Minecraft;
-import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
 
 import java.util.List;
@@ -49,10 +48,6 @@ public final class ClientPacketHandlers {
         NineCalamitiesFloatingWandRenderer.acceptSync(packet);
     }
 
-    public static void handleBondWill(float progress, float bonus, float maxBonus, boolean active, boolean equipped, int cooldownTicks, boolean timeStopActive, float timeStopCountdownProgress, CompoundTag settings) {
-        BondWillClientDisplay.set(progress, bonus, maxBonus, active, equipped, cooldownTicks, timeStopActive, timeStopCountdownProgress, settings);
-    }
-
     public static void handleBondWill(float progress, float bonus, float maxBonus, boolean active, boolean equipped, int cooldownTicks, boolean timeStopActive, float timeStopCountdownProgress, int settingsMask) {
         BondWillClientDisplay.set(progress, bonus, maxBonus, active, equipped, cooldownTicks, timeStopActive, timeStopCountdownProgress, settingsMask);
     }
@@ -83,26 +78,6 @@ public final class ClientPacketHandlers {
 
     public static void handleBookburnerFx(com.luckgoose.goosecurios.network.BookburnerFxPacket packet) {
         BookburnerClientDisplay.acceptFx(packet);
-    }
-
-    public static void handleUndertakerSync(com.luckgoose.goosecurios.network.UndertakerSyncPacket packet) {
-        // 葬仪师的提灯暂未完成，功能代码先注释停用
-        // UndertakerClientDisplay.acceptSync(packet);
-    }
-
-    public static void handleUndertakerFx(com.luckgoose.goosecurios.network.UndertakerFxPacket packet) {
-        // 葬仪师的提灯暂未完成，功能代码先注释停用
-        // UndertakerClientDisplay.acceptFx(packet);
-    }
-
-    public static void handleReceiverSync(com.luckgoose.goosecurios.network.ReceiverSyncPacket packet) {
-        // 枪巫的机匣暂未完成，功能代码先注释停用
-        // GunWitchsReceiverClientDisplay.acceptSync(packet);
-    }
-
-    public static void handleReceiverFx(com.luckgoose.goosecurios.network.ReceiverFxPacket packet) {
-        // 枪巫的机匣暂未完成，功能代码先注释停用
-        // GunWitchsReceiverClientDisplay.acceptFx(packet);
     }
 
     public static void handlePlaybookSync(com.luckgoose.goosecurios.network.PlaybookSyncPacket packet) {

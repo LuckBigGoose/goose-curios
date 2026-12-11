@@ -299,7 +299,9 @@ public class CyberPsychosisTaczEvents {
 
     /** 统计玩家装备的赛博精神病数量 */
     private static int countEquipped(ServerPlayer player) {
-        return com.luckgoose.goosecurios.util.CuriosUtils.countEquippedCurios(player, ModItems.CYBER_PSYCHOSIS.get());
+        return top.theillusivec4.curios.api.CuriosApi.getCuriosInventory(player)
+                .map(handler -> handler.findCurios(ModItems.CYBER_PSYCHOSIS.get()).size())
+                .orElse(0);
     }
 
     private static long getShotKeyLong(Entity projectile) {

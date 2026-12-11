@@ -273,13 +273,6 @@ public class BookburnerEventHandler {
         return Math.sqrt(dx * dx + dy * dy + dz * dz);
     }
 
-    public static double computeHorizontalDistanceToCaster(Entity caster, Vec3 point) {
-        AABB box = caster.getBoundingBox();
-        double dx = point.x - Mth.clamp(point.x, box.minX, box.maxX);
-        double dz = point.z - Mth.clamp(point.z, box.minZ, box.maxZ);
-        return Math.sqrt(dx * dx + dz * dz);
-    }
-
     private static void refreshEquipment(ServerPlayer player) {
         BookburnerState.Params params = BookburnerState.Params.fromConfig();
         int count = CuriosApi.getCuriosInventory(player)

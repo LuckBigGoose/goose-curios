@@ -1,7 +1,6 @@
 package com.luckgoose.goosecurios.compat.playbook;
 
 import com.luckgoose.goosecurios.combat.CombatStyle;
-import com.luckgoose.goosecurios.compat.malum.UndertakerHooks;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.resources.ResourceLocation;
@@ -209,7 +208,7 @@ public final class PlaybookStyleResolver {
 
         // 5. 远矢（弓、弩、三叉戟、灾变加特林/肩炮等非魔法物理投射物）与 6a. 灵灾飞镰（Malum 回旋镰投射物归类白刃）
         if (direct instanceof Projectile) {
-            if (MALUM_LOADED && UndertakerHooks.isScytheProjectile(direct)) {
+            if (MALUM_LOADED && MalumScytheHelper.isScytheProjectile(direct)) {
                 return Classification.active(CombatStyle.VANILLA_MELEE);
             }
             if (direct instanceof AbstractArrow arrow) {
@@ -290,6 +289,12 @@ public final class PlaybookStyleResolver {
 
     private static boolean isExtraOccultNamespace(String namespace) {
         return "eidolon".equals(namespace) || "wizards_reborn".equals(namespace);
+    }
+
+    private static final class MalumScytheHelper {
+        static boolean isScytheProjectile(Entity entity) {
+            return entity instanceof com.sammy.malum.common.entity.scythe.AbstractScytheProjectileEntity;
+        }
     }
 
     private static boolean isModLoaded(String modId) {

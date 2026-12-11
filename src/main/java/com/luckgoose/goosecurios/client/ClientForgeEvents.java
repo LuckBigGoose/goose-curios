@@ -56,14 +56,12 @@ public class ClientForgeEvents {
         BondWillClientDisplay.clear();
         BondWillCloakRenderState.clear();
         ClientBondWillFreezeState.clear();
-        TaczClientCompat.clearHeadshotCache();
+        BondWillGrayPostEffect.clear();
+        BondWillHeadshotRenderer.clear();
         ShortStatusMessageClient.clear();
         IaijutsuClientDisplay.clear();
         IaijutsuVfxRenderer.clear();
         BookburnerClientDisplay.clear();
-        // 葬仪师的提灯与枪巫的机匣暂未完成，功能代码先注释停用
-        // UndertakerClientDisplay.clear();
-        // GunWitchsReceiverClientDisplay.clear();
         PlaybookClientDisplay.clear();
         PlaybookMaskTransformClient.clear();
         NineCalamitiesFloatingWandRenderer.clear();
@@ -102,13 +100,11 @@ public class ClientForgeEvents {
         }
         ShortStatusMessageClient.tick();
         BondWillImpactEffects.tick();
-        BondWillTimeStopClientEffects.tick();
+        BondWillGrayPostEffect.tick(BondWillClientDisplay.isTimeStopActive());
         ClientBondWillFreezeState.tick();
         IaijutsuClientDisplay.tick();
         IaijutsuVfxRenderer.tick();
         BookburnerClientDisplay.tick();
-        // UndertakerClientDisplay.tick();
-        // GunWitchsReceiverClientDisplay.tick();
         PlaybookClientDisplay.tick();
         PlaybookMaskTransformClient.tick();
         NineCalamitiesFloatingWandRenderer.tick();
@@ -161,11 +157,9 @@ public class ClientForgeEvents {
         NineCalamitiesClientDisplay.renderHud(event);
         BondWillClientDisplay.render(event);
         IaijutsuClientDisplay.render(event);
-        // GunWitchsReceiverClientDisplay.renderHud(event);
         PlaybookClientDisplay.renderHud(event);
         PlaybookFinaleFeedback.renderFallbackOverlay(event.getGuiGraphics());
         PlaybookMaskTransformClient.renderHudEffects(event);
-        // UndertakerClientDisplay.renderHud(event);
     }
 
     @SubscribeEvent
@@ -180,7 +174,7 @@ public class ClientForgeEvents {
             NineCalamitiesFloatingWandRenderer.renderWorldHalos(event);
         } else if (stage == RenderLevelStageEvent.Stage.AFTER_TRANSLUCENT_BLOCKS) {
             PlaybookFxOverlay.onRenderStage(event);
-            TaczClientCompat.renderHeadshot(event);
+            BondWillHeadshotRenderer.render(event);
         } else if (stage == RenderLevelStageEvent.Stage.AFTER_LEVEL) {
             // 在 GameRenderer.postEffect.process() 执行前同步当帧 Uniform，消除 1 帧滞后且 F1 隐藏 HUD 时仍平滑推进
             BondWillImpactEffects.updateFrame(event.getPartialTick());

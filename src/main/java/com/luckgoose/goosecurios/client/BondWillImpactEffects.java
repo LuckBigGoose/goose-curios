@@ -72,24 +72,6 @@ public class BondWillImpactEffects {
     private static Uniform uLock;
     private static Uniform uTime;
 
-    /**
-     * 播放射击冲击特效（兼容旧 2 参调用）
-     *
-     * @param entityId 命中的实体ID（-1表示本地玩家）
-     * @param progress 蓄力进度（0.0-1.0）
-     */
-    public static void play(int entityId, float progress) {
-        play(entityId, -1, progress);
-    }
-
-    /**
-     * 播放射击冲击特效与音效（视觉与音效独立开关，仅对开火者本人施加镜头冲击着色器；
-     * 多人模式下未佩戴邦德的意志的旁观客户端默认仍可看到 3D 冲击波并听到空间音效）。
-     *
-     * @param targetEntityId  被命中的实体ID（-1表示本地玩家）
-     * @param shooterEntityId 开火者实体ID（-1表示本地/旧调用）
-     * @param progress        蓄力进度（0.0-1.0）
-     */
     public static void play(int targetEntityId, int shooterEntityId, float progress) {
         Minecraft minecraft = Minecraft.getInstance();
         if (minecraft.player == null || minecraft.level == null) {

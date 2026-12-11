@@ -200,20 +200,6 @@ public final class BondWillPostEffectCoordinator {
         apply(minecraft);
     }
 
-    public static boolean isCurrent(Minecraft minecraft, Effect effect) {
-        if (minecraft == null || minecraft.gameRenderer == null) {
-            return false;
-        }
-        PostChain current = minecraft.gameRenderer.currentEffect();
-        if (current == null) {
-            return false;
-        }
-        if (loaded == effect && current == attachedChain) {
-            return true;
-        }
-        return current.getName().contains(effect.nameFragment);
-    }
-
     public static PostChain currentChainIfMatches(Minecraft minecraft, Effect effect) {
         if (minecraft == null || minecraft.gameRenderer == null) {
             return null;
