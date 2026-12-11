@@ -47,9 +47,7 @@ public final class IaijutsuHitlagManager {
 
     private static TextureTarget frozenTarget;
     private static boolean frameCaptured;
-    private static boolean blitProbed;
-    private static boolean blitFallbackOnly;
-    private static boolean lastShaderPackState;
+    private static final FboBlitProbe COLOR_BLIT = new FboBlitProbe();
     private static long freezeUntilNanos;
     private static final Queue<Runnable> AFTER_FREEZE_QUEUE = new ArrayDeque<>();
 
@@ -70,8 +68,7 @@ public final class IaijutsuHitlagManager {
     }
 
     public static void resetBlitProbe() {
-        blitProbed = false;
-        blitFallbackOnly = false;
+        COLOR_BLIT.reset();
         cachedImpactChain = null;
         uChromatic = uStrain = null;
     }
@@ -88,8 +85,7 @@ public final class IaijutsuHitlagManager {
         secondHeartbeatDelayTicks = 0;
         cachedImpactChain = null;
         uChromatic = uStrain = null;
-        blitProbed = false;
-        blitFallbackOnly = false;
+        COLOR_BLIT.reset();
         TextureTarget toDestroy = frozenTarget;
         frozenTarget = null;
         if (toDestroy != null) {
@@ -372,41 +368,10 @@ public final class IaijutsuHitlagManager {
             if (scissorWasEnabled) {
                 GL11.glDisable(GL11.GL_SCISSOR_TEST);
             }
-            boolean shaderActive = BondWillPostEffectCoordinator.isExternalShaderModLoaded();
-            if (shaderActive != lastShaderPackState) {
-                lastShaderPackState = shaderActive;
-                blitProbed = false;
-                blitFallbackOnly = false;
-            }
-            if (!blitFallbackOnly && src.frameBufferId > 0 && dst.frameBufferId > 0) {
-                if (!blitProbed) {
-                    // 仅首帧/光影切换后探测显卡管线是否支持直接 FBO Blit，避免后续每次顿帧调用 glGetError 触发 GPU 同步停顿
-                    for (int i = 0; i < 16 && GL11.glGetError() != GL11.GL_NO_ERROR; i++) {
-                        // drain
-                    }
-                    GL30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, src.frameBufferId);
-                    GL30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, dst.frameBufferId);
-                    GL30.glBlitFramebuffer(
-                            0, 0, src.width, src.height,
-                            0, 0, dst.width, dst.height,
-                            GL11.GL_COLOR_BUFFER_BIT, GL11.GL_NEAREST);
-                    blitProbed = true;
-                    if (GL11.glGetError() == GL11.GL_NO_ERROR) {
-                        return;
-                    }
-                    blitFallbackOnly = true;
-                    for (int i = 0; i < 16 && GL11.glGetError() != GL11.GL_NO_ERROR; i++) {
-                        // drain
-                    }
-                } else {
-                    GL30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, src.frameBufferId);
-                    GL30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, dst.frameBufferId);
-                    GL30.glBlitFramebuffer(
-                            0, 0, src.width, src.height,
-                            0, 0, dst.width, dst.height,
-                            GL11.GL_COLOR_BUFFER_BIT, GL11.GL_NEAREST);
-                    return;
-                }
+            if (COLOR_BLIT.tryBlit(src.frameBufferId, dst.frameBufferId, src.width, src.height,
+                    dst.width, dst.height, GL11.GL_COLOR_BUFFER_BIT,
+                    BondWillPostEffectCoordinator.isExternalShaderModLoaded(), false)) {
+                return;
             }
             int guiW = graphics.guiWidth();
             int guiH = graphics.guiHeight();

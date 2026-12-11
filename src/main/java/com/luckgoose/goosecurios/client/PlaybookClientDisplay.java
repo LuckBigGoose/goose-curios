@@ -1019,19 +1019,8 @@ public final class PlaybookClientDisplay {
         }
     }
 
-    private static void fillHorizontalGradient(GuiGraphics g, int x, int y, int width, int height,
-                                               int leftArgb, int rightArgb) {
-        if (width <= 0 || height <= 0) {
-            return;
-        }
-        org.joml.Matrix4f pose = g.pose().last().pose();
-        int aL = (leftArgb >>> 24) & 0xFF, rL = (leftArgb >>> 16) & 0xFF, gL = (leftArgb >>> 8) & 0xFF, bL = leftArgb & 0xFF;
-        int aR = (rightArgb >>> 24) & 0xFF, rR = (rightArgb >>> 16) & 0xFF, gR = (rightArgb >>> 8) & 0xFF, bR = rightArgb & 0xFF;
-        com.mojang.blaze3d.vertex.VertexConsumer vc = g.bufferSource().getBuffer(net.minecraft.client.renderer.RenderType.gui());
-        vc.vertex(pose, x, y, 0.0F).color(rL, gL, bL, aL).endVertex();
-        vc.vertex(pose, x, y + height, 0.0F).color(rL, gL, bL, aL).endVertex();
-        vc.vertex(pose, x + width, y + height, 0.0F).color(rR, gR, bR, aR).endVertex();
-        vc.vertex(pose, x + width, y, 0.0F).color(rR, gR, bR, aR).endVertex();
+    private static void fillHorizontalGradient(GuiGraphics g, int x, int y, int w, int h, int l, int r) {
+        TacticalUiDraw.fillHorizontalGradient(g, x, y, w, h, l, r);
     }
 
     private static int colorForStyleOrdinal(int ordinal) {
@@ -1040,29 +1029,19 @@ public final class PlaybookClientDisplay {
     }
 
     private static int withAlpha(int rgbOrArgb, float alpha) {
-        int a = Mth.clamp(Math.round(alpha * 255.0F), 0, 255);
-        return (a << 24) | (rgbOrArgb & 0x00FFFFFF);
+        return TacticalUiDraw.withAlpha(rgbOrArgb, alpha);
     }
 
     private static int brighten(int rgb, float factor) {
-        int r = Mth.clamp(Math.round(((rgb >> 16) & 0xFF) * factor), 0, 255);
-        int g = Mth.clamp(Math.round(((rgb >> 8) & 0xFF) * factor), 0, 255);
-        int b = Mth.clamp(Math.round((rgb & 0xFF) * factor), 0, 255);
-        return (r << 16) | (g << 8) | b;
+        return TacticalUiDraw.scaleRgb(rgb, factor);
     }
 
     private static int darken(int rgb, float factor) {
-        return brighten(rgb, Mth.clamp(factor, 0.0F, 1.0F));
+        return TacticalUiDraw.scaleRgb(rgb, Mth.clamp(factor, 0.0F, 1.0F));
     }
 
     private static int lerpColor(int a, int b, float t) {
-        float c = Mth.clamp(t, 0.0F, 1.0F);
-        int aa = (a >>> 24) & 0xFF, ar = (a >>> 16) & 0xFF, ag = (a >>> 8) & 0xFF, ab = a & 0xFF;
-        int ba = (b >>> 24) & 0xFF, br = (b >>> 16) & 0xFF, bg = (b >>> 8) & 0xFF, bb = b & 0xFF;
-        return ((int) (aa + (ba - aa) * c) << 24)
-                | ((int) (ar + (br - ar) * c) << 16)
-                | ((int) (ag + (bg - ag) * c) << 8)
-                | (int) (ab + (bb - ab) * c);
+        return TacticalUiDraw.lerpColor(a, b, t);
     }
 
     public static void renderWorld(RenderLevelStageEvent event) {

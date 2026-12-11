@@ -61,10 +61,7 @@ public final class PlaybookPlayerTransformRenderer {
     private static RenderTarget depthHold;
     private static final int[] HOLD_VIEW = new int[4];
     private static int heldFbo = -1;
-    private static boolean depthBlitProbed;
-    private static boolean depthBlitSupported = true;
-    private static int lastProbedFbo = -1;
-    private static boolean lastShaderPackState;
+    private static final FboBlitProbe DEPTH_BLIT = new FboBlitProbe();
     private static long localHandStartMs = -1L;
 
     private PlaybookPlayerTransformRenderer() {
@@ -78,9 +75,7 @@ public final class PlaybookPlayerTransformRenderer {
         slicing = false;
         localHandStartMs = -1L;
         heldFbo = -1;
-        depthBlitProbed = false;
-        depthBlitSupported = true;
-        lastProbedFbo = -1;
+        DEPTH_BLIT.reset();
         RenderTarget toDestroy = depthHold;
         depthHold = null;
         if (toDestroy != null) {
@@ -520,22 +515,12 @@ public final class PlaybookPlayerTransformRenderer {
             return false;
         }
         int fbo = GL11.glGetInteger(36006);
-        boolean shaderActive = PlaybookOculusCompat.isShaderPackActive();
-        if (shaderActive != lastShaderPackState || fbo != lastProbedFbo) {
-            lastShaderPackState = shaderActive;
-            lastProbedFbo = fbo;
-            depthBlitProbed = false;
-            depthBlitSupported = true;
-        }
-        if (!depthBlitSupported) {
-            return false;
-        }
         if (depthHold == null) {
             depthHold = new TextureTarget(w, h, true, Minecraft.ON_OSX);
         } else if (depthHold.width != w || depthHold.height != h) {
             depthHold.resize(w, h, Minecraft.ON_OSX);
         }
-        boolean blitted = blitDepth(fbo, depthHold.frameBufferId, w, h);
+        boolean blitted = blitDepth(fbo, depthHold.frameBufferId, w, h, true);
         GlStateManager._glBindFramebuffer(36160, fbo);
         RenderSystem.viewport(HOLD_VIEW[0], HOLD_VIEW[1], w, h);
         if (!blitted) {
@@ -548,7 +533,7 @@ public final class PlaybookPlayerTransformRenderer {
 
     private static void putDepthBack() {
         if (heldFbo >= 0 && depthHold != null) {
-            blitDepth(depthHold.frameBufferId, heldFbo, HOLD_VIEW[2], HOLD_VIEW[3]);
+            blitDepth(depthHold.frameBufferId, heldFbo, HOLD_VIEW[2], HOLD_VIEW[3], false);
             GlStateManager._glBindFramebuffer(36160, heldFbo);
             RenderSystem.viewport(HOLD_VIEW[0], HOLD_VIEW[1], HOLD_VIEW[2], HOLD_VIEW[3]);
             heldFbo = -1;
@@ -556,41 +541,17 @@ public final class PlaybookPlayerTransformRenderer {
     }
 
     public static void resetBlitProbe() {
-        depthBlitProbed = false;
-        depthBlitSupported = true;
-        lastProbedFbo = -1;
+        DEPTH_BLIT.reset();
     }
 
-    private static boolean blitDepth(int from, int to, int w, int h) {
-        if (!depthBlitSupported) {
-            return false;
-        }
+    private static boolean blitDepth(int from, int to, int w, int h, boolean trackSrc) {
         RenderSystem.disableScissor();
         GL11.glDisable(GL11.GL_SCISSOR_TEST);
         RenderSystem.depthMask(false);
         RenderSystem.depthMask(true);
         GL11.glDepthMask(true);
-        if (!depthBlitProbed) {
-            for (int i = 0; i < 16 && GL11.glGetError() != GL11.GL_NO_ERROR; i++) {
-                // drain once at first probe
-            }
-            GlStateManager._glBindFramebuffer(36008, from);
-            GlStateManager._glBindFramebuffer(36009, to);
-            GlStateManager._glBlitFrameBuffer(0, 0, w, h, 0, 0, w, h, GL11.GL_DEPTH_BUFFER_BIT, GL11.GL_NEAREST);
-            depthBlitProbed = true;
-            if (GL11.glGetError() != GL11.GL_NO_ERROR) {
-                depthBlitSupported = false;
-                for (int i = 0; i < 16 && GL11.glGetError() != GL11.GL_NO_ERROR; i++) {
-                    // drain remaining GL errors
-                }
-                return false;
-            }
-            return true;
-        }
-        GlStateManager._glBindFramebuffer(36008, from);
-        GlStateManager._glBindFramebuffer(36009, to);
-        GlStateManager._glBlitFrameBuffer(0, 0, w, h, 0, 0, w, h, GL11.GL_DEPTH_BUFFER_BIT, GL11.GL_NEAREST);
-        return true;
+        return DEPTH_BLIT.tryBlit(from, to, w, h, w, h, GL11.GL_DEPTH_BUFFER_BIT,
+                PlaybookOculusCompat.isShaderPackActive(), trackSrc);
     }
 
     private static void noDepthWrites() {

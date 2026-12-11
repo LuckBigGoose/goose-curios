@@ -16,7 +16,7 @@ import com.Polarice3.Goety.utils.NoKnockBackDamageSource;
 import com.luckgoose.goosecurios.config.NineCalamitiesConfig;
 import com.luckgoose.goosecurios.event.NineCalamitiesFormationMath.FloatingSlotPose;
 import com.luckgoose.goosecurios.event.NineCalamitiesFormationMath.HotbarWandCandidate;
-import com.luckgoose.goosecurios.mixin.LivingEntityLastHurtAccessor;
+import com.luckgoose.goosecurios.mixin.LivingEntityAccessor;
 import com.luckgoose.goosecurios.network.CurioConfigSyncPacket;
 import com.luckgoose.goosecurios.network.NineCalamitiesFloatingWandsSyncPacket;
 import com.luckgoose.goosecurios.network.NineCalamitiesFloatingWandsSyncPacket.FloatingWandEntry;
@@ -237,11 +237,11 @@ class NineCalamitiesVolleyTest {
             when(mainWand.getItem()).thenReturn(mock(DarkWand.class));
             when(player.getMainHandItem()).thenReturn(mainWand);
 
-            LivingEntity victim = mock(LivingEntity.class, withSettings().extraInterfaces(LivingEntityLastHurtAccessor.class));
+            LivingEntity victim = mock(LivingEntity.class, withSettings().extraInterfaces(LivingEntityAccessor.class));
             when(victim.getUUID()).thenReturn(UUID.randomUUID());
             when(victim.level()).thenReturn(level);
             float[] lastHurt = {0.0F};
-            LivingEntityLastHurtAccessor lastHurtAcc = (LivingEntityLastHurtAccessor) victim;
+            LivingEntityAccessor lastHurtAcc = (LivingEntityAccessor) victim;
             when(lastHurtAcc.goose_curios$getLastHurt()).thenAnswer(inv -> lastHurt[0]);
             doAnswer(inv -> {
                 lastHurt[0] = inv.getArgument(0);

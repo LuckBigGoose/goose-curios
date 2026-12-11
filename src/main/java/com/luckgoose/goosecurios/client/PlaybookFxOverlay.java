@@ -56,10 +56,7 @@ public final class PlaybookFxOverlay {
     private static long lastUsedMs;
     private static final long IDLE_FBO_RECLAIM_MS = 10_000L;
     private static boolean masking;
-    private static boolean worldDepthBlitProbed;
-    private static boolean worldDepthBlitSupported = true;
-    private static int lastProbedSavedFbo = -1;
-    private static boolean lastShaderPackState;
+    private static final FboBlitProbe WORLD_DEPTH_BLIT = new FboBlitProbe();
     private static final Matrix4f SCRATCH_SAVED_PROJ = new Matrix4f();
     private static final Matrix4f SCRATCH_ORTHO = new Matrix4f();
 
@@ -159,9 +156,7 @@ public final class PlaybookFxOverlay {
         worldProj = null;
         worldSorting = null;
         inWorld = false;
-        worldDepthBlitProbed = false;
-        worldDepthBlitSupported = true;
-        lastProbedSavedFbo = -1;
+        WORLD_DEPTH_BLIT.reset();
         RenderTarget toDestroy = target;
         target = null;
         if (toDestroy != null) {
@@ -356,43 +351,19 @@ public final class PlaybookFxOverlay {
     }
 
     public static void resetBlitProbe() {
-        worldDepthBlitProbed = false;
-        worldDepthBlitSupported = true;
-        lastProbedSavedFbo = -1;
+        WORLD_DEPTH_BLIT.reset();
     }
 
     private static void copyWorldDepth() {
-        boolean shaderActive = PlaybookOculusCompat.isShaderPackActive();
-        if (shaderActive != lastShaderPackState || savedFbo != lastProbedSavedFbo) {
-            lastShaderPackState = shaderActive;
-            lastProbedSavedFbo = savedFbo;
-            worldDepthBlitProbed = false;
-            worldDepthBlitSupported = true;
-        }
-        if (!worldDepthBlitSupported || target == null || target.frameBufferId <= 0 || savedFbo <= 0 || VIEW[2] <= 0 || VIEW[3] <= 0) {
+        if (target == null) {
             return;
         }
-        if (!worldDepthBlitProbed) {
-            for (int i = 0; i < 16 && GL11.glGetError() != GL11.GL_NO_ERROR; i++) {
-                // drain once during initial probe
-            }
-            GlStateManager._glBindFramebuffer(36008, savedFbo);
-            GlStateManager._glBindFramebuffer(36009, target.frameBufferId);
-            GlStateManager._glBlitFrameBuffer(0, 0, VIEW[2], VIEW[3], 0, 0, VIEW[2], VIEW[3], GL11.GL_DEPTH_BUFFER_BIT, GL11.GL_NEAREST);
-            worldDepthBlitProbed = true;
-            if (GL11.glGetError() != GL11.GL_NO_ERROR) {
-                worldDepthBlitSupported = false;
-                for (int i = 0; i < 16 && GL11.glGetError() != GL11.GL_NO_ERROR; i++) {
-                    // drain
-                }
-            }
+        if (WORLD_DEPTH_BLIT.tryBlit(savedFbo, target.frameBufferId, VIEW[2], VIEW[3], VIEW[2], VIEW[3],
+                GL11.GL_DEPTH_BUFFER_BIT, PlaybookOculusCompat.isShaderPackActive(), true)) {
             target.bindWrite(true);
-            return;
+        } else if (target.frameBufferId > 0) {
+            target.bindWrite(true);
         }
-        GlStateManager._glBindFramebuffer(36008, savedFbo);
-        GlStateManager._glBindFramebuffer(36009, target.frameBufferId);
-        GlStateManager._glBlitFrameBuffer(0, 0, VIEW[2], VIEW[3], 0, 0, VIEW[2], VIEW[3], GL11.GL_DEPTH_BUFFER_BIT, GL11.GL_NEAREST);
-        target.bindWrite(true);
     }
 
     private static void stamp() {

@@ -2,7 +2,7 @@ package com.luckgoose.goosecurios.compat.playbook;
 
 import com.luckgoose.goosecurios.combat.CombatStyle;
 import com.luckgoose.goosecurios.compat.slashblade.IaijutsuIroncladState;
-import com.luckgoose.goosecurios.mixin.PlaybookLivingEntityAccessor;
+import com.luckgoose.goosecurios.mixin.LivingEntityAccessor;
 import com.luckgoose.goosecurios.util.ClientUtils;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.sounds.SoundEvents;
@@ -200,7 +200,7 @@ public final class PlaybookQuickSwapHooks {
             return;
         }
         int delayTicks = Math.max(1, (int) Math.ceil(player.getCurrentItemAttackStrengthDelay()));
-        PlaybookLivingEntityAccessor accessor = (PlaybookLivingEntityAccessor) player;
+        LivingEntityAccessor accessor = (LivingEntityAccessor) player;
         if (accessor.goose_curios$getAttackStrengthTicker() >= delayTicks) {
             return;
         }
@@ -210,7 +210,7 @@ public final class PlaybookQuickSwapHooks {
     private static void primeFullMeleeInternal(Player player, Map<UUID, MeleePrimeState> map) {
         int delayTicks = Math.max(1, (int) Math.ceil(player.getCurrentItemAttackStrengthDelay()));
         int requiredTicks = delayTicks + 1;
-        PlaybookLivingEntityAccessor accessor = (PlaybookLivingEntityAccessor) player;
+        LivingEntityAccessor accessor = (LivingEntityAccessor) player;
         if (accessor.goose_curios$getAttackStrengthTicker() < requiredTicks) {
             accessor.goose_curios$setAttackStrengthTicker(requiredTicks);
         }
@@ -271,7 +271,7 @@ public final class PlaybookQuickSwapHooks {
         if (entity == null || ticksToAdvance <= 0 || !entity.isUsingItem()) {
             return;
         }
-        PlaybookLivingEntityAccessor accessor = (PlaybookLivingEntityAccessor) entity;
+        LivingEntityAccessor accessor = (LivingEntityAccessor) entity;
         int remaining = accessor.goose_curios$getUseItemRemaining();
         if (remaining > 1) {
             accessor.goose_curios$setUseItemRemaining(Math.max(1, remaining - ticksToAdvance));
@@ -360,7 +360,7 @@ public final class PlaybookQuickSwapHooks {
             int useDuration = stack.getUseDuration();
             int restored = Math.min(useDuration, duration + boost.boostTicks);
             // Forge 1.20.1 ForgeEventFactory.onUseItemStop 不会把 event.getDuration() 回写到 LivingEntity.useItemRemaining
-            if (player instanceof PlaybookLivingEntityAccessor accessor) {
+            if (player instanceof LivingEntityAccessor accessor) {
                 accessor.goose_curios$setUseItemRemaining(restored);
             }
             return restored;

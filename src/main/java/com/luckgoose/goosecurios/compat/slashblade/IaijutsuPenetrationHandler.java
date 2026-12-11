@@ -4,7 +4,7 @@ import com.luckgoose.goosecurios.compat.slashblade.IaijutsuIroncladState.GuardGr
 import com.luckgoose.goosecurios.config.ConfigUtil;
 import com.luckgoose.goosecurios.config.IaijutsuIroncladConfig;
 import com.luckgoose.goosecurios.mixin.IaijutsuServerPlayerAccessor;
-import com.luckgoose.goosecurios.mixin.LivingEntityPenetrationAccessor;
+import com.luckgoose.goosecurios.mixin.LivingEntityAccessor;
 import com.luckgoose.goosecurios.mixin.MobEffectInstanceHiddenAccessor;
 import com.luckgoose.goosecurios.util.EntityPersistentDataPeek;
 import com.mojang.logging.LogUtils;
@@ -809,7 +809,7 @@ public final class IaijutsuPenetrationHandler {
             living.invulnerableTime = 0;
             float beforeHp = living.getHealth();
             float beforeAbsorb = living.getAbsorptionAmount();
-            ((LivingEntityPenetrationAccessor) living).goose_curios$invokeActuallyHurt(source, rawAmount);
+            ((LivingEntityAccessor) living).goose_curios$invokeActuallyHurt(source, rawAmount);
             if (frame.policy.bypassHardDamageCaps() && frame.postLivingDamageCaptured
                     && !frame.residualApplied && living.isAlive()) {
                 frame.residualApplied = true;
@@ -904,7 +904,7 @@ public final class IaijutsuPenetrationHandler {
             return afterNormalSet < curHp - 0.05F;
         }
         if (!trySetYoukaiCombatProgress(living, forcedHp)) {
-            living.getEntityData().set(LivingEntityPenetrationAccessor.goose_curios$getDataHealthId(), forcedHp);
+            living.getEntityData().set(LivingEntityAccessor.goose_curios$getDataHealthId(), forcedHp);
         }
         if (finalizeDeath) {
             finalizeKillIfZero(living, source);
@@ -926,7 +926,7 @@ public final class IaijutsuPenetrationHandler {
     }
 
     private static boolean tryTotemDeathProtection(LivingEntity living, DamageSource source) {
-        if (living instanceof LivingEntityPenetrationAccessor accessor) {
+        if (living instanceof LivingEntityAccessor accessor) {
             onTotemCheckHead();
             try {
                 return accessor.goose_curios$invokeCheckTotemDeathProtection(source);

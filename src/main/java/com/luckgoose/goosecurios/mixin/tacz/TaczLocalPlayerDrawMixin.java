@@ -13,7 +13,6 @@ import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.world.item.ItemStack;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
-import org.spongepowered.asm.mixin.Pseudo;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
@@ -30,7 +29,6 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
  *   <li>登记客户端真实拔枪窗口时长，供 {@link TaczLocalPlayerShootMixin} 精准判断是否真正跳过了拔枪前摇。</li>
  * </ul>
  */
-@Pseudo
 @Mixin(value = LocalPlayerDraw.class, remap = false)
 public abstract class TaczLocalPlayerDrawMixin {
 

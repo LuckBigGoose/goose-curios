@@ -9,7 +9,6 @@ import com.tacz.guns.entity.shooter.ShooterDataHolder;
 import net.minecraft.world.entity.LivingEntity;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
-import org.spongepowered.asm.mixin.Pseudo;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
@@ -25,7 +24,6 @@ import java.util.function.Supplier;
  * 才消耗本次瞬切资格并清零 {@code drawTimestamp} 防止全自动连射次发反锁；
  * 若已等待拔枪自然结束或原本一直手持该枪，则绝不误耗。
  */
-@Pseudo
 @Mixin(value = LivingEntityShoot.class, remap = false)
 public abstract class TaczLivingEntityShootMixin {
 

@@ -19,7 +19,7 @@ import com.luckgoose.goosecurios.advancement.GooseAdvancements;
 import com.luckgoose.goosecurios.compat.irons.IronsCompat;
 import com.luckgoose.goosecurios.config.NineCalamitiesConfig;
 import com.luckgoose.goosecurios.init.ModItems;
-import com.luckgoose.goosecurios.mixin.LivingEntityLastHurtAccessor;
+import com.luckgoose.goosecurios.mixin.LivingEntityAccessor;
 import com.luckgoose.goosecurios.network.CurioConfigSyncPacket;
 import com.luckgoose.goosecurios.network.ModNetwork;
 import com.luckgoose.goosecurios.network.NineCalamitiesCastBonusSyncPacket;
@@ -686,7 +686,7 @@ public class NineCalamitiesEventHandler {
             if (amount <= prevAmount) {
                 return true;
             }
-            if (victim instanceof LivingEntityLastHurtAccessor lastHurtAcc
+            if (victim instanceof LivingEntityAccessor lastHurtAcc
                     && lastHurtAcc.goose_curios$getLastHurt() < prevAmount) {
                 lastHurtAcc.goose_curios$setLastHurt(prevAmount);
             }

@@ -9,7 +9,6 @@ import com.tacz.guns.client.gameplay.LocalPlayerShoot;
 import net.minecraft.client.player.LocalPlayer;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
-import org.spongepowered.asm.mixin.Pseudo;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
@@ -26,7 +25,6 @@ import java.util.function.Predicate;
  *   <li>仅在本次开火确实跳过拔枪前摇且返回 {@link ShootResult#SUCCESS} 时才乐观消耗客户端瞬切资格。</li>
  * </ul>
  */
-@Pseudo
 @Mixin(value = LocalPlayerShoot.class, remap = false)
 public abstract class TaczLocalPlayerShootMixin {
 

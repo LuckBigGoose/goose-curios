@@ -237,7 +237,7 @@ public class BondWillClientDisplay {
             }
             int colL = PROGRESS_COLORS[s];
             float endFrac = (drawEndPx - segStartPx) / Math.max(1.0E-4F, segEndPx - segStartPx);
-            int colR = endFrac >= 0.999F ? PROGRESS_COLORS[s + 1] : lerpColor(PROGRESS_COLORS[s], PROGRESS_COLORS[s + 1], endFrac);
+            int colR = endFrac >= 0.999F ? PROGRESS_COLORS[s + 1] : TacticalUiDraw.lerpColor(PROGRESS_COLORS[s], PROGRESS_COLORS[s + 1], endFrac);
             float xl = x0 + segStartPx;
             float xr = x0 + drawEndPx;
             int aL = (colL >>> 24) & 0xFF, rL = (colL >>> 16) & 0xFF, gL = (colL >>> 8) & 0xFF, bL = colL & 0xFF;
@@ -285,19 +285,7 @@ public class BondWillClientDisplay {
         float scaled = clamped * (PROGRESS_COLORS.length - 1);
         int index = Math.min((int) scaled, PROGRESS_COLORS.length - 2);
         float local = scaled - index;
-        return lerpColor(PROGRESS_COLORS[index], PROGRESS_COLORS[index + 1], local);
-    }
-
-    private static int lerpColor(int from, int to, float progress) {
-        int alpha = lerp((from >>> 24) & 0xFF, (to >>> 24) & 0xFF, progress);
-        int red = lerp((from >>> 16) & 0xFF, (to >>> 16) & 0xFF, progress);
-        int green = lerp((from >>> 8) & 0xFF, (to >>> 8) & 0xFF, progress);
-        int blue = lerp(from & 0xFF, to & 0xFF, progress);
-        return alpha << 24 | red << 16 | green << 8 | blue;
-    }
-
-    private static int lerp(int from, int to, float progress) {
-        return Math.round(from + (to - from) * progress);
+        return TacticalUiDraw.lerpColor(PROGRESS_COLORS[index], PROGRESS_COLORS[index + 1], local);
     }
 
 }

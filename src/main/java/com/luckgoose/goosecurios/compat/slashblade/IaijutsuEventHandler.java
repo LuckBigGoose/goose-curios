@@ -6,7 +6,7 @@ import com.luckgoose.goosecurios.compat.playbook.PlaybookState;
 import com.luckgoose.goosecurios.config.IaijutsuIroncladConfig;
 import com.luckgoose.goosecurios.init.ModItems;
 import com.luckgoose.goosecurios.init.ModSounds;
-import com.luckgoose.goosecurios.mixin.LivingEntityLastHurtAccessor;
+import com.luckgoose.goosecurios.mixin.LivingEntityAccessor;
 import com.luckgoose.goosecurios.network.CurioConfigSyncPacket;
 import com.luckgoose.goosecurios.network.IaijutsuFxPacket;
 import com.luckgoose.goosecurios.network.IaijutsuGuardInputPacket;
@@ -1404,7 +1404,7 @@ public class IaijutsuEventHandler {
         Object sourceKey = resolveSourceKey(defender, event.getSource());
 
         float vanillaLastHurt = defender.invulnerableTime > 10.0F
-                ? ((LivingEntityLastHurtAccessor) defender).goose_curios$getLastHurt()
+                ? ((LivingEntityAccessor) defender).goose_curios$getLastHurt()
                 : 0.0F;
         float effectiveLastHurt = Math.max(vanillaLastHurt, data.lastIframeDamage());
 
@@ -1518,7 +1518,7 @@ public class IaijutsuEventHandler {
             data.setLastIframeDamage(0.0F);
         }
         float vanillaLastHurt = defender.invulnerableTime > 10.0F
-                ? ((LivingEntityLastHurtAccessor) defender).goose_curios$getLastHurt()
+                ? ((LivingEntityAccessor) defender).goose_curios$getLastHurt()
                 : 0.0F;
         float effectiveLastHurt = Math.max(vanillaLastHurt, data.lastIframeDamage());
 
@@ -1861,7 +1861,7 @@ public class IaijutsuEventHandler {
         if (entity == null || damage <= 0.0F || entity.invulnerableTime <= 10) {
             return;
         }
-        LivingEntityLastHurtAccessor accessor = (LivingEntityLastHurtAccessor) entity;
+        LivingEntityAccessor accessor = (LivingEntityAccessor) entity;
         if (damage > accessor.goose_curios$getLastHurt()) {
             accessor.goose_curios$setLastHurt(damage);
         }

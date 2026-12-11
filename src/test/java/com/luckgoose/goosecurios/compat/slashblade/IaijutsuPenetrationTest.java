@@ -5,7 +5,7 @@ import com.luckgoose.goosecurios.compat.slashblade.IaijutsuPenetrationHandler.Pe
 import com.luckgoose.goosecurios.compat.slashblade.IaijutsuPenetrationHandler.ResistanceBypassMode;
 import com.luckgoose.goosecurios.config.IaijutsuIroncladConfig;
 import com.luckgoose.goosecurios.mixin.IaijutsuServerPlayerAccessor;
-import com.luckgoose.goosecurios.mixin.LivingEntityPenetrationAccessor;
+import com.luckgoose.goosecurios.mixin.LivingEntityAccessor;
 import net.minecraft.SharedConstants;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.nbt.CompoundTag;
@@ -637,7 +637,7 @@ class IaijutsuPenetrationTest {
         // 1. applyResidualHealthDelta 致命扣血前必须尊重不死图腾（checkTotemDeathProtection 返回 true 时绝不调用 die）
         float[] totemHp = {10.0F};
         LivingEntity totemHolder = mock(LivingEntity.class,
-                withSettings().extraInterfaces(LivingEntityPenetrationAccessor.class));
+                withSettings().extraInterfaces(LivingEntityAccessor.class));
         when(totemHolder.isAlive()).thenAnswer(inv -> totemHp[0] > 0.0F);
         when(totemHolder.isRemoved()).thenReturn(false);
         when(totemHolder.getHealth()).thenAnswer(inv -> totemHp[0]);
@@ -645,7 +645,7 @@ class IaijutsuPenetrationTest {
             totemHp[0] = inv.getArgument(0);
             return null;
         }).when(totemHolder).setHealth(anyFloat());
-        when(((LivingEntityPenetrationAccessor) totemHolder).goose_curios$invokeCheckTotemDeathProtection(perfectSrc))
+        when(((LivingEntityAccessor) totemHolder).goose_curios$invokeCheckTotemDeathProtection(perfectSrc))
                 .thenAnswer(inv -> {
                     totemHp[0] = 1.0F;
                     return true;

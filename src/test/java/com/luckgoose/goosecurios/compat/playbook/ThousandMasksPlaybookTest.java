@@ -16,7 +16,7 @@ import com.luckgoose.goosecurios.compat.playbook.PlaybookState.PlayerData;
 import com.luckgoose.goosecurios.compat.playbook.PlaybookState.Tier;
 import com.luckgoose.goosecurios.compat.slashblade.IaijutsuIroncladState;
 import com.luckgoose.goosecurios.item.ThousandMasksPlaybookItem;
-import com.luckgoose.goosecurios.mixin.PlaybookLivingEntityAccessor;
+import com.luckgoose.goosecurios.mixin.LivingEntityAccessor;
 import com.luckgoose.goosecurios.network.CurioConfigSyncPacket;
 import com.luckgoose.goosecurios.network.PlaybookFxPacket;
 import com.luckgoose.goosecurios.network.PlaybookMaskSyncPacket;
@@ -707,10 +707,10 @@ class ThousandMasksPlaybookTest {
         when(level.isClientSide()).thenReturn(false);
         when(level.getGameTime()).thenAnswer(inv -> gameTime.get());
 
-        ServerPlayer player = mock(ServerPlayer.class, withSettings().extraInterfaces(PlaybookLivingEntityAccessor.class));
+        ServerPlayer player = mock(ServerPlayer.class, withSettings().extraInterfaces(LivingEntityAccessor.class));
         when(player.getUUID()).thenReturn(uuid);
         when(player.level()).thenReturn(level);
-        when(((PlaybookLivingEntityAccessor) player).goose_curios$getUseItemRemaining()).thenReturn(72000);
+        when(((LivingEntityAccessor) player).goose_curios$getUseItemRemaining()).thenReturn(72000);
 
         PlaybookState.setServerEquipped(uuid, true);
         PlayerData data = PlaybookState.getOrCreate(uuid);
@@ -834,10 +834,10 @@ class ThousandMasksPlaybookTest {
         when(level.isClientSide()).thenReturn(false);
         when(level.getGameTime()).thenAnswer(inv -> gameTime.get());
 
-        ServerPlayer player = mock(ServerPlayer.class, withSettings().extraInterfaces(PlaybookLivingEntityAccessor.class));
+        ServerPlayer player = mock(ServerPlayer.class, withSettings().extraInterfaces(LivingEntityAccessor.class));
         when(player.getUUID()).thenReturn(uuid);
         when(player.level()).thenReturn(level);
-        when(((PlaybookLivingEntityAccessor) player).goose_curios$getUseItemRemaining()).thenReturn(72000);
+        when(((LivingEntityAccessor) player).goose_curios$getUseItemRemaining()).thenReturn(72000);
 
         PlaybookState.setServerEquipped(uuid, true);
         PlayerData data = PlaybookState.getOrCreate(uuid);

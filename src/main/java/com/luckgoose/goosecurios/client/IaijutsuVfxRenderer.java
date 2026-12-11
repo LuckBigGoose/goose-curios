@@ -279,12 +279,36 @@ public final class IaijutsuVfxRenderer {
     }
 
     public static void onComputeFov(ComputeFovModifierEvent event) {
-        if (fovKickTicks <= 0 || Math.abs(fovKickPeak) < 1.0E-4F) {
-            return;
+        float mod = event.getNewFovModifier();
+        boolean changed = false;
+        // 抵消按住右键横刀格挡减速修饰符对原版 FOV 的缩放拉扯（替代 IaijutsuMovementFovMixin）
+        if (IaijutsuClientDisplay.isEquipped() && event.getPlayer() != null) {
+            var player = event.getPlayer();
+            var inst = player.getAttribute(net.minecraft.world.entity.ai.attributes.Attributes.MOVEMENT_SPEED);
+            var guardMod = inst != null
+                    ? inst.getModifier(com.luckgoose.goosecurios.compat.slashblade.IaijutsuEventHandler.GUARD_SLOW_UUID)
+                    : null;
+            if (guardMod != null && Math.abs(guardMod.getAmount()) >= 1.0E-4D) {
+                double mult = 1.0D + guardMod.getAmount();
+                float walkSpeed = player.getAbilities().getWalkingSpeed();
+                if (mult > 0.05D && walkSpeed > 1.0E-4F) {
+                    double curSpeed = inst.getValue();
+                    double unguardedSpeed = curSpeed / mult;
+                    float fovScale = Minecraft.getInstance().options.fovEffectScale().get().floatValue();
+                    float flyingFactor = player.getAbilities().flying ? 1.1F : 1.0F;
+                    mod += (float) ((unguardedSpeed - curSpeed) / (2.0D * walkSpeed)) * flyingFactor * fovScale;
+                    changed = true;
+                }
+            }
         }
-        float t = (float) fovKickTicks / fovKickMaxTicks;
-        float curve = Mth.sin(t * (float) Math.PI);
-        event.setNewFovModifier(Math.max(0.1F, event.getNewFovModifier() + fovKickPeak * curve));
+        if (fovKickTicks > 0 && Math.abs(fovKickPeak) >= 1.0E-4F) {
+            float t = (float) fovKickTicks / fovKickMaxTicks;
+            mod = Math.max(0.1F, mod + fovKickPeak * Mth.sin(t * (float) Math.PI));
+            changed = true;
+        }
+        if (changed) {
+            event.setNewFovModifier(mod);
+        }
     }
 
     public static void onComputeCameraAngles(ViewportEvent.ComputeCameraAngles event) {
