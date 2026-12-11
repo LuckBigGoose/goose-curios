@@ -21,7 +21,7 @@ import java.util.Optional;
  */
 public class ModNetwork {
 
-    private static final String PROTOCOL_VERSION = "34";
+    private static final String PROTOCOL_VERSION = "35";
     private static final Logger LOGGER = LoggerFactory.getLogger(ModNetwork.class);
 
     public static final SimpleChannel CHANNEL = NetworkRegistry.newSimpleChannel(
@@ -59,10 +59,10 @@ public class ModNetwork {
                     BondWillImpactPacket::decode,
                     BondWillImpactPacket::handle,
                     Optional.of(NetworkDirection.PLAY_TO_CLIENT));
-            CHANNEL.registerMessage(id++, BondWillSettingsUpdatePacket.class,
-                    BondWillSettingsUpdatePacket::encode,
-                    BondWillSettingsUpdatePacket::decode,
-                    BondWillSettingsUpdatePacket::handle,
+            CHANNEL.registerMessage(id++, CurioSettingsUpdatePacket.class,
+                    CurioSettingsUpdatePacket::encode,
+                    CurioSettingsUpdatePacket::decode,
+                    CurioSettingsUpdatePacket::handle,
                     Optional.of(NetworkDirection.PLAY_TO_SERVER));
             CHANNEL.registerMessage(id++, LovinsWrathConfigPacket.class,
                     LovinsWrathConfigPacket::encode,
@@ -87,9 +87,6 @@ public class ModNetwork {
             CHANNEL.registerMessage(id++, IaijutsuFxPacket.class,
                     IaijutsuFxPacket::encode, IaijutsuFxPacket::decode,
                     IaijutsuFxPacket::handle, Optional.of(NetworkDirection.PLAY_TO_CLIENT));
-            CHANNEL.registerMessage(id++, IaijutsuSettingsUpdatePacket.class,
-                    IaijutsuSettingsUpdatePacket::encode, IaijutsuSettingsUpdatePacket::decode,
-                    IaijutsuSettingsUpdatePacket::handle, Optional.of(NetworkDirection.PLAY_TO_SERVER));
             CHANNEL.registerMessage(id++, BookburnerSyncPacket.class,
                     BookburnerSyncPacket::encode, BookburnerSyncPacket::decode,
                     BookburnerSyncPacket::handle, Optional.of(NetworkDirection.PLAY_TO_CLIENT));
@@ -112,9 +109,6 @@ public class ModNetwork {
             CHANNEL.registerMessage(id++, PlaybookMaskSyncPacket.class,
                     PlaybookMaskSyncPacket::encode, PlaybookMaskSyncPacket::decode,
                     PlaybookMaskSyncPacket::handle, Optional.of(NetworkDirection.PLAY_TO_CLIENT));
-            CHANNEL.registerMessage(id++, PlaybookSettingsUpdatePacket.class,
-                    PlaybookSettingsUpdatePacket::encode, PlaybookSettingsUpdatePacket::decode,
-                    PlaybookSettingsUpdatePacket::handle, Optional.of(NetworkDirection.PLAY_TO_SERVER));
             CHANNEL.registerMessage(id++, NineCalamitiesFloatingWandsSyncPacket.class,
                     NineCalamitiesFloatingWandsSyncPacket::encode, NineCalamitiesFloatingWandsSyncPacket::decode,
                     NineCalamitiesFloatingWandsSyncPacket::handle, Optional.of(NetworkDirection.PLAY_TO_CLIENT));

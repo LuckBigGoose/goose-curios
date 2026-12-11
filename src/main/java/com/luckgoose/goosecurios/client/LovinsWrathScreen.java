@@ -165,7 +165,6 @@ public final class LovinsWrathScreen extends Screen {
     @Override
     protected void init() {
         clearWidgets();
-        panelTarget.invalidateCache();
         computeLayout();
         if (!enteredOnce) {
             enteredOnce = true;
@@ -326,9 +325,7 @@ public final class LovinsWrathScreen extends Screen {
     }
 
     static float easeOutCubic(float t) {
-        float clamped = Mth.clamp(t, 0.0F, 1.0F);
-        float inv = 1.0F - clamped;
-        return 1.0F - inv * inv * inv;
+        return TacticalUiDraw.easeOutCubic(t);
     }
 
     @Override
@@ -649,52 +646,32 @@ public final class LovinsWrathScreen extends Screen {
             filterHoverAnim[i] = approach(filterHoverAnim[i], target, hoverLerp, 1.0E-3F);
         }
 
-        int backY = Math.max(navTopY + 3 * (navCardH + navGap), coreY + mainH - navCardH);
         panelTarget.beginFrame(graphics, minecraft, use3D);
         try {
-            // 1. Top-Left 3D Identity Card（含实时脉冲呼吸灯与 3D 物品图标，始终重绘）
+            // 1. Top-Left 3D Identity Card
             float topAlpha = 0.94F * entranceCurve(0.00F);
-            panelTarget.renderCachedCard(graphics, minecraft, width, height,
-                    0, topX, topY, 0L, false,
+            panelTarget.renderCard(graphics, minecraft, width, height,
                     topProjection, -5.0F, 7.0F, topAlpha, use3D,
                     (ox, oy) -> drawTopIdentityCard(graphics, ox, oy));
 
-            // 2. Left WRATH // CORE 3D Card（静态脏键缓存，稳态跳过 2D 光栅化）
-            long coreKey = 17L;
-            coreKey = TacticalPanelTarget.mixKey(coreKey, LovinsWrathClientState.wrath());
-            coreKey = TacticalPanelTarget.mixKey(coreKey, LovinsWrathClientState.completed());
-            coreKey = TacticalPanelTarget.mixKey(coreKey, LovinsWrathConfig.milestoneCount());
-            coreKey = TacticalPanelTarget.mixQuantized(coreKey, coreRatioAnim, 1000.0F);
-            coreKey = TacticalPanelTarget.mixKey(coreKey, leftW);
-            coreKey = TacticalPanelTarget.mixKey(coreKey, coreH);
+            // 2. Left WRATH // CORE 3D Card
             float coreAlpha = 0.94F * entranceCurve(0.04F);
-            panelTarget.renderCachedCard(graphics, minecraft, width, height,
-                    1, leftX, coreY, coreKey, true,
+            panelTarget.renderCard(graphics, minecraft, width, height,
                     coreProjection, -5.0F, 7.0F, coreAlpha, use3D,
                     (ox, oy) -> drawCoreCard(graphics, ox, oy));
 
-            // 3. Left Module Switcher 3D Cards（静态脏键缓存）
+            // 3. Left Module Switcher 3D Cards
             for (int i = 0; i < 4; i++) {
                 final int index = i;
-                int slotY = i == 3 ? backY : navTopY + i * (navCardH + navGap);
-                long navKey = 31L;
-                navKey = TacticalPanelTarget.mixKey(navKey, i);
-                navKey = TacticalPanelTarget.mixKey(navKey, tab);
-                navKey = TacticalPanelTarget.mixQuantized(navKey, navHoverAnim[i], 500.0F);
-                navKey = TacticalPanelTarget.mixQuantized(navKey, navActiveAnim[i], 500.0F);
-                navKey = TacticalPanelTarget.mixKey(navKey, leftW);
-                navKey = TacticalPanelTarget.mixKey(navKey, navCardH);
                 float navAlpha = 0.93F * entranceCurve(0.08F + i * 0.035F);
-                panelTarget.renderCachedCard(graphics, minecraft, width, height,
-                        2 + i, leftX, slotY, navKey, true,
+                panelTarget.renderCard(graphics, minecraft, width, height,
                         navProjections[i], -4.0F, 6.0F, navAlpha, use3D,
                         (ox, oy) -> drawNavCard(graphics, ox, oy, index));
             }
 
-            // 4. Right Main Hero 3D Card（含 3D 物品、搜索光标与悬停提示，保持每帧直绘于独立槽位）
+            // 4. Right Main Hero 3D Card
             float mainAlpha = 0.95F * entranceCurve(0.05F) * (0.35F + 0.65F * easeOutCubic(tabTransition));
-            panelTarget.renderCachedCard(graphics, minecraft, width, height,
-                    6, mainX, mainY, 0L, false,
+            panelTarget.renderCard(graphics, minecraft, width, height,
                     mainProjection, 6.0F, 8.0F, mainAlpha, use3D,
                     (ox, oy) -> drawMainCard(graphics, ox, oy, mainMx, mainMy, hoverLerp));
         } finally {
@@ -785,11 +762,7 @@ public final class LovinsWrathScreen extends Screen {
     }
 
     private static float approach(float current, float target, float factor, float eps) {
-        float diff = target - current;
-        if (Math.abs(diff) <= eps) {
-            return target;
-        }
-        return current + diff * factor;
+        return TacticalUiDraw.approach(current, target, factor, eps);
     }
 
     private void drawTopIdentityCard(GuiGraphics graphics, int ox, int oy) {
@@ -1424,16 +1397,7 @@ public final class LovinsWrathScreen extends Screen {
 
     private void drawDotMatrix(GuiGraphics graphics, int x, int y, int[] pattern, float activeAnim, float hoverAnim) {
         float glow = Math.max(activeAnim, hoverAnim * 0.45F);
-        int litColor = lerpColor(0xFF6A7385, ACCENT, glow);
-        for (int r = 0; r < 3; r++) {
-            for (int c = 0; c < 3; c++) {
-                int v = pattern[r * 3 + c];
-                int color = v == 0 ? 0xFF222731 : litColor;
-                int px = x + c * 3;
-                int py = y + r * 3;
-                graphics.fill(px, py, px + 2, py + 2, color);
-            }
-        }
+        TacticalUiDraw.drawDotGlyph(graphics, x, y, pattern, lerpColor(0xFF6A7385, ACCENT, glow), 0xFF222731);
     }
 
     private void drawIcon(GuiGraphics graphics, int col, int row, int x, int y, int size, int argb) {
@@ -1449,19 +1413,11 @@ public final class LovinsWrathScreen extends Screen {
     }
 
     private void drawOutline(GuiGraphics graphics, int x, int y, int w, int h, int color) {
-        graphics.fill(x, y, x + w, y + 1, color);
-        graphics.fill(x, y + h - 1, x + w, y + h, color);
-        graphics.fill(x, y, x + 1, y + h, color);
-        graphics.fill(x + w - 1, y, x + w, y + h, color);
+        TacticalUiDraw.drawOutline(graphics, x, y, w, h, color);
     }
 
     private static int lerpColor(int from, int to, float t) {
-        float c = Mth.clamp(t, 0.0F, 1.0F);
-        int a = (int) Mth.lerp(c, (from >>> 24) & 0xFF, (to >>> 24) & 0xFF);
-        int r = (int) Mth.lerp(c, (from >>> 16) & 0xFF, (to >>> 16) & 0xFF);
-        int g = (int) Mth.lerp(c, (from >>> 8) & 0xFF, (to >>> 8) & 0xFF);
-        int b = (int) Mth.lerp(c, from & 0xFF, to & 0xFF);
-        return (a << 24) | (r << 16) | (g << 8) | b;
+        return TacticalUiDraw.lerpColor(from, to, t);
     }
 
     private static int withAlpha(int rgb, int alpha) {
@@ -1469,49 +1425,32 @@ public final class LovinsWrathScreen extends Screen {
     }
 
     private void drawFitted(GuiGraphics graphics, Component text, int x, int y, int available, int color) {
-        if (available <= 0) {
-            return;
-        }
-        drawFittedWithWidth(graphics, text, x, y, available, color, font.width(text));
+        TacticalUiDraw.drawFitted(graphics, font, text, x, y, available, color);
     }
 
     private void drawFittedWithWidth(GuiGraphics graphics, Component text, int x, int y, int available, int color, int measuredWidth) {
-        if (available <= 0) {
-            return;
-        }
+        if (available <= 0) return;
         if (measuredWidth <= available) {
             graphics.drawString(font, text, x, y, color, false);
         } else {
-            graphics.drawString(font, font.plainSubstrByWidth(text.getString(), Math.max(0, available - font.width("..."))) + "...", x, y, color, false);
+            TacticalUiDraw.drawFitted(graphics, font, text, x, y, available, color);
         }
     }
 
     private void drawScaledString(GuiGraphics graphics, String text, int x, int y, int color, float scale) {
         if (scale == 1.0F) {
             graphics.drawString(font, text, x, y, color, false);
-            return;
+        } else {
+            TacticalUiDraw.drawScaledString(graphics, font, text, x, y, color, scale);
         }
-        PoseStack pose = graphics.pose();
-        pose.pushPose();
-        pose.translate(x, y, 0.0F);
-        pose.scale(scale, scale, 1.0F);
-        graphics.drawString(font, text, 0, 0, color, false);
-        pose.popPose();
     }
 
     private void drawScaledFitted(GuiGraphics graphics, String text, int x, int y, int available, int color, float scale) {
-        if (available <= 0) {
-            return;
-        }
-        int unscaledAvail = (int) Math.floor(available / scale);
-        String clipped = font.width(text) <= unscaledAvail
-                ? text
-                : font.plainSubstrByWidth(text, Math.max(0, unscaledAvail - font.width("..."))) + "...";
-        drawScaledString(graphics, clipped, x, y, color, scale);
+        TacticalUiDraw.drawScaledFitted(graphics, font, text, x, y, available, color, scale);
     }
 
     private int scaledWidth(String text, float scale) {
-        return (int) Math.ceil(font.width(text) * scale);
+        return TacticalUiDraw.scaledWidth(font, text, scale);
     }
 
     private String modDropdownLabel() {

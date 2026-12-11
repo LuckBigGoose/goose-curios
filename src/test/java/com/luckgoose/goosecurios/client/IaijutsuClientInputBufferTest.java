@@ -186,12 +186,14 @@ class IaijutsuClientInputBufferTest {
 
     @Test
     void settingsScreenPlacesTargetEchoToggleInsideParryVfxTabUnderVfxMaster() {
-        List<IaijutsuSettingsScreen.SettingOption> parryVfxTab = IaijutsuSettingsScreen.optionsForTab(1);
-        assertTrue(parryVfxTab.contains(IaijutsuSettingsScreen.SettingOption.TARGET_ECHO_VFX),
-                "Target echo option must appear under the Parry VFX tab");
+        List<AbstractCurioSettingsScreen.OptionDef> parryVfxTab = IaijutsuSettingsScreen.optionsForTab(1);
+        AbstractCurioSettingsScreen.OptionDef targetEcho = parryVfxTab.stream()
+                .filter(o -> "target_echo_vfx".equals(o.labelKey()))
+                .findFirst().orElse(null);
+        assertNotNull(targetEcho, "Target echo option must appear under the Parry VFX tab");
         assertEquals(6, parryVfxTab.size());
-        assertTrue(IaijutsuSettingsScreen.SettingOption.TARGET_ECHO_VFX.defaultValue);
-        assertTrue(IaijutsuSettingsScreen.SettingOption.TARGET_ECHO_VFX.controlledByVfxMaster);
+        assertTrue(targetEcho.defaultValue());
+        assertTrue(targetEcho.controlledByMaster());
         assertEquals(IaijutsuSettings.ORDERED_KEYS.size(), IaijutsuSettingsScreen.optionsForTab(0).size());
     }
 
@@ -298,7 +300,7 @@ class IaijutsuClientInputBufferTest {
     @Test
     void settingsMenuCleanupAndSyncPacketDynamicGuardWindowsMatchSpec() {
         // 1. 设置界面已彻底清理废弃雷达开关，Audio & HUD 分页仅保留 5 项、总计 11 项
-        List<IaijutsuSettingsScreen.SettingOption> audioHudTab = IaijutsuSettingsScreen.optionsForTab(2);
+        List<AbstractCurioSettingsScreen.OptionDef> audioHudTab = IaijutsuSettingsScreen.optionsForTab(2);
         assertEquals(5, audioHudTab.size());
         assertEquals(11, IaijutsuSettings.ORDERED_KEYS.size());
 

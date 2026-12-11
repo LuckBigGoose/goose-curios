@@ -11,8 +11,6 @@ import net.minecraft.world.item.ItemStack;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
-import java.lang.reflect.Field;
-import java.lang.reflect.Method;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -57,17 +55,18 @@ class PlaybookSettingsScreenTest {
         when(stack.isEmpty()).thenReturn(false);
         when(stack.getTag()).thenReturn(null);
 
-        assertTrue(PlaybookSettings.isWornMaskEnabled(stack));
-        assertTrue(PlaybookSettings.isTransformVfxMasterEnabled(stack));
-        assertTrue(PlaybookSettings.isMaskEquipHudEnabled(stack));
-        assertTrue(PlaybookSettings.isBodyAfterimageTearEnabled(stack));
-        assertTrue(PlaybookSettings.isFaceChangeFlashEnabled(stack));
-        assertTrue(PlaybookSettings.isTransformCameraShakeEnabled(stack));
-        assertTrue(PlaybookSettings.isFinaleStageVfxEnabled(stack));
-        assertTrue(PlaybookSettings.isFinaleScreenFeedbackEnabled(stack));
-        assertTrue(PlaybookSettings.isSoundEffectsEnabled(stack));
-        assertTrue(PlaybookSettings.isHudDisplayEnabled(stack));
-        assertEquals(PlaybookSettings.DEFAULT_MASK, PlaybookSettings.maskOf(stack));
+        int mask = PlaybookSettings.maskOf(stack);
+        assertEquals(PlaybookSettings.DEFAULT_MASK, mask);
+        assertTrue(PlaybookSettings.isWornMaskEnabled(mask));
+        assertTrue(PlaybookSettings.isTransformVfxMasterEnabled(mask));
+        assertTrue(PlaybookSettings.isMaskEquipHudEnabled(mask));
+        assertTrue(PlaybookSettings.isBodyAfterimageTearEnabled(mask));
+        assertTrue(PlaybookSettings.isFaceChangeFlashEnabled(mask));
+        assertTrue(PlaybookSettings.isTransformCameraShakeEnabled(mask));
+        assertTrue(PlaybookSettings.isFinaleStageVfxEnabled(mask));
+        assertTrue(PlaybookSettings.isFinaleScreenFeedbackEnabled(mask));
+        assertTrue(PlaybookSettings.isSoundEffectsEnabled(mask));
+        assertTrue(PlaybookSettings.isHudDisplayEnabled(mask));
 
         CompoundTag copied = PlaybookSettings.copySettings(stack);
         for (String key : PlaybookSettings.ORDERED_KEYS) {
@@ -85,7 +84,7 @@ class PlaybookSettingsScreenTest {
         assertTrue(screen.isDefaultProfile());
 
         // Turning off the transform master disables itself + 4 transform sub-options in effective count (10 -> 5)
-        screen.toggleOption(PlaybookSettingsScreen.SettingOption.TRANSFORM_VFX_MASTER);
+        screen.toggleOptionIndex(1);
         assertEquals(5, screen.effectiveEnabledCount());
         assertFalse(screen.isDefaultProfile());
 
@@ -101,9 +100,9 @@ class PlaybookSettingsScreenTest {
         assertTrue(PlaybookSettings.isSoundEffectsEnabled(mask));
         assertTrue(PlaybookSettings.isHudDisplayEnabled(mask));
 
-        // Toggling WORN_MASK and HUD_DISPLAY reduces effective count further (5 -> 3)
-        screen.toggleOption(PlaybookSettingsScreen.SettingOption.WORN_MASK);
-        screen.toggleOption(PlaybookSettingsScreen.SettingOption.HUD_DISPLAY);
+        // Toggling WORN_MASK (0) and HUD_DISPLAY (9) reduces effective count further (5 -> 3)
+        screen.toggleOptionIndex(0);
+        screen.toggleOptionIndex(9);
         assertEquals(3, screen.effectiveEnabledCount());
         int mask2 = PlaybookSettings.maskOf(screen.getConfiguredStack());
         assertFalse(PlaybookSettings.isWornMaskEnabled(mask2));
@@ -120,50 +119,28 @@ class PlaybookSettingsScreenTest {
     void categoryTabsPartitionAllTenSettingsCleanly() {
         assertEquals(10, PlaybookSettingsScreen.optionsForTab(0).size());
         assertEquals(
-                List.of(
-                        PlaybookSettingsScreen.SettingOption.WORN_MASK,
-                        PlaybookSettingsScreen.SettingOption.TRANSFORM_VFX_MASTER,
-                        PlaybookSettingsScreen.SettingOption.MASK_EQUIP_HUD,
-                        PlaybookSettingsScreen.SettingOption.BODY_AFTERIMAGE_TEAR,
-                        PlaybookSettingsScreen.SettingOption.FACE_CHANGE_FLASH,
-                        PlaybookSettingsScreen.SettingOption.TRANSFORM_CAMERA_SHAKE
-                ),
-                PlaybookSettingsScreen.optionsForTab(1));
+                List.of("worn_mask", "transform_vfx_master", "mask_equip_hud",
+                        "body_afterimage_tear", "face_change_flash", "transform_camera_shake"),
+                PlaybookSettingsScreen.optionsForTab(1).stream().map(AbstractCurioSettingsScreen.OptionDef::labelKey).toList());
         assertEquals(
-                List.of(
-                        PlaybookSettingsScreen.SettingOption.FINALE_STAGE_VFX,
-                        PlaybookSettingsScreen.SettingOption.FINALE_SCREEN_FEEDBACK,
-                        PlaybookSettingsScreen.SettingOption.SOUND_EFFECTS,
-                        PlaybookSettingsScreen.SettingOption.HUD_DISPLAY
-                ),
-                PlaybookSettingsScreen.optionsForTab(2));
+                List.of("finale_stage_vfx", "finale_screen_feedback", "sound_effects", "hud_display"),
+                PlaybookSettingsScreen.optionsForTab(2).stream().map(AbstractCurioSettingsScreen.OptionDef::labelKey).toList());
     }
 
     @Test
-    void tinyViewportNeverProducesNanScrollOrNegativeMaxScroll() throws Exception {
+    void tinyViewportNeverProducesNanScrollOrNegativeMaxScroll() {
         PlaybookSettingsScreen screen = new PlaybookSettingsScreen(null, mock(AbstractContainerMenu.class), mock(Slot.class));
-        Field listTop = PlaybookSettingsScreen.class.getDeclaredField("listTop");
-        Field listBottom = PlaybookSettingsScreen.class.getDeclaredField("listBottom");
-        Field scroll = PlaybookSettingsScreen.class.getDeclaredField("scroll");
-        Method maxScroll = PlaybookSettingsScreen.class.getDeclaredMethod("maxScroll");
-        Method dragScrollbar = PlaybookSettingsScreen.class.getDeclaredMethod("dragScrollbar", double.class);
-        listTop.setAccessible(true);
-        listBottom.setAccessible(true);
-        scroll.setAccessible(true);
-        maxScroll.setAccessible(true);
-        dragScrollbar.setAccessible(true);
+        screen.listTop = 60;
+        screen.listBottom = 60;
+        assertEquals(0, screen.maxScroll());
+        screen.dragScrollbar(60.0D);
+        assertTrue(Double.isFinite(screen.scroll));
+        assertEquals(0.0D, screen.scroll);
 
-        listTop.setInt(screen, 60);
-        listBottom.setInt(screen, 60);
-        assertEquals(0, (int) maxScroll.invoke(screen));
-        dragScrollbar.invoke(screen, 60.0D);
-        assertTrue(Double.isFinite(scroll.getDouble(screen)));
-        assertEquals(0.0D, scroll.getDouble(screen));
-
-        listBottom.setInt(screen, 40);
-        assertEquals(0, (int) maxScroll.invoke(screen));
-        dragScrollbar.invoke(screen, 50.0D);
-        assertEquals(0.0D, scroll.getDouble(screen));
+        screen.listBottom = 40;
+        assertEquals(0, screen.maxScroll());
+        screen.dragScrollbar(50.0D);
+        assertEquals(0.0D, screen.scroll);
     }
 
     @Test
@@ -180,9 +157,9 @@ class PlaybookSettingsScreenTest {
         assertFalse(zhKeys.isEmpty());
         assertEquals(zhKeys, enKeys);
 
-        for (PlaybookSettingsScreen.SettingOption opt : PlaybookSettingsScreen.SettingOption.values()) {
-            assertTrue(zhKeys.contains("gui.goose_curios.playbook_settings." + opt.labelKey), opt.labelKey);
-            assertTrue(zhKeys.contains("gui.goose_curios.playbook_settings." + opt.hintKey), opt.hintKey);
+        for (AbstractCurioSettingsScreen.OptionDef opt : PlaybookSettingsScreen.OPTIONS) {
+            assertTrue(zhKeys.contains("gui.goose_curios.playbook_settings." + opt.labelKey()), opt.labelKey());
+            assertTrue(zhKeys.contains("gui.goose_curios.playbook_settings." + opt.hintKey()), opt.hintKey());
         }
 
         for (String key : zhKeys) {

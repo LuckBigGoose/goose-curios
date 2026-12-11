@@ -13,8 +13,6 @@ import org.junit.jupiter.api.Test;
 
 import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
-import java.lang.reflect.Field;
-import java.lang.reflect.Method;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -59,11 +57,12 @@ class BondWillSettingsScreenTest {
         when(stack.isEmpty()).thenReturn(false);
         when(stack.getTag()).thenReturn(null);
 
-        assertTrue(BondWillSettings.isTimeStopDesaturationEnabled(stack));
-        assertTrue(BondWillSettings.isTimeStopDistortionEnabled(stack));
-        assertTrue(BondWillSettings.isShotSoundEnabled(stack));
-        assertTrue(BondWillSettings.isShotEffectEnabled(stack));
-        assertFalse(BondWillSettings.isHitboxDisplayEnabled(stack));
+        int mask = BondWillSettings.maskOf(stack);
+        assertTrue(BondWillSettings.isTimeStopDesaturationEnabled(mask));
+        assertTrue(BondWillSettings.isTimeStopDistortionEnabled(mask));
+        assertTrue(BondWillSettings.isShotSoundEnabled(mask));
+        assertTrue(BondWillSettings.isShotEffectEnabled(mask));
+        assertFalse(BondWillSettings.isHitboxDisplayEnabled(mask));
 
         CompoundTag copied = BondWillSettings.copySettings(stack);
         assertTrue(copied.getBoolean(BondWillSettings.TIME_STOP_DESATURATION));
@@ -79,69 +78,49 @@ class BondWillSettingsScreenTest {
     void togglesOptionsUpdatesConfiguredStackAndResetsToDefaults() {
         BondWillSettingsScreen screen = new BondWillSettingsScreen(null, mock(AbstractContainerMenu.class), mockBondSlot());
 
-        assertEquals(4, screen.enabledCount());
+        assertEquals(4, screen.effectiveEnabledCount());
         assertTrue(screen.isDefaultProfile());
-        assertTrue(screen.isOptionEnabled(BondWillSettingsScreen.SettingOption.DESATURATION));
-        assertFalse(screen.isOptionEnabled(BondWillSettingsScreen.SettingOption.HITBOX_DISPLAY));
+        assertTrue(screen.isOptionIndexEnabled(0));
+        assertFalse(screen.isOptionIndexEnabled(4));
 
-        screen.toggleOption(BondWillSettingsScreen.SettingOption.DESATURATION);
-        screen.toggleOption(BondWillSettingsScreen.SettingOption.HITBOX_DISPLAY);
-        assertEquals(4, screen.enabledCount());
+        screen.toggleOptionIndex(0);
+        screen.toggleOptionIndex(4);
+        assertEquals(4, screen.effectiveEnabledCount());
         assertFalse(screen.isDefaultProfile());
-        ItemStack configured = screen.getConfiguredStack();
-        assertFalse(BondWillSettings.isTimeStopDesaturationEnabled(configured));
-        assertTrue(BondWillSettings.isHitboxDisplayEnabled(configured));
+        int mask = BondWillSettings.maskOf(screen.getConfiguredStack());
+        assertFalse(BondWillSettings.isTimeStopDesaturationEnabled(mask));
+        assertTrue(BondWillSettings.isHitboxDisplayEnabled(mask));
 
         screen.resetDefaults();
         assertTrue(screen.isDefaultProfile());
-        assertEquals(4, screen.enabledCount());
-        ItemStack restored = screen.getConfiguredStack();
-        assertTrue(BondWillSettings.isTimeStopDesaturationEnabled(restored));
-        assertTrue(BondWillSettings.isTimeStopDistortionEnabled(restored));
-        assertTrue(BondWillSettings.isShotSoundEnabled(restored));
-        assertTrue(BondWillSettings.isShotEffectEnabled(restored));
-        assertFalse(BondWillSettings.isHitboxDisplayEnabled(restored));
+        assertEquals(4, screen.effectiveEnabledCount());
+        int restored = BondWillSettings.maskOf(screen.getConfiguredStack());
+        assertEquals(BondWillSettings.DEFAULT_MASK, restored);
     }
 
     @Test
     void categoryTabsPartitionAllFiveSettingsCleanly() {
         assertEquals(5, BondWillSettingsScreen.optionsForTab(0).size());
-        assertEquals(
-                List.of(BondWillSettingsScreen.SettingOption.DESATURATION,
-                        BondWillSettingsScreen.SettingOption.DISTORTION),
-                BondWillSettingsScreen.optionsForTab(1));
-        assertEquals(
-                List.of(BondWillSettingsScreen.SettingOption.SHOT_SOUND,
-                        BondWillSettingsScreen.SettingOption.SHOT_EFFECT,
-                        BondWillSettingsScreen.SettingOption.HITBOX_DISPLAY),
-                BondWillSettingsScreen.optionsForTab(2));
+        assertEquals(List.of("desaturation", "distortion"),
+                BondWillSettingsScreen.optionsForTab(1).stream().map(AbstractCurioSettingsScreen.OptionDef::labelKey).toList());
+        assertEquals(List.of("shot_sound", "shot_effect", "hitbox_display"),
+                BondWillSettingsScreen.optionsForTab(2).stream().map(AbstractCurioSettingsScreen.OptionDef::labelKey).toList());
     }
 
     @Test
-    void tinyViewportNeverProducesNanScrollOrNegativeMaxScroll() throws Exception {
+    void tinyViewportNeverProducesNanScrollOrNegativeMaxScroll() {
         BondWillSettingsScreen screen = new BondWillSettingsScreen(null, mock(AbstractContainerMenu.class), mock(Slot.class));
-        Field listTop = BondWillSettingsScreen.class.getDeclaredField("listTop");
-        Field listBottom = BondWillSettingsScreen.class.getDeclaredField("listBottom");
-        Field scroll = BondWillSettingsScreen.class.getDeclaredField("scroll");
-        Method maxScroll = BondWillSettingsScreen.class.getDeclaredMethod("maxScroll");
-        Method dragScrollbar = BondWillSettingsScreen.class.getDeclaredMethod("dragScrollbar", double.class);
-        listTop.setAccessible(true);
-        listBottom.setAccessible(true);
-        scroll.setAccessible(true);
-        maxScroll.setAccessible(true);
-        dragScrollbar.setAccessible(true);
+        screen.listTop = 60;
+        screen.listBottom = 60;
+        assertEquals(0, screen.maxScroll());
+        screen.dragScrollbar(60.0D);
+        assertTrue(Double.isFinite(screen.scroll));
+        assertEquals(0.0D, screen.scroll);
 
-        listTop.setInt(screen, 60);
-        listBottom.setInt(screen, 60);
-        assertEquals(0, (int) maxScroll.invoke(screen));
-        dragScrollbar.invoke(screen, 60.0D);
-        assertTrue(Double.isFinite(scroll.getDouble(screen)));
-        assertEquals(0.0D, scroll.getDouble(screen));
-
-        listBottom.setInt(screen, 40);
-        assertEquals(0, (int) maxScroll.invoke(screen));
-        dragScrollbar.invoke(screen, 50.0D);
-        assertEquals(0.0D, scroll.getDouble(screen));
+        screen.listBottom = 40;
+        assertEquals(0, screen.maxScroll());
+        screen.dragScrollbar(50.0D);
+        assertEquals(0.0D, screen.scroll);
     }
 
     @Test

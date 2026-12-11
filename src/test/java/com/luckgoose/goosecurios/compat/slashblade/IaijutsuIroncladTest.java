@@ -8,7 +8,7 @@ import com.luckgoose.goosecurios.compat.slashblade.IaijutsuIroncladState.Phase;
 import com.luckgoose.goosecurios.compat.slashblade.IaijutsuIroncladState.PlayerData;
 import com.luckgoose.goosecurios.network.IaijutsuFxPacket;
 import com.luckgoose.goosecurios.network.IaijutsuGuardInputPacket;
-import com.luckgoose.goosecurios.network.IaijutsuSettingsUpdatePacket;
+import com.luckgoose.goosecurios.network.CurioSettingsUpdatePacket;
 import com.luckgoose.goosecurios.network.CurioConfigSyncPacket;
 import com.luckgoose.goosecurios.network.IaijutsuSyncPacket;
 import io.netty.buffer.Unpooled;
@@ -543,9 +543,10 @@ class IaijutsuIroncladTest {
             assertEquals(sync, decodedSync);
             assertEquals(customMask, decodedSync.settingsMask());
 
-            IaijutsuSettingsUpdatePacket updatePkt = new IaijutsuSettingsUpdatePacket(3, 12, customMask);
-            IaijutsuSettingsUpdatePacket.encode(updatePkt, buf);
-            assertEquals(updatePkt, IaijutsuSettingsUpdatePacket.decode(buf));
+            CurioSettingsUpdatePacket updatePkt = new CurioSettingsUpdatePacket(
+                    CurioSettingsUpdatePacket.Kind.IAIJUTSU, 3, 12, customMask);
+            CurioSettingsUpdatePacket.encode(updatePkt, buf);
+            assertEquals(updatePkt, CurioSettingsUpdatePacket.decode(buf));
 
             // Verify per-tier VFX master override, default-on target echo, default-off simplify toggle & independent audio/HUD bitmask rules
             assertFalse(IaijutsuSettings.isSimplifyAllVfxEnabled(IaijutsuSettings.DEFAULT_MASK));
