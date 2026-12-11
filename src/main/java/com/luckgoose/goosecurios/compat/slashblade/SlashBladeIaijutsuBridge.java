@@ -1270,21 +1270,25 @@ public final class SlashBladeIaijutsuBridge {
         }
     }
 
-    private static boolean isActiveLockoutTarget(LivingEntity user) {
-        return user != null
-                && !user.level().isClientSide()
-                && IaijutsuIroncladState.isEquipped(user.getUUID())
-                && isSlashBlade(user.getMainHandItem());
+    private static boolean isActiveLockoutTarget(LivingEntity rawUser) {
+        if (rawUser == null || rawUser.level().isClientSide()) {
+            return false;
+        }
+        LivingEntity wearer = IaijutsuEventHandler.resolveCanonicalWearer(rawUser);
+        return wearer != null
+                && IaijutsuIroncladState.isEquipped(wearer.getUUID())
+                && isSlashBlade(wearer.getMainHandItem());
     }
 
     private static void onSlashBladeUpdate(SlashBladeEvent.UpdateEvent event) {
         if (!IaijutsuIroncladState.hasAnyEquipped() || !event.isSelected()) {
             return;
         }
-        if (!(event.getEntity() instanceof LivingEntity wearer) || wearer.level().isClientSide()) {
+        if (!(event.getEntity() instanceof LivingEntity rawWearer) || rawWearer.level().isClientSide()) {
             return;
         }
-        if (!IaijutsuIroncladState.isEquipped(wearer.getUUID())) {
+        LivingEntity wearer = IaijutsuEventHandler.resolveCanonicalWearer(rawWearer);
+        if (wearer == null || !IaijutsuIroncladState.isEquipped(wearer.getUUID())) {
             return;
         }
         IaijutsuIroncladState.PlayerData data = IaijutsuIroncladState.getIfPresent(wearer.getUUID());
