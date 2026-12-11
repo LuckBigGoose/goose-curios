@@ -21,7 +21,6 @@ import com.luckgoose.goosecurios.config.NineCalamitiesConfig;
 import com.luckgoose.goosecurios.network.ModNetwork;
 import com.luckgoose.goosecurios.network.NineCalamitiesFloatingWandsSyncPacket;
 import com.luckgoose.goosecurios.network.NineCalamitiesFloatingWandsSyncPacket.FloatingWandEntry;
-import net.minecraft.core.particles.DustParticleOptions;
 import net.minecraft.core.particles.ParticleOptions;
 import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.core.registries.BuiltInRegistries;
@@ -48,7 +47,6 @@ import net.minecraft.world.phys.Vec3;
 import net.minecraftforge.fml.loading.FMLEnvironment;
 import net.minecraftforge.network.PacketDistributor;
 import org.jetbrains.annotations.Nullable;
-import org.joml.Vector3f;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -57,6 +55,7 @@ import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -118,11 +117,11 @@ public final class NineCalamitiesVolleyManager {
     /** 当前线程中正在代施法的副魔杖上下文（用于 WandUtil 代理与伤害/实体追踪）。 */
     private static final ThreadLocal<SecondaryExecutionContext> ACTIVE_SECONDARY_CTX = new ThreadLocal<>();
 
-    /** 当前正在进行联合施法/引导的玩家会话（仅服务端）。 */
+    /** 当前正在进行联合施法/引导的玩家会话（服务端写入，单机客户端 getUseDuration 偶发并发读故保留 CHM）。 */
     private static final Map<UUID, CastSession> ACTIVE_SESSIONS = new ConcurrentHashMap<>();
 
-    /** 每位玩家上次广播给追踪客户端的浮杖快照指纹，避免状态未变时发包。 */
-    private static final Map<UUID, SyncFingerprint> LAST_SYNC_FINGERPRINTS = new ConcurrentHashMap<>();
+    /** 每位玩家上次广播给追踪客户端的浮杖快照指纹，避免状态未变时发包（仅服务端主线程）。 */
+    private static final Map<UUID, SyncFingerprint> LAST_SYNC_FINGERPRINTS = new HashMap<>();
 
     /** 客户端同步过来的本地玩家联合吟唱/副杖引导覆盖态（仅用于本地 getUseDuration 与 onUseTick 同步）。 */
     private static volatile int clientLocalChantOverrideTicks;
@@ -279,7 +278,7 @@ public final class NineCalamitiesVolleyManager {
         boolean populated;
     }
 
-    private static final Map<UUID, HotbarSteadyCache> HOTBAR_STEADY_CACHES = new ConcurrentHashMap<>();
+    private static final Map<UUID, HotbarSteadyCache> HOTBAR_STEADY_CACHES = new HashMap<>();
 
     // ==================== 线程上下文查询（供 Mixin 与事件使用） ====================
 
@@ -697,7 +696,7 @@ public final class NineCalamitiesVolleyManager {
         }
         if (!session.needsHoldUsing()) {
             ACTIVE_SESSIONS.remove(sp.getUUID(), session);
-            int fired = session.mainSpellFired ? fireAllSecondariesOnce(sp, session) : 0;
+            int fired = session.mainSpellFired ? fireSecondaries(sp, session, true) : 0;
             syncCurrentState(sp, fired > 0, fired);
             return;
         }
@@ -880,11 +879,8 @@ public final class NineCalamitiesVolleyManager {
         }
         int castTime = Math.max(0, mainStack.getUseDuration() - remainingUseDuration);
 
-        // 吟唱蓄力阶段：每 4 tick 在悬浮魔杖位置散发蓄能粒子，并同步驱动依赖 useSpell 的非引导副杖（如地震/散射法杖/照明等）
+        // 吟唱蓄力阶段：蓄能粒子由客户端 NineCalamitiesFloatingWandRenderer 本地绘制（P3 零 S2C 粒子洪峰），服务端仅驱动依赖 useSpell 的非引导副杖
         if (castTime < session.effectiveChantTicks) {
-            if (castTime % 4 == 0) {
-                emitChantParticles(player, session, castTime);
-            }
             if (castTime > 0) {
                 tickNonChargingUseSpells(player, session, castTime);
             }
@@ -895,7 +891,7 @@ public final class NineCalamitiesVolleyManager {
             // 主手为持续引导类：达到统一前摇 T_max 后激活副魔杖
             if (!session.nonChargingFired) {
                 session.nonChargingFired = true;
-                int firedNonCharging = fireNonChargingSecondaries(player, session);
+                int firedNonCharging = fireSecondaries(player, session, false);
                 if (!session.channelingBroadcasted) {
                     session.channelingBroadcasted = true;
                     List<ResolvedFloatingWand> liveWands = collectFloatingWands(player, NineCalamitiesConfig.Params.fromConfig());
@@ -928,7 +924,7 @@ public final class NineCalamitiesVolleyManager {
             syncCurrentState(player, false, 0);
             return;
         }
-        int fired = session.mainSpellFired ? fireAllSecondariesOnce(player, session) : 0;
+        int fired = session.mainSpellFired ? fireSecondaries(player, session, true) : 0;
         if (!session.mainSpellFired) {
             stopTickedNonChargingSecondaries(player, session, mainStack.getUseDuration());
         }
@@ -984,7 +980,7 @@ public final class NineCalamitiesVolleyManager {
             locked.add(new LockedSecondary(instantSecondaries.get(i), i, instantSecondaries.size()));
         }
         CastSession oneShot = new CastSession(player.getUUID(), player.getInventory().selected, mainStack, false, false, 0, locked);
-        int fired = fireAllSecondariesOnce(player, oneShot);
+        int fired = fireSecondaries(player, oneShot, true);
         if (fired > 0) {
             syncCurrentState(player, true, fired);
         }
@@ -992,7 +988,7 @@ public final class NineCalamitiesVolleyManager {
 
     // ==================== 副魔杖执行与投射物汇聚 ====================
 
-    private static int fireAllSecondariesOnce(ServerPlayer player, CastSession session) {
+    private static int fireSecondaries(ServerPlayer player, CastSession session, boolean includeCharging) {
         if (!player.isAlive() || !NineCalamitiesEventHandler.hasNineCalamitiesRing(player)
                 || isSilencedByRevelationFix(player)) {
             return 0;
@@ -1002,35 +998,10 @@ public final class NineCalamitiesVolleyManager {
         int fired = 0;
         boolean[] soulsChanged = {false};
         for (LockedSecondary sec : session.secondaries) {
-            if (sec.finished) {
+            if (sec.finished || (!includeCharging && sec.isCharging)) {
                 continue;
             }
-            if (executeSingleSecondary(player, sec, params, aimPoint, true, soulsChanged)) {
-                sec.finished = true;
-                fired++;
-            }
-        }
-        if (soulsChanged[0]) {
-            SEHelper.sendSEUpdatePacket(player);
-        }
-        NineCalamitiesEventHandler.flushCastBonusSyncIfDirty(player);
-        return fired;
-    }
-
-    private static int fireNonChargingSecondaries(ServerPlayer player, CastSession session) {
-        if (!player.isAlive() || !NineCalamitiesEventHandler.hasNineCalamitiesRing(player)
-                || isSilencedByRevelationFix(player)) {
-            return 0;
-        }
-        NineCalamitiesConfig.Params params = NineCalamitiesConfig.Params.fromConfig();
-        Vec3 aimPoint = raycastAimPoint(player.serverLevel(), player, AIM_RAYCAST_RANGE);
-        int fired = 0;
-        boolean[] soulsChanged = {false};
-        for (LockedSecondary sec : session.secondaries) {
-            if (sec.isCharging || sec.finished) {
-                continue;
-            }
-            if (executeSingleSecondary(player, sec, params, aimPoint, false, soulsChanged)) {
+            if (executeSingleSecondary(player, sec, params, aimPoint, includeCharging, soulsChanged)) {
                 sec.finished = true;
                 fired++;
             }
@@ -1060,7 +1031,7 @@ public final class NineCalamitiesVolleyManager {
         int firedNonCharging = 0;
         if (!session.nonChargingFired) {
             session.nonChargingFired = true;
-            firedNonCharging = fireNonChargingSecondaries(player, session);
+            firedNonCharging = fireSecondaries(player, session, false);
         }
         if (!session.channelingBroadcasted) {
             session.channelingBroadcasted = true;
@@ -1299,7 +1270,6 @@ public final class NineCalamitiesVolleyManager {
                         emitBreathParticlesFromLaunch(level, player, spell, launchPos, aimPoint);
                     }
                     NineCalamitiesEventHandler.recordSpellCastFromVolley(player, spell, wandStack, false);
-                    emitBurstParticles(level, launchPos, sec.spellColorRgb, 3);
 
                     if (maxShots > 0 && sec.shotsFired >= maxShots) {
                         sec.finished = true;
@@ -1497,7 +1467,6 @@ public final class NineCalamitiesVolleyManager {
                 SEHelper.addCooldown(player, focus.getItem(), cooldown);
             }
             NineCalamitiesEventHandler.recordSpellCastFromVolley(player, spell, wandStack, true);
-            emitBurstParticles(level, launchPos, sec.spellColorRgb, 8);
             return true;
         } catch (Throwable t) {
             LOGGER.warn("Nine Calamities secondary cast failed for wand {}: {}", sec.wandItemId, t.toString());
@@ -1671,29 +1640,31 @@ public final class NineCalamitiesVolleyManager {
         }
     }
 
+    private record ChantSnapshot(boolean chanting, boolean channeling, int chantTotal, int elapsed) {
+        static ChantSnapshot of(ServerPlayer player, @Nullable CastSession session, boolean requireUsing) {
+            if (session == null || (requireUsing && !player.isUsingItem()) || !session.needsHoldUsing()) {
+                return new ChantSnapshot(false, false, 0, 0);
+            }
+            boolean channeling = session.hasAnyCharging() && (session.nonChargingFired || session.mainTriggerAttempted);
+            int elapsed = player.isUsingItem()
+                    ? Math.max(0, player.getUseItem().getUseDuration() - player.getUseItemRemainingTicks())
+                    : 0;
+            return new ChantSnapshot(true, channeling, session.effectiveChantTicks, elapsed);
+        }
+    }
+
     public static void syncToTrackingViewer(ServerPlayer viewer, ServerPlayer target) {
         if (viewer == null || target == null || viewer.connection == null) {
             return;
         }
-        boolean active = NineCalamitiesEventHandler.hasNineCalamitiesRing(target) && isWandStack(target.getMainHandItem());
-        if (!active) {
+        if (!NineCalamitiesEventHandler.hasNineCalamitiesRing(target) || !isWandStack(target.getMainHandItem())) {
             return;
         }
-        NineCalamitiesConfig.Params params = NineCalamitiesConfig.Params.fromConfig();
-        List<ResolvedFloatingWand> floating = collectFloatingWands(target, params);
-        CastSession session = ACTIVE_SESSIONS.get(target.getUUID());
-        boolean chanting = session != null && target.isUsingItem() && session.needsHoldUsing();
-        boolean channeling = chanting && session.hasAnyCharging()
-                && (session.nonChargingFired || session.mainTriggerAttempted);
-        int chantTotal = session != null ? session.effectiveChantTicks : 0;
-        int elapsed = chanting
-                ? Math.max(0, target.getUseItem().getUseDuration() - target.getUseItemRemainingTicks())
-                : 0;
-
-        NineCalamitiesFloatingWandsSyncPacket packet = buildPacket(
-                target.getUUID(), true, floating, chanting, channeling, chantTotal, elapsed, false, 0
-        );
-        ModNetwork.sendToPlayer(viewer, packet);
+        List<ResolvedFloatingWand> floating = collectFloatingWands(target, NineCalamitiesConfig.Params.fromConfig());
+        ChantSnapshot snap = ChantSnapshot.of(target, ACTIVE_SESSIONS.get(target.getUUID()), true);
+        ModNetwork.sendToPlayer(viewer, buildPacket(
+                target.getUUID(), true, floating, snap.chanting(), snap.channeling(),
+                snap.chantTotal(), snap.elapsed(), false, 0, true));
     }
 
     public static void invalidateHotbarCaches() {
@@ -1719,20 +1690,11 @@ public final class NineCalamitiesVolleyManager {
         List<ResolvedFloatingWand> floating = active
                 ? collectFloatingWands(player, NineCalamitiesConfig.Params.fromConfig())
                 : List.of();
-        CastSession session = ACTIVE_SESSIONS.get(player.getUUID());
-        boolean chanting = active && session != null && player.isUsingItem() && session.needsHoldUsing();
-        boolean channeling = chanting && session.hasAnyCharging()
-                && (session.nonChargingFired || session.mainTriggerAttempted);
-        int chantTotal = chanting ? session.effectiveChantTicks : 0;
-        int elapsed = chanting
-                ? Math.max(0, player.getUseItem().getUseDuration() - player.getUseItemRemainingTicks())
-                : 0;
-
-        SyncFingerprint prev = LAST_SYNC_FINGERPRINTS.get(player.getUUID());
-        SyncFingerprint fp = buildFingerprint(active, floating, chanting, channeling, chantTotal);
-        boolean includeWands = !active || prev == null || !prev.active() || !prev.keys().equals(fp.keys());
-        LAST_SYNC_FINGERPRINTS.put(player.getUUID(), fp);
-        broadcastFloatingState(player, floating, chanting, channeling, chantTotal, elapsed, burstTriggered, burstCount, includeWands);
+        ChantSnapshot snap = active
+                ? ChantSnapshot.of(player, ACTIVE_SESSIONS.get(player.getUUID()), true)
+                : new ChantSnapshot(false, false, 0, 0);
+        broadcastFloatingState(player, floating, snap.chanting(), snap.channeling(),
+                snap.chantTotal(), snap.elapsed(), burstTriggered, burstCount);
     }
 
     private static void broadcastFloatingState(
@@ -1777,21 +1739,6 @@ public final class NineCalamitiesVolleyManager {
                 burstTriggered, burstCount, includeWands
         );
         ModNetwork.CHANNEL.send(PacketDistributor.TRACKING_ENTITY_AND_SELF.with(() -> player), packet);
-    }
-
-    private static NineCalamitiesFloatingWandsSyncPacket buildPacket(
-            UUID uuid,
-            boolean active,
-            List<ResolvedFloatingWand> floating,
-            boolean chanting,
-            boolean channeling,
-            int chantTotalTicks,
-            int chantElapsedTicks,
-            boolean burstTriggered,
-            int burstCount
-    ) {
-        return buildPacket(uuid, active, floating, chanting, channeling, chantTotalTicks, chantElapsedTicks,
-                burstTriggered, burstCount, true);
     }
 
     private static NineCalamitiesFloatingWandsSyncPacket buildPacket(
@@ -1919,30 +1866,6 @@ public final class NineCalamitiesVolleyManager {
         return level.clip(new ClipContext(eye, end, ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, player));
     }
 
-    private static void emitChantParticles(ServerPlayer player, CastSession session, int castTime) {
-        ServerLevel level = player.serverLevel();
-        float progress = session.effectiveChantTicks > 0
-                ? Mth.clamp((float) castTime / session.effectiveChantTicks, 0.0F, 1.0F)
-                : 1.0F;
-        for (LockedSecondary sec : session.secondaries) {
-            NineCalamitiesFormationMath.FloatingSlotPose pose = NineCalamitiesFormationMath.computeFloatingPose(
-                    player.position(), player.yBodyRot, player.isCrouching(),
-                    sec.formationIndex, sec.formationTotal,
-                    player.tickCount * 0.05F, progress, 0.0F, player.getLookAngle()
-            );
-            DustParticleOptions dust = dustForColor(sec.spellColorRgb, 0.65F + 0.35F * progress);
-            level.sendParticles(dust, pose.worldPos().x, pose.worldPos().y, pose.worldPos().z,
-                    2, 0.09D, 0.09D, 0.09D, 0.01D);
-        }
-    }
-
-    private static void emitBurstParticles(ServerLevel level, Vec3 pos, int colorRgb, int count) {
-        DustParticleOptions dust = dustForColor(colorRgb, 1.05F);
-        level.sendParticles(dust, pos.x, pos.y, pos.z, count, 0.14D, 0.14D, 0.14D, 0.04D);
-        level.sendParticles(ParticleTypes.ENCHANTED_HIT, pos.x, pos.y, pos.z, Math.max(2, count / 2),
-                0.10D, 0.10D, 0.10D, 0.06D);
-    }
-
     private static void emitBreathParticlesFromLaunch(ServerLevel level, ServerPlayer player, ISpell spell, Vec3 launchPos, Vec3 aimPoint) {
         ParticleOptions particle = null;
         try {
@@ -1957,17 +1880,10 @@ public final class NineCalamitiesVolleyManager {
             dir = player.getLookAngle();
         }
         dir = dir.normalize();
-        for (int step = 1; step <= 4; step++) {
-            Vec3 pt = launchPos.add(dir.scale(step * 1.1D));
+        for (int step = 1; step <= 2; step++) {
+            Vec3 pt = launchPos.add(dir.scale(step * 1.4D));
             level.sendParticles(particle, pt.x, pt.y, pt.z, 2, 0.12D, 0.10D, 0.12D, 0.02D);
         }
-    }
-
-    private static DustParticleOptions dustForColor(int rgb, float scale) {
-        float r = ((rgb >> 16) & 0xFF) / 255.0F;
-        float g = ((rgb >> 8) & 0xFF) / 255.0F;
-        float b = (rgb & 0xFF) / 255.0F;
-        return new DustParticleOptions(new Vector3f(r, g, b), scale);
     }
 
     private static String getItemId(ItemStack stack) {
@@ -2002,55 +1918,41 @@ public final class NineCalamitiesVolleyManager {
     }
 
     private static void discardOwnedSecondaryBeams(ServerLevel level, ServerPlayer player, long channelKey) {
-        if (level == null || player == null) {
-            return;
-        }
-        try {
-            List<AbstractBeam> beams = level.getEntitiesOfClass(
-                    AbstractBeam.class,
-                    player.getBoundingBox().inflate(6.0D),
-                    beam -> beam.getOwner() == player
-            );
-            for (AbstractBeam beam : beams) {
-                NineCalamitiesEventHandler.SecondaryEntityTag tag = NineCalamitiesEventHandler.peekSecondaryEntityTag(beam);
-                if (tag != null && tag.castNonce() == channelKey) {
-                    beam.discard();
-                }
-            }
-        } catch (Throwable ignored) {
-            // 兼容 Goety 旧版（2.5.36.1 无 AbstractBeam 基类）
-        }
+        discardOwnedSecondaryBeams(level, player, channelKey, null);
     }
 
     private static void discardAllOwnedSecondaryBeams(ServerLevel level, ServerPlayer player, List<LockedSecondary> secondaries) {
-        if (level == null || player == null || secondaries.isEmpty()) {
+        if (!secondaries.isEmpty()) {
+            discardOwnedSecondaryBeams(level, player, 0L, secondaries);
+        }
+    }
+
+    private static void discardOwnedSecondaryBeams(ServerLevel level, ServerPlayer player, long singleChannelKey,
+                                                   @Nullable List<LockedSecondary> allSecondaries) {
+        if (level == null || player == null) {
             return;
         }
-        try {
-            List<AbstractBeam> beams = level.getEntitiesOfClass(
-                    AbstractBeam.class,
-                    player.getBoundingBox().inflate(6.0D),
-                    beam -> beam.getOwner() == player
-            );
-            if (beams.isEmpty()) {
-                return;
+        List<AbstractBeam> beams = level.getEntitiesOfClass(
+                AbstractBeam.class, player.getBoundingBox().inflate(6.0D), beam -> beam.getOwner() == player);
+        for (AbstractBeam beam : beams) {
+            NineCalamitiesEventHandler.SecondaryEntityTag tag = NineCalamitiesEventHandler.peekSecondaryEntityTag(beam);
+            if (tag == null) {
+                continue;
             }
-            for (AbstractBeam beam : beams) {
-                NineCalamitiesEventHandler.SecondaryEntityTag tag = NineCalamitiesEventHandler.peekSecondaryEntityTag(beam);
-                if (tag == null) {
-                    continue;
+            if (allSecondaries == null) {
+                if (tag.castNonce() == singleChannelKey) {
+                    beam.discard();
                 }
+            } else {
                 long beamChannel = tag.castNonce();
-                for (int i = 0, n = secondaries.size(); i < n; i++) {
-                    LockedSecondary sec = secondaries.get(i);
+                for (int i = 0, n = allSecondaries.size(); i < n; i++) {
+                    LockedSecondary sec = allSecondaries.get(i);
                     if (sec.isCharging && sec.channelKey == beamChannel) {
                         beam.discard();
                         break;
                     }
                 }
             }
-        } catch (Throwable ignored) {
-            // 兼容 Goety 旧版（2.5.36.1 无 AbstractBeam 基类）
         }
     }
 

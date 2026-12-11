@@ -21,6 +21,7 @@ import net.minecraft.client.renderer.GameRenderer;
 import net.minecraft.client.renderer.MultiBufferSource;
 import net.minecraft.client.renderer.texture.OverlayTexture;
 import net.minecraft.core.particles.DustParticleOptions;
+import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.util.Mth;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemDisplayContext;
@@ -33,12 +34,12 @@ import net.minecraftforge.client.event.RenderPlayerEvent;
 import org.joml.Matrix4f;
 import org.joml.Vector3f;
 
+import java.util.HashMap;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * 九魔·九厄：玩家背后悬浮魔杖 3D 扇翼阵列与魔法光环/粒子动效渲染器（支持第三人称与多人可见）。
@@ -46,7 +47,7 @@ import java.util.concurrent.ConcurrentHashMap;
 @OnlyIn(Dist.CLIENT)
 public final class NineCalamitiesFloatingWandRenderer {
 
-    private static final Map<UUID, PlayerFloatingState> STATES = new ConcurrentHashMap<>();
+    private static final Map<UUID, PlayerFloatingState> STATES = new HashMap<>();
 
     private NineCalamitiesFloatingWandRenderer() {
     }
@@ -144,6 +145,8 @@ public final class NineCalamitiesFloatingWandRenderer {
             if (isLocal) {
                 NineCalamitiesClientDisplay.notifyLocalVolleyBurst(packet.burstCount());
             }
+            // P3: 齐射爆发粒子由追踪端本地生成，零服务端 sendParticles 网络洪峰
+            emitClientBurstParticles(mc, packet.playerUuid(), state);
         }
 
         if (isLocal) {
@@ -280,7 +283,101 @@ public final class NineCalamitiesFloatingWandRenderer {
                         pose.worldPos().z + (mc.level.random.nextDouble() - 0.5D) * 0.16D,
                         0.0D, 0.015D, 0.0D
                 );
+                if (state.channeling && (state.idleParticleCounter & 3) == 0) {
+                    mc.level.addParticle(
+                            ParticleTypes.ENCHANTED_HIT,
+                            pose.worldPos().x, pose.worldPos().y + 0.12D, pose.worldPos().z,
+                            (mc.level.random.nextDouble() - 0.5D) * 0.06D, 0.02D,
+                            (mc.level.random.nextDouble() - 0.5D) * 0.06D
+                    );
+                }
             }
+        }
+    }
+
+    private static void emitClientBurstParticles(Minecraft mc, UUID playerUuid, PlayerFloatingState state) {
+        if (mc.level == null || !GooseClientConfig.nineCalamitiesVfxEnabled() || state.slots.isEmpty()) {
+            return;
+        }
+        Player player = mc.level.getPlayerByUUID(playerUuid);
+        if (player == null || !player.isAlive() || player.isInvisible()
+                || BondWillCloakRenderState.shouldCloak(player)
+                || (player == mc.player && mc.options.getCameraType().isFirstPerson())) {
+            return;
+        }
+        int presentCount = countPresent(state);
+        if (presentCount <= 0) {
+            return;
+        }
+        var rnd = mc.level.random;
+        for (WandAnimSlot slot : state.slots.values()) {
+            if (!slot.present || slot.presence < 0.2F) {
+                continue;
+            }
+            Vec3 pos = NineCalamitiesFormationMath.computeFloatingPose(
+                    player.position(), state.yawInitialized ? state.smoothBodyYaw : player.yBodyRot,
+                    player.isCrouching(), Math.round(slot.currentIndex), presentCount,
+                    state.animTime, 1.0F, 1.0F, player.getLookAngle()).worldPos();
+            DustParticleOptions dust = new DustParticleOptions(new Vector3f(
+                    ((slot.spellColorRgb >> 16) & 0xFF) / 255.0F,
+                    ((slot.spellColorRgb >> 8) & 0xFF) / 255.0F,
+                    (slot.spellColorRgb & 0xFF) / 255.0F), 1.05F);
+            for (int i = 0; i < 6; i++) {
+                mc.level.addParticle(dust,
+                        pos.x + (rnd.nextDouble() - 0.5D) * 0.28D,
+                        pos.y + (rnd.nextDouble() - 0.5D) * 0.28D,
+                        pos.z + (rnd.nextDouble() - 0.5D) * 0.28D,
+                        (rnd.nextDouble() - 0.5D) * 0.08D, (rnd.nextDouble() - 0.5D) * 0.08D, (rnd.nextDouble() - 0.5D) * 0.08D);
+            }
+            for (int i = 0; i < 3; i++) {
+                mc.level.addParticle(ParticleTypes.ENCHANTED_HIT,
+                        pos.x + (rnd.nextDouble() - 0.5D) * 0.20D,
+                        pos.y + (rnd.nextDouble() - 0.5D) * 0.20D,
+                        pos.z + (rnd.nextDouble() - 0.5D) * 0.20D,
+                        (rnd.nextDouble() - 0.5D) * 0.12D, (rnd.nextDouble() - 0.5D) * 0.12D, (rnd.nextDouble() - 0.5D) * 0.12D);
+            }
+        }
+    }
+
+    /** 玩家背后浮杖扇阵帧坐标系（复用于 3D 魔杖本体渲染与能量环世界绘制，消除双份重复三角计算）。 */
+    private record FormationFrame(double sinYaw, double cosYaw, double aimX, double aimY, double aimZ,
+                                  float safeTotal, double baseY, double arcRadius, double bobAmp) {
+        static FormationFrame of(Player player, PlayerFloatingState state, float bodyYaw, Vec3 lookDir) {
+            double yawRad = Math.toRadians(bodyYaw);
+            double sinYaw = Math.sin(yawRad);
+            double cosYaw = Math.cos(yawRad);
+            double lookLenSq = lookDir.lengthSqr();
+            double aimX, aimY, aimZ;
+            if (lookLenSq > 1.0E-5D) {
+                double invLen = 1.0D / Math.sqrt(lookLenSq);
+                aimX = lookDir.x * invLen;
+                aimY = lookDir.y * invLen;
+                aimZ = lookDir.z * invLen;
+            } else {
+                aimX = -sinYaw;
+                aimY = 0.0D;
+                aimZ = cosYaw;
+            }
+            float safeTotal = Math.max(1.0F, state.smoothTotalCount);
+            double baseY = player.isCrouching() ? 1.04D : 1.32D;
+            double arcRadius = 0.72D + 0.038D * Math.min(NineCalamitiesFormationMath.MAX_FLOATING_SLOTS, safeTotal)
+                    + 0.14D * state.smoothChantProgress;
+            double bobAmp = 0.052D * (1.0D - 0.45D * state.smoothChantProgress);
+            return new FormationFrame(sinYaw, cosYaw, aimX, aimY, aimZ, safeTotal, baseY, arcRadius, bobAmp);
+        }
+
+        void slotOffset(WandAnimSlot slot, PlayerFloatingState state, double[] out) {
+            double angleRad = Math.toRadians(computeFanAngleDeg(slot.currentIndex, safeTotal));
+            double cosA = Math.cos(angleRad);
+            double sinA = Math.sin(angleRad);
+            double backDist = 0.78D - 0.20D * (1.0D - cosA) - 0.14D * state.smoothChantProgress;
+            double lateral = sinA * arcRadius;
+            double vertical = cosA * (arcRadius * 0.58D) - 0.06D;
+            double bobY = Math.sin(state.animTime * 2.7D + slot.currentIndex * 1.05D) * bobAmp;
+            double thrust = Math.sin(Mth.clamp(slot.recoil, 0.0F, 1.0F) * Math.PI) * 0.34D;
+            out[0] = sinYaw * backDist - cosYaw * lateral + aimX * thrust;
+            out[1] = baseY + vertical + bobY + aimY * thrust;
+            out[2] = -cosYaw * backDist - sinYaw * lateral + aimZ * thrust;
         }
     }
 
@@ -310,32 +407,14 @@ public final class NineCalamitiesFloatingWandRenderer {
             return;
         }
 
-        Vec3 lookDir = player.getViewVector(partialTick);
+        FormationFrame frame = FormationFrame.of(player, state, state.smoothBodyYaw, player.getViewVector(partialTick));
         float playerPitch = player.getViewXRot(partialTick);
-        float safeTotal = Math.max(1.0F, state.smoothTotalCount);
-        double yawRad = Math.toRadians(state.smoothBodyYaw);
-        double sinYaw = Math.sin(yawRad);
-        double cosYaw = Math.cos(yawRad);
-        double lookLenSq = lookDir.lengthSqr();
-        double aimX, aimY, aimZ;
-        if (lookLenSq > 1.0E-5D) {
-            double invLen = 1.0D / Math.sqrt(lookLenSq);
-            aimX = lookDir.x * invLen;
-            aimY = lookDir.y * invLen;
-            aimZ = lookDir.z * invLen;
-        } else {
-            aimX = -sinYaw;
-            aimY = 0.0D;
-            aimZ = cosYaw;
-        }
-        double baseY = player.isCrouching() ? 1.04D : 1.32D;
-        double arcRadius = 0.72D + 0.038D * Math.min(NineCalamitiesFormationMath.MAX_FLOATING_SLOTS, safeTotal) + 0.14D * state.smoothChantProgress;
-        double bobAmp = 0.052D * (1.0D - 0.45D * state.smoothChantProgress);
         float chantEase = easeInOutCubic(state.smoothChantProgress);
         float aimPitch = 84.0F + Mth.clamp(playerPitch, -65.0F, 65.0F);
         boolean vibrating = state.smoothChantProgress > 0.25F;
         float vib = vibrating ? (state.smoothChantProgress - 0.25F) * 0.018F : 0.0F;
         int totalDrawCount = Math.max(1, Math.round(state.smoothTotalCount));
+        double[] rel = new double[3];
 
         PoseStack poseStack = event.getPoseStack();
         MultiBufferSource bufferSource = event.getMultiBufferSource();
@@ -348,23 +427,11 @@ public final class NineCalamitiesFloatingWandRenderer {
             }
             float easePresence = easeOutBack(slot.presence);
             float discreteFanDeg = computeFanAngleDeg(Math.round(slot.currentIndex), totalDrawCount);
-            float smoothFanDeg = computeFanAngleDeg(slot.currentIndex, safeTotal);
-            double angleRad = Math.toRadians(smoothFanDeg);
-            double cosA = Math.cos(angleRad);
-            double sinA = Math.sin(angleRad);
-            double backDist = 0.78D - 0.20D * (1.0D - cosA) - 0.14D * state.smoothChantProgress;
-            double lateral = sinA * arcRadius;
-            double vertical = cosA * (arcRadius * 0.58D) - 0.06D;
-            double bobY = Math.sin(state.animTime * 2.7D + slot.currentIndex * 1.05D) * bobAmp;
-            double thrust = Math.sin(Mth.clamp(slot.recoil, 0.0F, 1.0F) * Math.PI) * 0.34D;
-
-            double relX = sinYaw * backDist - cosYaw * lateral + aimX * thrust;
-            double relY = baseY + vertical + bobY + aimY * thrust;
-            double relZ = -cosYaw * backDist - sinYaw * lateral + aimZ * thrust;
+            frame.slotOffset(slot, state, rel);
 
             poseStack.pushPose();
             try {
-                poseStack.translate(relX, relY, relZ);
+                poseStack.translate(rel[0], rel[1], rel[2]);
 
                 // 对齐玩家身体平滑滞后朝向：本地 +Z = 玩家前方，-X = 玩家右侧
                 poseStack.mulPose(Axis.YP.rotationDegrees(-state.smoothBodyYaw));
@@ -469,30 +536,11 @@ public final class NineCalamitiesFloatingWandRenderer {
                 double px = Mth.lerp(partialTick, p.xo, p.getX());
                 double py = Mth.lerp(partialTick, p.yo, p.getY());
                 double pz = Mth.lerp(partialTick, p.zo, p.getZ());
-                Vec3 lookDir = p.getViewVector(partialTick);
                 float bodyYaw = st.yawInitialized ? st.smoothBodyYaw : Mth.rotLerp(partialTick, p.yBodyRotO, p.yBodyRot);
-
-                double yawRad = Math.toRadians(bodyYaw);
-                double sinYaw = Math.sin(yawRad);
-                double cosYaw = Math.cos(yawRad);
-                double rightX = -cosYaw;
-                double rightZ = -sinYaw;
-                double lookLenSq = lookDir.lengthSqr();
-                double aimX, aimY, aimZ;
-                if (lookLenSq > 1.0E-5D) {
-                    double invLen = 1.0D / Math.sqrt(lookLenSq);
-                    aimX = lookDir.x * invLen;
-                    aimY = lookDir.y * invLen;
-                    aimZ = lookDir.z * invLen;
-                } else {
-                    aimX = -sinYaw;
-                    aimY = 0.0D;
-                    aimZ = cosYaw;
-                }
-                float safeTotal = Math.max(1.0F, st.smoothTotalCount);
-                double baseY = p.isCrouching() ? 1.04D : 1.32D;
-                double arcRadius = 0.72D + 0.038D * Math.min(NineCalamitiesFormationMath.MAX_FLOATING_SLOTS, safeTotal) + 0.14D * st.smoothChantProgress;
-                double bobAmp = 0.052D * (1.0D - 0.45D * st.smoothChantProgress);
+                FormationFrame frame = FormationFrame.of(p, st, bodyYaw, p.getViewVector(partialTick));
+                float rightX = (float) -frame.cosYaw();
+                float rightZ = (float) -frame.sinYaw();
+                double[] rel = new double[3];
 
                 for (WandAnimSlot slot : st.slots.values()) {
                     if (slot.presence <= 0.03F) {
@@ -503,26 +551,17 @@ public final class NineCalamitiesFloatingWandRenderer {
                     if (alpha <= 4) {
                         continue;
                     }
-                    float smoothFanDeg = computeFanAngleDeg(slot.currentIndex, safeTotal);
-                    double angleRad = Math.toRadians(smoothFanDeg);
-                    double cosA = Math.cos(angleRad);
-                    double sinA = Math.sin(angleRad);
-                    double backDist = 0.78D - 0.20D * (1.0D - cosA) - 0.14D * st.smoothChantProgress;
-                    double lateral = sinA * arcRadius;
-                    double vertical = cosA * (arcRadius * 0.58D) - 0.06D;
-                    double bobY = Math.sin(st.animTime * 2.7D + slot.currentIndex * 1.05D) * bobAmp;
-                    double thrust = Math.sin(Mth.clamp(slot.recoil, 0.0F, 1.0F) * Math.PI) * 0.34D;
-
-                    float cx = (float) (px + sinYaw * backDist - cosYaw * lateral + aimX * thrust - camX);
-                    float cy = (float) (py + baseY + vertical + bobY + aimY * thrust - camY);
-                    float cz = (float) (pz - cosYaw * backDist - sinYaw * lateral + aimZ * thrust - camZ);
+                    frame.slotOffset(slot, st, rel);
+                    float cx = (float) (px + rel[0] - camX);
+                    float cy = (float) (py + rel[1] - camY);
+                    float cz = (float) (pz + rel[2] - camZ);
 
                     float radius = (0.14F + 0.09F * st.smoothChantProgress + 0.14F * slot.recoil) * slot.presence;
                     float width = 0.022F + 0.015F * st.smoothChantProgress;
                     int r = (slot.spellColorRgb >> 16) & 0xFF;
                     int g = (slot.spellColorRgb >> 8) & 0xFF;
                     int b = slot.spellColorRgb & 0xFF;
-                    emitArcaneRing(matrix, buf, cx, cy, cz, (float) rightX, (float) rightZ,
+                    emitArcaneRing(matrix, buf, cx, cy, cz, rightX, rightZ,
                             radius, width, r, g, b, alpha, st.animTime * (1.8F + 4.5F * st.smoothChantProgress) + slot.currentIndex);
                 }
             }

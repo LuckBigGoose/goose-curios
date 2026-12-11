@@ -11,6 +11,7 @@ import top.theillusivec4.curios.api.SlotContext;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.CALLS_REAL_METHODS;
@@ -22,17 +23,17 @@ class CyberPsychosisStateTest {
     @Test
     void oneShotContextCanOnlyBeCommittedOnce() {
         UUID playerId = UUID.randomUUID();
-        String shotKey = "shot:42";
+        long shotKey = 42L;
 
         try {
             CyberPsychosisState.ShotContext first = CyberPsychosisState.putShotContext(
-                    playerId, shotKey, true, 0.10D, 100);
+                    playerId, shotKey, true, 0.10D, false, 100);
             CyberPsychosisState.ShotContext repeated = CyberPsychosisState.putShotContext(
-                    playerId, shotKey, false, 0.20D, 101);
+                    playerId, shotKey, false, 0.20D, false, 101);
 
             assertSame(first, repeated);
-            assertTrue(CyberPsychosisState.tryCommitShot(playerId, shotKey, 102));
-            assertFalse(CyberPsychosisState.tryCommitShot(playerId, shotKey, 103));
+            assertSame(first, CyberPsychosisState.commitShotContext(playerId, shotKey, 102));
+            assertNull(CyberPsychosisState.commitShotContext(playerId, shotKey, 103));
         } finally {
             CyberPsychosisState.clear(playerId);
         }

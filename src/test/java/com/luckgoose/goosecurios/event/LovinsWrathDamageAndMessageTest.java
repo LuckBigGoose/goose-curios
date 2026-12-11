@@ -43,15 +43,34 @@ class LovinsWrathDamageAndMessageTest {
     }
 
     @Test void toggleOnlyControlsTheAdditionalSpellRestriction() {
-        try (var config = mockStatic(LovinsWrathConfig.class)) {
+        LovinsWrathEventHandler handler = new LovinsWrathEventHandler();
+        ServerPlayer attacker = mock(ServerPlayer.class);
+        ItemStack allowed = new ItemStack(Items.WOODEN_SWORD);
+        ItemStack disallowed = new ItemStack(Items.DIAMOND_SWORD);
+        DamageSource spellSource = mock(DamageSource.class);
+        DamageSource normalSource = mock(DamageSource.class);
+        try (var config = mockStatic(LovinsWrathConfig.class);
+             var rules = mockStatic(LovinsWrathRules.class);
+             var irons = mockStatic(com.luckgoose.goosecurios.compat.irons.IronsCompat.class)) {
+            rules.when(() -> LovinsWrathRules.isAllowedWeapon(allowed)).thenReturn(true);
+            rules.when(() -> LovinsWrathRules.isAllowedWeapon(disallowed)).thenReturn(false);
+            irons.when(com.luckgoose.goosecurios.compat.irons.IronsCompat::isLoaded).thenReturn(true);
+            irons.when(() -> com.luckgoose.goosecurios.compat.irons.IronsCompat.isIronsSpellDamage(spellSource)).thenReturn(true);
+            irons.when(() -> com.luckgoose.goosecurios.compat.irons.IronsCompat.isIronsSpellDamage(normalSource)).thenReturn(false);
+
             config.when(LovinsWrathConfig::blockIronsSpellsDamage).thenReturn(false);
-            assertFalse(LovinsWrathEventHandler.blocksDamage(true, true));
-            assertFalse(LovinsWrathEventHandler.blocksDamage(false, true));
-            assertTrue(LovinsWrathEventHandler.blocksDamage(true, false));
+            when(attacker.getMainHandItem()).thenReturn(allowed);
+            assertFalse(handler.shouldBlockDamage(attacker, spellSource));
+            assertFalse(handler.shouldBlockDamage(attacker, normalSource));
+            when(attacker.getMainHandItem()).thenReturn(disallowed);
+            assertTrue(handler.shouldBlockDamage(attacker, spellSource));
+
             config.when(LovinsWrathConfig::blockIronsSpellsDamage).thenReturn(true);
-            assertTrue(LovinsWrathEventHandler.blocksDamage(true, true));
-            assertFalse(LovinsWrathEventHandler.blocksDamage(false, true));
-            assertTrue(LovinsWrathEventHandler.blocksDamage(false, false));
+            when(attacker.getMainHandItem()).thenReturn(allowed);
+            assertTrue(handler.shouldBlockDamage(attacker, spellSource));
+            assertFalse(handler.shouldBlockDamage(attacker, normalSource));
+            when(attacker.getMainHandItem()).thenReturn(disallowed);
+            assertTrue(handler.shouldBlockDamage(attacker, normalSource));
         }
     }
 

@@ -52,10 +52,6 @@ import java.util.UUID;
  */
 public class BondWillTaczEvents {
 
-    /** 弹丸持久数据中的扳机ID。 */
-    private static final String SHOT_ID_TAG = "goose_curios:bond_will_shot_id";
-
-    /** 状态同步间隔：每5个tick同步一次，平衡实时性与带宽 */
     private static final int SYNC_INTERVAL_TICKS = 5;
 
     /** 过期数据清理间隔：每30分钟清理一次 */
@@ -144,28 +140,10 @@ public class BondWillTaczEvents {
         }
     }
 
-    /** 为一次扳机生成的全部弹丸写入相同ID。 */
+    /** 为一次扳机生成的全部弹丸写入共享射击 ID（同时服务邦德的意志与赛博精神病）。 */
     @SubscribeEvent
     public void onEntityJoinLevel(EntityJoinLevelEvent event) {
-        if (event.getLevel().isClientSide() || event.loadedFromDisk() || !BondWillState.hasAnyEquipped()) {
-            return;
-        }
-        Entity entity = event.getEntity();
-        if (!(entity instanceof Projectile projectile)
-                || !(projectile.getOwner() instanceof ServerPlayer player)
-                || !BondWillState.isEquipped(player.getUUID())) {
-            return;
-        }
-        CompoundTag existingTag = EntityPersistentDataPeek.peek(entity);
-        if (existingTag != null && existingTag.contains(SHOT_ID_TAG)) {
-            return;
-        }
-        if (!(entity instanceof EntityKineticBullet) && !isTaczEntity(entity)) {
-            return;
-        }
-
-        long shotId = IGunOperator.fromLivingEntity(player).getDataHolder().shootTimestamp;
-        entity.getPersistentData().putLong(SHOT_ID_TAG, shotId);
+        TaczShotHelper.tagBulletOnJoin(event);
     }
 
     /**
@@ -306,50 +284,20 @@ public class BondWillTaczEvents {
             return true;
         }
 
-        // 兼容TACZ其他投射物和枪包自定义伤害。
-        if (directEntity != null && isTaczEntity(directEntity)) {
+        if (directEntity != null && TaczShotHelper.isTaczEntity(directEntity)) {
             return true;
         }
 
-        // 检查伤害源类型是否包含枪械相关关键字
         String damageType = source.getMsgId();
         return damageType != null && (damageType.contains("bullet") || damageType.contains("gun"));
     }
 
-    /** 解析TACZ伤害的玩家攻击者，兼容子弹作为直接来源的爆炸伤害。 */
     private static ServerPlayer resolveGunPlayer(DamageSource source) {
-        if (source.getEntity() instanceof ServerPlayer sourcePlayer) {
-            return sourcePlayer;
-        }
-        if (source.getDirectEntity() instanceof Projectile projectile
-                && projectile.getOwner() instanceof ServerPlayer ownerPlayer) {
-            return ownerPlayer;
-        }
-        return null;
+        return TaczShotHelper.resolveGunPlayer(source);
     }
 
-    private static boolean isTaczEntity(Entity entity) {
-        net.minecraft.resources.ResourceLocation entityTypeId =
-                net.minecraft.core.registries.BuiltInRegistries.ENTITY_TYPE.getKey(entity.getType());
-        return entityTypeId != null && "tacz".equals(entityTypeId.getNamespace());
-    }
-
-    /**
-     * 解析本次射击 ID；若弹丸未在生成阶段写入 SHOT_ID_TAG（例如插件绕过或穿甲子段），
-     * 退回基于直接投射物 UUID 派生的稳定 ID，确保同一颗子弹的穿甲/非穿甲拆伤共享 ShotContext。
-     */
     static long getShotId(DamageSource source) {
-        Entity directEntity = source.getDirectEntity();
-        if (directEntity == null) {
-            return Long.MIN_VALUE;
-        }
-        CompoundTag tag = EntityPersistentDataPeek.peek(directEntity);
-        if (tag != null && tag.contains(SHOT_ID_TAG)) {
-            return tag.getLong(SHOT_ID_TAG);
-        }
-        UUID entityUuid = directEntity.getUUID();
-        long fallback = entityUuid.getLeastSignificantBits() ^ entityUuid.getMostSignificantBits();
-        return fallback == Long.MIN_VALUE ? 0L : fallback;
+        return TaczShotHelper.getShotKeyLong(source.getDirectEntity(), false);
     }
 
     /** 击杀成功时，仅撤销本次射击建立的战斗状态；佩戴者自身死亡时立即解除隐身与时停。 */

@@ -1,9 +1,11 @@
 package com.luckgoose.goosecurios.mixin.irons;
 
-import com.luckgoose.goosecurios.compat.irons.IronsCompat;
+import com.luckgoose.goosecurios.compat.irons.BookburnerHooks;
+import com.luckgoose.goosecurios.compat.irons.IronsBookburnerBridge;
 import io.redspace.ironsspellbooks.api.spells.AbstractSpell;
 import io.redspace.ironsspellbooks.api.spells.CastSource;
 import io.redspace.ironsspellbooks.capabilities.magic.MagicManager;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.player.Player;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Pseudo;
@@ -27,9 +29,11 @@ public abstract class IronsMagicManagerMixin {
     private static void goose_curios$abolishCooldownReduction(AbstractSpell spell, Player player,
                                                               CastSource castSource,
                                                               CallbackInfoReturnable<Integer> cir) {
-        int overridden = IronsCompat.computeOverriddenCooldown(spell, player, castSource);
-        if (overridden >= 0) {
-            cir.setReturnValue(overridden);
+        if (player != null && BookburnerHooks.isInstantCastActive(player)) {
+            int overridden = IronsBookburnerBridge.computeOverriddenCooldown(spell, player, castSource);
+            if (overridden >= 0) {
+                cir.setReturnValue(overridden);
+            }
         }
     }
 
@@ -43,6 +47,8 @@ public abstract class IronsMagicManagerMixin {
     )
     private int goose_curios$stackBorrowedCooldown(AbstractSpell spell, Player player, CastSource castSource) {
         int baseEffective = MagicManager.getEffectiveSpellCooldown(spell, player, castSource);
-        return IronsCompat.applyCarriedCooldownStack(spell, player, baseEffective);
+        return player instanceof ServerPlayer sp
+                ? IronsBookburnerBridge.applyCarriedCooldownStack(spell, sp, baseEffective)
+                : baseEffective;
     }
 }

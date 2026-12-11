@@ -289,56 +289,82 @@ public final class IaijutsuPenetrationHandler {
             int savedObsidianInvul) {
     }
 
-    private static final class ThreadContext {
-        final ArrayDeque<HurtFrame> activeFrames = new ArrayDeque<>(4);
-        final ArrayDeque<MagicAbsorbSwap> magicSwaps = new ArrayDeque<>(4);
-        final ArrayDeque<PlayerAttackFrame> playerAttackFrames = new ArrayDeque<>(2);
-        final ArrayDeque<ProtectedPlayerFrame> protectedPlayerHurtStack = new ArrayDeque<>(2);
-        final ArrayDeque<ApostleInvulFrame> apostleHurtInvulStack = new ArrayDeque<>(2);
-        final ArrayDeque<ApostleInvulFrame> apostleActuallyHurtInvulStack = new ArrayDeque<>(2);
-        int totemCheckDepth;
+    private static final ArrayDeque<HurtFrame> ACTIVE_FRAMES = new ArrayDeque<>(4);
+    private static final ArrayDeque<MagicAbsorbSwap> MAGIC_SWAPS = new ArrayDeque<>(4);
+    private static final ArrayDeque<PlayerAttackFrame> PLAYER_ATTACK_FRAMES = new ArrayDeque<>(2);
+    private static final ArrayDeque<ProtectedPlayerFrame> PROTECTED_PLAYER_STACK = new ArrayDeque<>(2);
+    private static final ArrayDeque<ApostleInvulFrame> APOSTLE_HURT_INVUL_STACK = new ArrayDeque<>(2);
+    private static final ArrayDeque<ApostleInvulFrame> APOSTLE_ACTUALLY_HURT_INVUL_STACK = new ArrayDeque<>(2);
+
+    /**
+     * 单写者（服务端主线程）无锁帧计数与归属线程栅栏：
+     * 空闲时仅 1 次 volatile int 读即 O(1) 返回；激活时通过 ownerThread 指针隔离单机客户端并发读，彻底消除 ThreadLocal 与 6 个 AtomicInteger CAS。
+     */
+    private static volatile Thread activeOwnerThread;
+    private static volatile int activeHurtFrames;
+    private static volatile int activeMagicSwaps;
+    private static volatile int activePlayerAttackFrames;
+    private static volatile int activeProtectedPlayers;
+    private static volatile int activeApostleFrames;
+    private static volatile int activeTotemChecks;
+
+    private static boolean isOwnerThread() {
+        return Thread.currentThread() == activeOwnerThread;
     }
 
-    private static final ThreadLocal<ThreadContext> CONTEXT = ThreadLocal.withInitial(ThreadContext::new);
-
-    /** 全局活跃帧计数：所有全局热路径 Mixin 首行以 1 次无锁原子整型读取实现 O(1) 零分配短路，跨线程增减原子安全。 */
-    private static final java.util.concurrent.atomic.AtomicInteger ACTIVE_HURT_FRAME_COUNT = new java.util.concurrent.atomic.AtomicInteger();
-    private static final java.util.concurrent.atomic.AtomicInteger ACTIVE_MAGIC_SWAP_COUNT = new java.util.concurrent.atomic.AtomicInteger();
-    private static final java.util.concurrent.atomic.AtomicInteger ACTIVE_PLAYER_ATTACK_FRAME_COUNT = new java.util.concurrent.atomic.AtomicInteger();
-    private static final java.util.concurrent.atomic.AtomicInteger ACTIVE_PROTECTED_PLAYER_COUNT = new java.util.concurrent.atomic.AtomicInteger();
-    private static final java.util.concurrent.atomic.AtomicInteger ACTIVE_APOSTLE_FRAME_COUNT = new java.util.concurrent.atomic.AtomicInteger();
-    private static final java.util.concurrent.atomic.AtomicInteger ACTIVE_TOTEM_CHECK_COUNT = new java.util.concurrent.atomic.AtomicInteger();
-
-    private static void decClamped(java.util.concurrent.atomic.AtomicInteger counter) {
-        counter.updateAndGet(v -> Math.max(0, v - 1));
+    private static void claimOwnerThread() {
+        if (activeOwnerThread == null) {
+            activeOwnerThread = Thread.currentThread();
+        }
     }
 
-    private static void pushHurtFrame(ArrayDeque<HurtFrame> stack, HurtFrame frame) {
-        stack.push(frame);
-        ACTIVE_HURT_FRAME_COUNT.incrementAndGet();
+    private static void releaseOwnerThreadIfIdle() {
+        if ((activeHurtFrames | activeMagicSwaps | activePlayerAttackFrames
+                | activeProtectedPlayers | activeApostleFrames | activeTotemChecks) == 0) {
+            activeOwnerThread = null;
+        }
     }
 
-    private static void popHurtFrame(ArrayDeque<HurtFrame> stack, HurtFrame frame) {
-        boolean removed;
-        if (stack.peek() == frame) {
-            stack.pop();
-            removed = true;
+    private static void pushHurtFrame(HurtFrame frame) {
+        claimOwnerThread();
+        ACTIVE_FRAMES.push(frame);
+        activeHurtFrames = ACTIVE_FRAMES.size();
+    }
+
+    private static void popHurtFrame(HurtFrame frame) {
+        if (ACTIVE_FRAMES.peek() == frame) {
+            ACTIVE_FRAMES.pop();
         } else {
-            removed = stack.remove(frame);
+            ACTIVE_FRAMES.remove(frame);
         }
-        if (removed) {
-            decClamped(ACTIVE_HURT_FRAME_COUNT);
-        }
+        activeHurtFrames = ACTIVE_FRAMES.size();
+        releaseOwnerThreadIfIdle();
     }
 
     private static boolean canPossiblyBeCounterSource(@Nullable DamageSource source) {
-        if (ACTIVE_HURT_FRAME_COUNT.get() != 0
-                || testGradeResolver != null
-                || IaijutsuIroncladState.hasAnyActiveExecutingSa()
-                || SlashBladeCompat.hasActiveCounterSaEntities()) {
+        if ((activeHurtFrames != 0 && isOwnerThread()) || testGradeResolver != null) {
             return true;
         }
-        return testPolicyOverride != null && source != null && EntityPersistentDataPeek.peek(source.getDirectEntity()) != null;
+        boolean hasExecuting = IaijutsuIroncladState.hasAnyActiveExecutingSa();
+        boolean hasEntities = SlashBladeCompat.hasActiveCounterSaEntities();
+        if (!hasExecuting && !hasEntities) {
+            return testPolicyOverride != null && source != null && EntityPersistentDataPeek.peek(source.getDirectEntity()) != null;
+        }
+        if (source != null) {
+            Entity attacker = source.getEntity();
+            Entity direct = source.getDirectEntity();
+            // P4: 无攻击者也无直击实体的环境/DoT 伤害绝不可能是反击 SA，O(1) 立即短路
+            if (attacker == null && direct == null) {
+                return false;
+            }
+            // P4: 纯直击无弹幕实体时，若攻击者既非佩戴者也无代理映射则直接跳过
+            if (direct == null && attacker instanceof LivingEntity livingAtk
+                    && !IaijutsuIroncladState.isEquipped(livingAtk.getUUID())
+                    && !IaijutsuEventHandler.hasProxyWearers()) {
+                return false;
+            }
+        }
+        return true;
     }
 
     @Nullable
@@ -359,10 +385,6 @@ public final class IaijutsuPenetrationHandler {
     private static volatile boolean goetyApostleClassLookedUp;
     @Nullable
     private static Class<?> goetyApostleClass;
-
-    private static volatile boolean spawnInvulFieldLookedUp;
-    @Nullable
-    private static Field spawnInvulField;
 
     private static volatile boolean youkaiLookedUp;
     @Nullable
@@ -411,21 +433,19 @@ public final class IaijutsuPenetrationHandler {
     }
 
     public static void onTotemCheckHead() {
-        if (ACTIVE_HURT_FRAME_COUNT.get() == 0 && ACTIVE_TOTEM_CHECK_COUNT.get() == 0) {
+        if ((activeHurtFrames == 0 && activeTotemChecks == 0) || !isOwnerThread()) {
             return;
         }
-        CONTEXT.get().totemCheckDepth++;
-        ACTIVE_TOTEM_CHECK_COUNT.incrementAndGet();
+        activeTotemChecks++;
     }
 
     public static void onTotemCheckReturn() {
-        if (ACTIVE_TOTEM_CHECK_COUNT.get() == 0) {
+        if (activeTotemChecks == 0 || !isOwnerThread()) {
             return;
         }
-        ThreadContext ctx = CONTEXT.get();
-        if (ctx.totemCheckDepth > 0) {
-            ctx.totemCheckDepth--;
-            decClamped(ACTIVE_TOTEM_CHECK_COUNT);
+        if (activeTotemChecks > 0) {
+            activeTotemChecks--;
+            releaseOwnerThreadIfIdle();
         }
     }
 
@@ -442,61 +462,43 @@ public final class IaijutsuPenetrationHandler {
     }
 
     static void clearThreadLocalsForTest() {
-        ThreadContext ctx = CONTEXT.get();
-        ctx.activeFrames.clear();
-        ctx.magicSwaps.clear();
-        ctx.playerAttackFrames.clear();
-        ctx.protectedPlayerHurtStack.clear();
-        ctx.apostleHurtInvulStack.clear();
-        ctx.apostleActuallyHurtInvulStack.clear();
-        ctx.totemCheckDepth = 0;
-        ACTIVE_HURT_FRAME_COUNT.set(0);
-        ACTIVE_MAGIC_SWAP_COUNT.set(0);
-        ACTIVE_PLAYER_ATTACK_FRAME_COUNT.set(0);
-        ACTIVE_PROTECTED_PLAYER_COUNT.set(0);
-        ACTIVE_APOSTLE_FRAME_COUNT.set(0);
-        ACTIVE_TOTEM_CHECK_COUNT.set(0);
+        ACTIVE_FRAMES.clear();
+        MAGIC_SWAPS.clear();
+        PLAYER_ATTACK_FRAMES.clear();
+        PROTECTED_PLAYER_STACK.clear();
+        APOSTLE_HURT_INVUL_STACK.clear();
+        APOSTLE_ACTUALLY_HURT_INVUL_STACK.clear();
+        activeHurtFrames = 0;
+        activeMagicSwaps = 0;
+        activePlayerAttackFrames = 0;
+        activeProtectedPlayers = 0;
+        activeApostleFrames = 0;
+        activeTotemChecks = 0;
+        activeOwnerThread = null;
     }
 
     /**
      * 服务端每个 tick 末尾及关服时的防御性兜底：若某次 hurt/attack 中途被外部模组抛异常打断，
-     * Mixin 的 {@code @At("RETURN")} 不会执行，此处恢复残留的抗性/效果并清空 ThreadLocal，防止永久泄漏。
+     * Mixin 的 {@code @At("RETURN")} 不会执行，此处恢复残留的抗性/效果并清空栈帧，防止永久泄漏。
      */
     public static void cleanupLeakedThreadLocals() {
-        if ((ACTIVE_HURT_FRAME_COUNT.get() | ACTIVE_MAGIC_SWAP_COUNT.get() | ACTIVE_PLAYER_ATTACK_FRAME_COUNT.get()
-                | ACTIVE_PROTECTED_PLAYER_COUNT.get() | ACTIVE_APOSTLE_FRAME_COUNT.get() | ACTIVE_TOTEM_CHECK_COUNT.get()) == 0) {
+        if ((activeHurtFrames | activeMagicSwaps | activePlayerAttackFrames
+                | activeProtectedPlayers | activeApostleFrames | activeTotemChecks) == 0) {
             return;
         }
-        ThreadContext ctx = CONTEXT.get();
-        ArrayDeque<MagicAbsorbSwap> swaps = ctx.magicSwaps;
-        if (!swaps.isEmpty()) {
-            while (!swaps.isEmpty()) {
-                MagicAbsorbSwap swap = swaps.pop();
-                if (swap != null && swap.entity != null && swap.original != null) {
-                    swap.entity.getActiveEffectsMap().put(MobEffects.DAMAGE_RESISTANCE, swap.original);
-                }
+        while (!MAGIC_SWAPS.isEmpty()) {
+            MagicAbsorbSwap swap = MAGIC_SWAPS.pop();
+            if (swap != null && swap.entity != null && swap.original != null) {
+                swap.entity.getActiveEffectsMap().put(MobEffects.DAMAGE_RESISTANCE, swap.original);
             }
         }
-        ArrayDeque<HurtFrame> frames = ctx.activeFrames;
-        if (!frames.isEmpty()) {
-            while (!frames.isEmpty()) {
-                HurtFrame frame = frames.pop();
-                if (frame != null) {
-                    restoreFrameEffects(frame);
-                }
+        while (!ACTIVE_FRAMES.isEmpty()) {
+            HurtFrame frame = ACTIVE_FRAMES.pop();
+            if (frame != null) {
+                restoreFrameEffects(frame);
             }
         }
-        ctx.playerAttackFrames.clear();
-        ctx.protectedPlayerHurtStack.clear();
-        ctx.apostleHurtInvulStack.clear();
-        ctx.apostleActuallyHurtInvulStack.clear();
-        ctx.totemCheckDepth = 0;
-        ACTIVE_HURT_FRAME_COUNT.set(0);
-        ACTIVE_MAGIC_SWAP_COUNT.set(0);
-        ACTIVE_PLAYER_ATTACK_FRAME_COUNT.set(0);
-        ACTIVE_PROTECTED_PLAYER_COUNT.set(0);
-        ACTIVE_APOSTLE_FRAME_COUNT.set(0);
-        ACTIVE_TOTEM_CHECK_COUNT.set(0);
+        clearThreadLocalsForTest();
     }
 
     /**
@@ -504,10 +506,10 @@ public final class IaijutsuPenetrationHandler {
      * 避免 {@code Player.attack} 返回后 {@code state.onClick()} 已复位导致漏吃反击倍率。
      */
     public static boolean isInSyntheticPlayerAttackFallback(@Nullable ServerPlayer attacker, @Nullable DamageSource source) {
-        if (ACTIVE_HURT_FRAME_COUNT.get() == 0 || attacker == null || source == null) {
+        if (activeHurtFrames == 0 || !isOwnerThread() || attacker == null || source == null) {
             return false;
         }
-        HurtFrame top = CONTEXT.get().activeFrames.peek();
+        HurtFrame top = ACTIVE_FRAMES.peek();
         return top != null
                 && top.ownedByDispatch
                 && top.inFallbackApply
@@ -516,24 +518,21 @@ public final class IaijutsuPenetrationHandler {
     }
 
     private static void restoreLeakedMagicSwapsFor(@Nullable LivingEntity target) {
-        if (ACTIVE_MAGIC_SWAP_COUNT.get() == 0 || target == null) {
+        if (activeMagicSwaps == 0 || !isOwnerThread() || target == null || MAGIC_SWAPS.isEmpty()) {
             return;
         }
-        ArrayDeque<MagicAbsorbSwap> swaps = CONTEXT.get().magicSwaps;
-        if (swaps.isEmpty()) {
-            return;
-        }
-        var it = swaps.iterator();
+        var it = MAGIC_SWAPS.iterator();
         while (it.hasNext()) {
             MagicAbsorbSwap swap = it.next();
             if (swap != null && swap.entity == target) {
                 it.remove();
-                decClamped(ACTIVE_MAGIC_SWAP_COUNT);
                 if (swap.original != null) {
                     target.getActiveEffectsMap().put(MobEffects.DAMAGE_RESISTANCE, swap.original);
                 }
             }
         }
+        activeMagicSwaps = MAGIC_SWAPS.size();
+        releaseOwnerThreadIfIdle();
     }
 
     private static GuardGrade resolveGrade(@Nullable DamageSource source) {
@@ -781,8 +780,7 @@ public final class IaijutsuPenetrationHandler {
         markPlayerAttackSawHurt(living);
 
         HurtFrame frame = new HurtFrame(living, source, grade, policy, true, rawAmount);
-        ArrayDeque<HurtFrame> stack = CONTEXT.get().activeFrames;
-        pushHurtFrame(stack, frame);
+        pushHurtFrame(frame);
         try {
             boolean result = rawTarget.hurt(source, rawAmount);
             if (!frame.inFallbackApply && frame.fullTier && !frame.targetProtected && living.isAlive()) {
@@ -797,7 +795,7 @@ public final class IaijutsuPenetrationHandler {
         } finally {
             restoreLeakedMagicSwapsFor(living);
             restoreFrameEffects(frame);
-            popHurtFrame(stack, frame);
+            popHurtFrame(frame);
         }
     }
 
@@ -1000,14 +998,14 @@ public final class IaijutsuPenetrationHandler {
         markPlayerAttackSawHurt(target);
         HurtFrame frame = new HurtFrame(target, source, grade, policy, false, amount);
         frame.reachedLivingHurt = true;
-        pushHurtFrame(CONTEXT.get().activeFrames, frame);
+        pushHurtFrame(frame);
     }
 
     /**
      * 恢复被子类 {@code hurt()} 在调用 {@code super.hurt()} 之前强行对数压缩或按比例压低的伤害（如紫心刚玉影鬼、羽蛇神）。
      */
     public static float restorePreHurtCompressedAmount(LivingEntity target, DamageSource source, float currentAmount) {
-        if (ACTIVE_HURT_FRAME_COUNT.get() == 0) {
+        if (activeHurtFrames == 0 || !isOwnerThread()) {
             return currentAmount;
         }
         HurtFrame frame = findMatchingFrame(target, source);
@@ -1022,11 +1020,10 @@ public final class IaijutsuPenetrationHandler {
     }
 
     public static void onLivingHurtReturn(LivingEntity target, DamageSource source) {
-        if (ACTIVE_HURT_FRAME_COUNT.get() == 0) {
+        if (activeHurtFrames == 0 || !isOwnerThread()) {
             return;
         }
-        ArrayDeque<HurtFrame> stack = CONTEXT.get().activeFrames;
-        HurtFrame top = stack.peek();
+        HurtFrame top = ACTIVE_FRAMES.peek();
         if (top == null || top.target != target || top.source != source || top.ownedByDispatch) {
             return;
         }
@@ -1036,11 +1033,11 @@ public final class IaijutsuPenetrationHandler {
         }
         restoreLeakedMagicSwapsFor(target);
         restoreFrameEffects(top);
-        popHurtFrame(stack, top);
+        popHurtFrame(top);
     }
 
     public static void onActuallyHurtHead(LivingEntity target, DamageSource source) {
-        if (ACTIVE_HURT_FRAME_COUNT.get() == 0) {
+        if (activeHurtFrames == 0 || !isOwnerThread()) {
             return;
         }
         HurtFrame frame = findMatchingFrame(target, source);
@@ -1053,7 +1050,7 @@ public final class IaijutsuPenetrationHandler {
      * 恢复在子类 {@code actuallyHurt()} 入口被限伤截断（例如诡厄使徒 {@code ApostleDamageCap}）前的原始伤害。
      */
     public static float restorePreActuallyHurtCappedAmount(LivingEntity target, DamageSource source, float currentAmount) {
-        if (ACTIVE_HURT_FRAME_COUNT.get() == 0) {
+        if (activeHurtFrames == 0 || !isOwnerThread()) {
             return currentAmount;
         }
         HurtFrame frame = findMatchingFrame(target, source);
@@ -1070,7 +1067,7 @@ public final class IaijutsuPenetrationHandler {
     }
 
     public static void onActuallyHurtReturn(LivingEntity target, DamageSource source) {
-        if (ACTIVE_HURT_FRAME_COUNT.get() == 0) {
+        if (activeHurtFrames == 0 || !isOwnerThread()) {
             return;
         }
         HurtFrame frame = findMatchingFrame(target, source);
@@ -1094,15 +1091,14 @@ public final class IaijutsuPenetrationHandler {
     // ==================== 原版星灵之力（minecraft:resistance）精准临时剥离 ====================
 
     public static void onMagicAbsorbHead(LivingEntity target, DamageSource source) {
-        if (ACTIVE_MAGIC_SWAP_COUNT.get() == 0 && !canPossiblyBeCounterSource(source)) {
+        if ((activeMagicSwaps == 0 || !isOwnerThread()) && !canPossiblyBeCounterSource(source)) {
             return;
         }
         if (target == null || target.level() == null || target.level().isClientSide()) {
             return;
         }
-        ArrayDeque<MagicAbsorbSwap> swaps = CONTEXT.get().magicSwaps;
         if (!isBackendActive() || source == null) {
-            pushNoOpMagicSwapIfNested(swaps, target);
+            pushNoOpMagicSwapIfNested(target);
             return;
         }
         HurtFrame frame = findMatchingFrame(target, source);
@@ -1114,33 +1110,34 @@ public final class IaijutsuPenetrationHandler {
         } else {
             grade = resolveGrade(source);
             if (grade == GuardGrade.NONE) {
-                pushNoOpMagicSwapIfNested(swaps, target);
+                pushNoOpMagicSwapIfNested(target);
                 return;
             }
             policy = PenetrationPolicy.fromConfig();
             if (!policy.isActiveFor(grade)) {
-                pushNoOpMagicSwapIfNested(swaps, target);
+                pushNoOpMagicSwapIfNested(target);
                 return;
             }
         }
         if (frame != null ? frame.targetProtected : isTargetProtected(target, source, policy)) {
-            pushNoOpMagicSwapIfNested(swaps, target);
+            pushNoOpMagicSwapIfNested(target);
             return;
         }
         Map<MobEffect, MobEffectInstance> effectsMap = target.getActiveEffectsMap();
         MobEffectInstance current = effectsMap.get(MobEffects.DAMAGE_RESISTANCE);
         if (current == null) {
-            pushNoOpMagicSwapIfNested(swaps, target);
+            pushNoOpMagicSwapIfNested(target);
             return;
         }
         MobEffectInstance baseline = resolveEffectiveResistance(
                 target, current, policy, IaijutsuPenetrationHandler::readHiddenEffect);
         if (baseline == current) {
-            pushNoOpMagicSwapIfNested(swaps, target);
+            pushNoOpMagicSwapIfNested(target);
             return;
         }
-        swaps.push(new MagicAbsorbSwap(target, current));
-        ACTIVE_MAGIC_SWAP_COUNT.incrementAndGet();
+        claimOwnerThread();
+        MAGIC_SWAPS.push(new MagicAbsorbSwap(target, current));
+        activeMagicSwaps = MAGIC_SWAPS.size();
         if (baseline == null) {
             effectsMap.remove(MobEffects.DAMAGE_RESISTANCE);
         } else {
@@ -1148,30 +1145,30 @@ public final class IaijutsuPenetrationHandler {
         }
     }
 
-    private static void pushNoOpMagicSwapIfNested(ArrayDeque<MagicAbsorbSwap> swaps, LivingEntity target) {
-        if (swaps.isEmpty()) {
+    private static void pushNoOpMagicSwapIfNested(LivingEntity target) {
+        if (activeMagicSwaps == 0 || !isOwnerThread() || MAGIC_SWAPS.isEmpty()) {
             return;
         }
-        for (MagicAbsorbSwap swap : swaps) {
+        for (MagicAbsorbSwap swap : MAGIC_SWAPS) {
             if (swap.entity == target) {
-                swaps.push(new MagicAbsorbSwap(target, null));
-                ACTIVE_MAGIC_SWAP_COUNT.incrementAndGet();
+                MAGIC_SWAPS.push(new MagicAbsorbSwap(target, null));
+                activeMagicSwaps = MAGIC_SWAPS.size();
                 return;
             }
         }
     }
 
     public static void onMagicAbsorbReturn(LivingEntity target) {
-        if (ACTIVE_MAGIC_SWAP_COUNT.get() == 0) {
+        if (activeMagicSwaps == 0 || !isOwnerThread()) {
             return;
         }
-        ArrayDeque<MagicAbsorbSwap> swaps = CONTEXT.get().magicSwaps;
-        MagicAbsorbSwap top = swaps.peek();
+        MagicAbsorbSwap top = MAGIC_SWAPS.peek();
         if (top == null || top.entity != target) {
             return;
         }
-        swaps.pop();
-        decClamped(ACTIVE_MAGIC_SWAP_COUNT);
+        MAGIC_SWAPS.pop();
+        activeMagicSwaps = MAGIC_SWAPS.size();
+        releaseOwnerThreadIfIdle();
         if (top.original != null) {
             target.getActiveEffectsMap().put(MobEffects.DAMAGE_RESISTANCE, top.original);
         }
@@ -1241,7 +1238,7 @@ public final class IaijutsuPenetrationHandler {
     // ==================== ForgeHooks.onLivingDamage 钩子（可选隐藏纯化抗性/树皮 + 精准采集终伤） ====================
 
     public static void onForgeLivingDamageHead(LivingEntity entity, DamageSource source) {
-        if (ACTIVE_HURT_FRAME_COUNT.get() == 0) {
+        if (activeHurtFrames == 0 || !isOwnerThread()) {
             return;
         }
         HurtFrame frame = findMatchingFrame(entity, source);
@@ -1274,7 +1271,7 @@ public final class IaijutsuPenetrationHandler {
     }
 
     public static void onForgeLivingDamageReturn(LivingEntity entity, DamageSource source, float returnedAmount) {
-        if (ACTIVE_HURT_FRAME_COUNT.get() == 0) {
+        if (activeHurtFrames == 0 || !isOwnerThread()) {
             return;
         }
         HurtFrame frame = findMatchingFrame(entity, source);
@@ -1307,11 +1304,10 @@ public final class IaijutsuPenetrationHandler {
      * 绝不注入 {@link DamageTypeTags#BYPASSES_RESISTANCE} 或 {@link DamageTypeTags#BYPASSES_EFFECTS}，以免绕过常驻星灵之力与星裂！
      */
     public static boolean shouldInjectDamageTag(DamageSource source, @Nullable TagKey<DamageType> tag) {
-        if (ACTIVE_HURT_FRAME_COUNT.get() == 0 || !isBackendActive() || source == null || tag == null) {
+        if (activeHurtFrames == 0 || !isOwnerThread() || !isBackendActive() || source == null || tag == null) {
             return false;
         }
-        ThreadContext ctx = CONTEXT.get();
-        if (ctx.totemCheckDepth > 0 || ctx.activeFrames.isEmpty()) {
+        if (activeTotemChecks > 0 || ACTIVE_FRAMES.isEmpty()) {
             return false;
         }
         Entity srcEntity = source.getEntity();
@@ -1332,7 +1328,7 @@ public final class IaijutsuPenetrationHandler {
             return false;
         }
 
-        if (ACTIVE_PROTECTED_PLAYER_COUNT.get() != 0 && hasActiveProtectedPlayer(ctx.protectedPlayerHurtStack)) {
+        if (activeProtectedPlayers != 0 && hasActiveProtectedPlayer()) {
             return false;
         }
 
@@ -1358,45 +1354,39 @@ public final class IaijutsuPenetrationHandler {
     }
 
     public static void onPlayerHurtHead(Player player, @Nullable DamageSource source) {
-        if (ACTIVE_HURT_FRAME_COUNT.get() == 0 && ACTIVE_PROTECTED_PLAYER_COUNT.get() == 0 && !canPossiblyBeCounterSource(source)) {
+        if ((activeHurtFrames == 0 && activeProtectedPlayers == 0 || !isOwnerThread()) && !canPossiblyBeCounterSource(source)) {
             return;
         }
         if (player == null || player.level() == null || player.level().isClientSide()) {
             return;
         }
-        ArrayDeque<ProtectedPlayerFrame> stack = CONTEXT.get().protectedPlayerHurtStack;
         if (isPlayerProtected(player, resolveAttackerEntity(source))) {
-            stack.push(new ProtectedPlayerFrame(player, true));
-            ACTIVE_PROTECTED_PLAYER_COUNT.incrementAndGet();
-        } else if (hasProtectedPlayerEntry(stack, player)) {
-            stack.push(new ProtectedPlayerFrame(player, false));
-            ACTIVE_PROTECTED_PLAYER_COUNT.incrementAndGet();
+            claimOwnerThread();
+            PROTECTED_PLAYER_STACK.push(new ProtectedPlayerFrame(player, true));
+            activeProtectedPlayers = PROTECTED_PLAYER_STACK.size();
+        } else if (hasProtectedPlayerEntry(player)) {
+            PROTECTED_PLAYER_STACK.push(new ProtectedPlayerFrame(player, false));
+            activeProtectedPlayers = PROTECTED_PLAYER_STACK.size();
         }
     }
 
     public static void onPlayerHurtReturn(Player player) {
-        if (ACTIVE_PROTECTED_PLAYER_COUNT.get() == 0 || player == null || player.level() == null || player.level().isClientSide()) {
+        if (activeProtectedPlayers == 0 || !isOwnerThread() || player == null || player.level() == null || player.level().isClientSide()) {
             return;
         }
-        ArrayDeque<ProtectedPlayerFrame> stack = CONTEXT.get().protectedPlayerHurtStack;
-        if (stack.isEmpty()) {
-            return;
-        }
-        var it = stack.iterator();
+        var it = PROTECTED_PLAYER_STACK.iterator();
         while (it.hasNext()) {
             if (it.next().player == player) {
                 it.remove();
-                decClamped(ACTIVE_PROTECTED_PLAYER_COUNT);
+                activeProtectedPlayers = PROTECTED_PLAYER_STACK.size();
+                releaseOwnerThreadIfIdle();
                 return;
             }
         }
     }
 
-    private static boolean hasActiveProtectedPlayer(ArrayDeque<ProtectedPlayerFrame> stack) {
-        if (stack.isEmpty()) {
-            return false;
-        }
-        for (ProtectedPlayerFrame frame : stack) {
+    private static boolean hasActiveProtectedPlayer() {
+        for (ProtectedPlayerFrame frame : PROTECTED_PLAYER_STACK) {
             if (frame.protectedHurt) {
                 return true;
             }
@@ -1404,11 +1394,8 @@ public final class IaijutsuPenetrationHandler {
         return false;
     }
 
-    private static boolean hasProtectedPlayerEntry(ArrayDeque<ProtectedPlayerFrame> stack, Player player) {
-        if (stack.isEmpty()) {
-            return false;
-        }
-        for (ProtectedPlayerFrame frame : stack) {
+    private static boolean hasProtectedPlayerEntry(Player player) {
+        for (ProtectedPlayerFrame frame : PROTECTED_PLAYER_STACK) {
             if (frame.player == player) {
                 return true;
             }
@@ -1417,64 +1404,62 @@ public final class IaijutsuPenetrationHandler {
     }
 
     public static void onPlayerAttackHead(Player player, Entity rawTarget) {
-        if (ACTIVE_PLAYER_ATTACK_FRAME_COUNT.get() == 0 && !IaijutsuIroncladState.hasAnyEquipped()) {
+        if ((activePlayerAttackFrames == 0 || !isOwnerThread()) && !IaijutsuIroncladState.hasAnyEquipped()) {
             return;
         }
         if (!(player instanceof ServerPlayer serverPlayer)
                 || player.level() == null || player.level().isClientSide()) {
             return;
         }
-        ArrayDeque<PlayerAttackFrame> frames = CONTEXT.get().playerAttackFrames;
         if (!isBackendActive() || rawTarget == null || !rawTarget.isAttackable()) {
-            pushNoOpPlayerAttackIfNested(frames, serverPlayer, rawTarget);
+            pushNoOpPlayerAttackIfNested(serverPlayer, rawTarget);
             return;
         }
         LivingEntity living = resolveLivingTarget(rawTarget);
         LivingEntity canonical = IaijutsuEventHandler.resolveCanonicalWearer(serverPlayer);
         LivingEntity wearer = canonical != null ? canonical : serverPlayer;
         if (living == null || !living.isAlive() || living == serverPlayer || living == wearer) {
-            pushNoOpPlayerAttackIfNested(frames, serverPlayer, rawTarget);
+            pushNoOpPlayerAttackIfNested(serverPlayer, rawTarget);
             return;
         }
         if (!IaijutsuIroncladState.isEquipped(wearer.getUUID())) {
-            pushNoOpPlayerAttackIfNested(frames, serverPlayer, rawTarget);
+            pushNoOpPlayerAttackIfNested(serverPlayer, rawTarget);
             return;
         }
         IaijutsuIroncladState.PlayerData data = IaijutsuIroncladState.getIfPresent(wearer.getUUID());
         if (data == null) {
-            pushNoOpPlayerAttackIfNested(frames, serverPlayer, rawTarget);
+            pushNoOpPlayerAttackIfNested(serverPlayer, rawTarget);
             return;
         }
         boolean saAuth = data.isExecutingSaAuthorized();
         if (!SlashBladeCompat.isAuthorizedCounterAttack(serverPlayer, saAuth)
                 && (wearer == serverPlayer || !SlashBladeCompat.isAuthorizedCounterAttack(wearer, saAuth))) {
-            pushNoOpPlayerAttackIfNested(frames, serverPlayer, rawTarget);
+            pushNoOpPlayerAttackIfNested(serverPlayer, rawTarget);
             return;
         }
         GuardGrade grade = data.executingSaGrade();
         if (grade == GuardGrade.NONE) {
-            pushNoOpPlayerAttackIfNested(frames, serverPlayer, rawTarget);
+            pushNoOpPlayerAttackIfNested(serverPlayer, rawTarget);
             return;
         }
         PenetrationPolicy policy = PenetrationPolicy.fromConfig();
         if (!policy.isActiveFor(grade)) {
-            pushNoOpPlayerAttackIfNested(frames, serverPlayer, rawTarget);
+            pushNoOpPlayerAttackIfNested(serverPlayer, rawTarget);
             return;
         }
-        frames.push(new PlayerAttackFrame(serverPlayer, rawTarget, living, wearer, grade, policy));
-        ACTIVE_PLAYER_ATTACK_FRAME_COUNT.incrementAndGet();
+        claimOwnerThread();
+        PLAYER_ATTACK_FRAMES.push(new PlayerAttackFrame(serverPlayer, rawTarget, living, wearer, grade, policy));
+        activePlayerAttackFrames = PLAYER_ATTACK_FRAMES.size();
     }
 
-    private static void pushNoOpPlayerAttackIfNested(ArrayDeque<PlayerAttackFrame> frames,
-                                                     ServerPlayer attacker,
-                                                     @Nullable Entity rawTarget) {
-        if (frames.isEmpty()) {
+    private static void pushNoOpPlayerAttackIfNested(ServerPlayer attacker, @Nullable Entity rawTarget) {
+        if (activePlayerAttackFrames == 0 || !isOwnerThread() || PLAYER_ATTACK_FRAMES.isEmpty()) {
             return;
         }
-        for (PlayerAttackFrame frame : frames) {
+        for (PlayerAttackFrame frame : PLAYER_ATTACK_FRAMES) {
             if (frame.attacker == attacker) {
-                frames.push(new PlayerAttackFrame(attacker, rawTarget));
-                ACTIVE_PLAYER_ATTACK_FRAME_COUNT.incrementAndGet();
+                PLAYER_ATTACK_FRAMES.push(new PlayerAttackFrame(attacker, rawTarget));
+                activePlayerAttackFrames = PLAYER_ATTACK_FRAMES.size();
                 return;
             }
         }
@@ -1485,21 +1470,21 @@ public final class IaijutsuPenetrationHandler {
     }
 
     public static void onPlayerAttackReturn(Player player, @Nullable Entity rawTarget) {
-        if (ACTIVE_PLAYER_ATTACK_FRAME_COUNT.get() == 0
+        if (activePlayerAttackFrames == 0 || !isOwnerThread()
                 || !(player instanceof ServerPlayer serverPlayer)
                 || player.level() == null || player.level().isClientSide()) {
             return;
         }
-        ArrayDeque<PlayerAttackFrame> frames = CONTEXT.get().playerAttackFrames;
-        PlayerAttackFrame top = frames.peek();
+        PlayerAttackFrame top = PLAYER_ATTACK_FRAMES.peek();
         if (top == null || top.attacker != serverPlayer) {
             return;
         }
         if (rawTarget != null && top.rawTarget != rawTarget) {
             return;
         }
-        frames.pop();
-        decClamped(ACTIVE_PLAYER_ATTACK_FRAME_COUNT);
+        PLAYER_ATTACK_FRAMES.pop();
+        activePlayerAttackFrames = PLAYER_ATTACK_FRAMES.size();
+        releaseOwnerThreadIfIdle();
         if (!top.active || top.target == null || top.grade == null || top.policy == null) {
             return;
         }
@@ -1512,23 +1497,22 @@ public final class IaijutsuPenetrationHandler {
             }
             DamageSource src = serverPlayer.damageSources().playerAttack(serverPlayer);
             HurtFrame synthetic = new HurtFrame(top.target, src, top.grade, top.policy, true, baseDmg);
-            ArrayDeque<HurtFrame> stack = CONTEXT.get().activeFrames;
-            pushHurtFrame(stack, synthetic);
+            pushHurtFrame(synthetic);
             try {
                 runControlledActuallyHurtFallback(synthetic, top.target, src, baseDmg);
             } finally {
                 restoreLeakedMagicSwapsFor(top.target);
                 restoreFrameEffects(synthetic);
-                popHurtFrame(stack, synthetic);
+                popHurtFrame(synthetic);
             }
         }
     }
 
     private static void markPlayerAttackSawHurt(LivingEntity target) {
-        if (ACTIVE_PLAYER_ATTACK_FRAME_COUNT.get() == 0) {
+        if (activePlayerAttackFrames == 0 || !isOwnerThread()) {
             return;
         }
-        PlayerAttackFrame top = CONTEXT.get().playerAttackFrames.peek();
+        PlayerAttackFrame top = PLAYER_ATTACK_FRAMES.peek();
         if (top != null && top.active && top.target == target) {
             top.sawCounterHurt = true;
         }
@@ -1563,15 +1547,11 @@ public final class IaijutsuPenetrationHandler {
      * 通用活体版反伤保命：覆盖玩家与外部托管的 {@link LivingEntity}（如女仆）在反击 SA 结算帧内免疫同步反伤。
      */
     public static boolean isLivingInReflectionGuard(LivingEntity defender, @Nullable DamageSource incomingSource) {
-        if (ACTIVE_HURT_FRAME_COUNT.get() == 0 || defender == null || incomingSource == null) {
-            return false;
-        }
-        ArrayDeque<HurtFrame> stack = CONTEXT.get().activeFrames;
-        if (stack.isEmpty()) {
+        if (activeHurtFrames == 0 || !isOwnerThread() || defender == null || incomingSource == null || ACTIVE_FRAMES.isEmpty()) {
             return false;
         }
         LivingEntity canonicalDefender = IaijutsuEventHandler.resolveCanonicalWearer(defender);
-        for (HurtFrame frame : stack) {
+        for (HurtFrame frame : ACTIVE_FRAMES) {
             if (!frame.policy.immuneToCounterReflection() || frame.source == incomingSource) {
                 continue;
             }
@@ -1595,10 +1575,10 @@ public final class IaijutsuPenetrationHandler {
      * </ul>
      */
     public static float adjustElementalCombatScaling(float factor) {
-        if (ACTIVE_HURT_FRAME_COUNT.get() == 0) {
+        if (activeHurtFrames == 0 || !isOwnerThread()) {
             return factor;
         }
-        HurtFrame frame = CONTEXT.get().activeFrames.peek();
+        HurtFrame frame = ACTIVE_FRAMES.peek();
         if (frame == null || frame.targetProtected || !frame.policy.preventElementalCombatHealing()) {
             return factor;
         }
@@ -1635,36 +1615,34 @@ public final class IaijutsuPenetrationHandler {
 
     public static boolean onGoetyApostleHurtHead(LivingEntity apostle, DamageSource source,
                                                  int currentModdedInvul, int currentObsidianInvul) {
-        if (ACTIVE_APOSTLE_FRAME_COUNT.get() == 0 && !canPossiblyBeCounterSource(source)) {
+        if ((activeApostleFrames == 0 || !isOwnerThread()) && !canPossiblyBeCounterSource(source)) {
             return false;
         }
-        return pushApostleInvulFrame(
-                CONTEXT.get().apostleHurtInvulStack, apostle, source, currentModdedInvul, currentObsidianInvul);
+        return pushApostleInvulFrame(APOSTLE_HURT_INVUL_STACK, apostle, source, currentModdedInvul, currentObsidianInvul);
     }
 
     @Nullable
     public static int[] onGoetyApostleHurtReturn(LivingEntity apostle) {
-        if (ACTIVE_APOSTLE_FRAME_COUNT.get() == 0) {
+        if (activeApostleFrames == 0 || !isOwnerThread()) {
             return null;
         }
-        return popApostleInvulFrame(CONTEXT.get().apostleHurtInvulStack, apostle);
+        return popApostleInvulFrame(APOSTLE_HURT_INVUL_STACK, apostle);
     }
 
     public static void onGoetyApostleActuallyHurtHead(LivingEntity apostle, DamageSource source,
                                                       int currentModdedInvul, int currentObsidianInvul) {
-        if (ACTIVE_APOSTLE_FRAME_COUNT.get() == 0 && !canPossiblyBeCounterSource(source)) {
+        if ((activeApostleFrames == 0 || !isOwnerThread()) && !canPossiblyBeCounterSource(source)) {
             return;
         }
-        pushApostleInvulFrame(
-                CONTEXT.get().apostleActuallyHurtInvulStack, apostle, source, currentModdedInvul, currentObsidianInvul);
+        pushApostleInvulFrame(APOSTLE_ACTUALLY_HURT_INVUL_STACK, apostle, source, currentModdedInvul, currentObsidianInvul);
     }
 
     @Nullable
     public static int[] onGoetyApostleActuallyHurtReturn(LivingEntity apostle) {
-        if (ACTIVE_APOSTLE_FRAME_COUNT.get() == 0) {
+        if (activeApostleFrames == 0 || !isOwnerThread()) {
             return null;
         }
-        return popApostleInvulFrame(CONTEXT.get().apostleActuallyHurtInvulStack, apostle);
+        return popApostleInvulFrame(APOSTLE_ACTUALLY_HURT_INVUL_STACK, apostle);
     }
 
     private static boolean pushApostleInvulFrame(ArrayDeque<ApostleInvulFrame> stack,
@@ -1676,14 +1654,15 @@ public final class IaijutsuPenetrationHandler {
             return false;
         }
         if (shouldBypassGoetyApostleInvul(apostle, source)) {
+            claimOwnerThread();
             stack.push(new ApostleInvulFrame(apostle, true, currentModdedInvul, currentObsidianInvul));
-            ACTIVE_APOSTLE_FRAME_COUNT.incrementAndGet();
+            activeApostleFrames = APOSTLE_HURT_INVUL_STACK.size() + APOSTLE_ACTUALLY_HURT_INVUL_STACK.size();
             return true;
         }
         if (hasApostleInvulFrame(stack, apostle)) {
             // 仅在同一使徒已存在外层穿透帧时压入非 null 占位帧，避免嵌套普通受击的 RETURN 误弹外层快照
             stack.push(new ApostleInvulFrame(apostle, false, 0, 0));
-            ACTIVE_APOSTLE_FRAME_COUNT.incrementAndGet();
+            activeApostleFrames = APOSTLE_HURT_INVUL_STACK.size() + APOSTLE_ACTUALLY_HURT_INVUL_STACK.size();
         }
         return false;
     }
@@ -1698,7 +1677,8 @@ public final class IaijutsuPenetrationHandler {
             ApostleInvulFrame frame = it.next();
             if (frame.apostle == apostle) {
                 it.remove();
-                decClamped(ACTIVE_APOSTLE_FRAME_COUNT);
+                activeApostleFrames = APOSTLE_HURT_INVUL_STACK.size() + APOSTLE_ACTUALLY_HURT_INVUL_STACK.size();
+                releaseOwnerThreadIfIdle();
                 return frame.bypassed
                         ? new int[]{frame.savedModdedInvul, frame.savedObsidianInvul}
                         : null;
@@ -1708,9 +1688,6 @@ public final class IaijutsuPenetrationHandler {
     }
 
     private static boolean hasApostleInvulFrame(ArrayDeque<ApostleInvulFrame> stack, LivingEntity apostle) {
-        if (stack.isEmpty()) {
-            return false;
-        }
         for (ApostleInvulFrame frame : stack) {
             if (frame.apostle == apostle) {
                 return true;
@@ -1747,14 +1724,10 @@ public final class IaijutsuPenetrationHandler {
 
     @Nullable
     private static HurtFrame findMatchingFrame(LivingEntity target, DamageSource source) {
-        if (ACTIVE_HURT_FRAME_COUNT.get() == 0) {
+        if (activeHurtFrames == 0 || !isOwnerThread() || ACTIVE_FRAMES.isEmpty()) {
             return null;
         }
-        ArrayDeque<HurtFrame> stack = CONTEXT.get().activeFrames;
-        if (stack.isEmpty()) {
-            return null;
-        }
-        for (HurtFrame frame : stack) {
+        for (HurtFrame frame : ACTIVE_FRAMES) {
             if (frame.target == target && frame.source == source) {
                 return frame;
             }
@@ -1764,14 +1737,10 @@ public final class IaijutsuPenetrationHandler {
 
     @Nullable
     private static HurtFrame findMatchingFrameBySource(DamageSource source) {
-        if (ACTIVE_HURT_FRAME_COUNT.get() == 0) {
+        if (activeHurtFrames == 0 || !isOwnerThread() || ACTIVE_FRAMES.isEmpty()) {
             return null;
         }
-        ArrayDeque<HurtFrame> stack = CONTEXT.get().activeFrames;
-        if (stack.isEmpty()) {
-            return null;
-        }
-        for (HurtFrame frame : stack) {
+        for (HurtFrame frame : ACTIVE_FRAMES) {
             if (frame.source == source) {
                 return frame;
             }

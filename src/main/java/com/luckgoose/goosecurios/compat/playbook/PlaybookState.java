@@ -192,8 +192,6 @@ public final class PlaybookState {
         private CombatStyle currentStyle;
         @Nullable
         private CombatStyle previousStyle;
-        @Nullable
-        private CombatStyle twoActsAgoStyle;
 
         private long currentActStartTick = -10000L;
         private long styleEnteredTick = -10000L;
@@ -215,7 +213,6 @@ public final class PlaybookState {
 
         // 近战真实满蓄挥砍令牌（AttackEntityEvent 写入，防止饰品被动追伤误推进白刃剧目）
         private long validMeleeSwingTick = -10000L;
-        private int validMeleeTargetId = -1;
         // 任意一次近战左键出手刻（含未满蓄），用于区分灵灾镰刀左键附带横扫与右键升天战技
         private long lastMeleeAttackTick = -10000L;
 
@@ -278,7 +275,6 @@ public final class PlaybookState {
         public void resetAll() {
             currentStyle = null;
             previousStyle = null;
-            twoActsAgoStyle = null;
             currentActStartTick = -10000L;
             styleEnteredTick = -10000L;
             lastActionTick = -10000L;
@@ -292,7 +288,6 @@ public final class PlaybookState {
             peakRawDamage = 0.0F;
             peakExpireTick = 0L;
             validMeleeSwingTick = -10000L;
-            validMeleeTargetId = -1;
             lastMeleeAttackTick = -10000L;
             clearPendingEcho();
             speedBoostUntilTick = 0L;
@@ -307,7 +302,6 @@ public final class PlaybookState {
 
         public void recordValidMeleeSwing(long tick, int targetEntityId) {
             this.validMeleeSwingTick = tick;
-            this.validMeleeTargetId = targetEntityId;
             this.lastMeleeAttackTick = tick;
         }
 
@@ -326,7 +320,6 @@ public final class PlaybookState {
         public boolean consumeValidMeleeSwing(long tick, int targetEntityId) {
             if (hasValidMeleeSwing(tick)) {
                 this.validMeleeSwingTick = -10000L;
-                this.validMeleeTargetId = -1;
                 return true;
             }
             return false;
@@ -815,7 +808,6 @@ public final class PlaybookState {
                     && style != data.currentStyle
                     && passedDebounce;
             if (data.currentStyle == null || switchedInEncore) {
-                data.twoActsAgoStyle = data.previousStyle;
                 data.previousStyle = data.currentStyle;
                 data.currentStyle = style;
                 data.currentActStartTick = nowTick;
@@ -889,7 +881,6 @@ public final class PlaybookState {
         data.clearPendingQuickSwap();
         CombatStyle oldPrevious = data.previousStyle;
         CombatStyle oldCurrent = data.currentStyle;
-        data.twoActsAgoStyle = oldPrevious;
         data.previousStyle = oldCurrent;
         data.currentStyle = style;
         data.currentActStartTick = nowTick;

@@ -51,32 +51,13 @@ public final class PlaybookClientDisplay {
     private static final int SMALL_UNLIT_U = 6 * SMALL_MASK_TEX_SIZE;
     private static final int SMALL_CRACK_U = 7 * SMALL_MASK_TEX_SIZE;
 
-    private static boolean equipped;
-    private static PlaybookState.Tier tier = PlaybookState.Tier.NONE;
-    private static int currentStyleOrdinal = -1;
-    private static int litCount;
-    private static int packedLitStyles;
-    private static int finaleRequiredStyles = 4;
-    private static int sameStyleActs;
-    private static int graceActs = 2;
+    private static PlaybookSyncPacket live = PlaybookSyncPacket.empty();
+    private static PlaybookSyncPacket display = PlaybookSyncPacket.empty();
     private static int patienceTicks;
-    private static int maxPatienceTicks = 48;
     private static int encoreTicks;
-    private static int maxEncoreTicks = 120;
-    private static float currentMultiplier = 1.0F;
-    private static int settingsMask = PlaybookSettings.DEFAULT_MASK;
-
-    private static PlaybookState.Tier displayTier = PlaybookState.Tier.NONE;
-    private static int displayStyleOrdinal = -1;
-    private static int displayLitCount;
-    private static int displayPackedLitStyles;
-    private static int displayFinaleRequired = 4;
-    private static int displaySameStyleActs;
-    private static int displayGraceActs = 2;
     private static int displayPatienceTicks;
-    private static int displayMaxPatienceTicks = 48;
     private static int displayEncoreTicks;
-    private static int displayMaxEncoreTicks = 120;
+    private static int settingsMask = PlaybookSettings.DEFAULT_MASK;
 
     private static long lastFrameNanos;
     private static float animTime;
@@ -131,33 +112,35 @@ public final class PlaybookClientDisplay {
                 && PlaybookSettings.isFinaleScreenFeedbackEnabled(settingsMask);
     }
 
+    private static PlaybookState.Tier tierOf(PlaybookSyncPacket pkt) {
+        PlaybookState.Tier[] tiers = PlaybookState.Tier.VALUES;
+        return tiers[Mth.clamp(pkt.tierOrdinal(), 0, tiers.length - 1)];
+    }
+
     public static void acceptSync(PlaybookSyncPacket packet) {
         boolean wasActive = isLiveCombatActive();
-        PlaybookState.Tier prevTier = tier;
-        int prevStyle = currentStyleOrdinal;
-        int prevLitCount = litCount;
-        int prevPacked = packedLitStyles;
-        int prevSameActs = sameStyleActs;
-        boolean prevEncore = tier == PlaybookState.Tier.SSS && encoreTicks > 0;
-        boolean prevFatigued = !prevEncore && sameStyleActs > graceActs;
+        PlaybookSyncPacket prev = live;
+        PlaybookState.Tier prevTier = tierOf(prev);
+        int prevStyle = prev.currentStyleOrdinal();
+        int prevLitCount = Math.max(0, prev.litCount());
+        int prevPacked = prev.packedLitStyles();
+        int prevSameActs = Math.max(0, prev.sameStyleActs());
+        int prevGraceActs = Math.max(1, prev.graceActs());
+        boolean prevEncore = prevTier == PlaybookState.Tier.SSS && encoreTicks > 0;
+        boolean prevFatigued = !prevEncore && prevSameActs > prevGraceActs;
 
-        equipped = packet.equipped();
-        PlaybookState.Tier[] tiers = PlaybookState.Tier.VALUES;
-        tier = tiers[Mth.clamp(packet.tierOrdinal(), 0, tiers.length - 1)];
-        currentStyleOrdinal = packet.currentStyleOrdinal();
-        litCount = Math.max(0, packet.litCount());
-        packedLitStyles = packet.packedLitStyles();
-        finaleRequiredStyles = Mth.clamp(packet.finaleRequiredStyles(), 2, 6);
-        sameStyleActs = Math.max(0, packet.sameStyleActs());
-        graceActs = Math.max(1, packet.graceActs());
+        live = packet;
+        PlaybookState.Tier tier = tierOf(packet);
+        int currentStyleOrdinal = packet.currentStyleOrdinal();
+        int litCount = Math.max(0, packet.litCount());
+        int packedLitStyles = packet.packedLitStyles();
+        int sameStyleActs = Math.max(0, packet.sameStyleActs());
+        int graceActs = Math.max(1, packet.graceActs());
         patienceTicks = Math.max(0, packet.patienceTicks());
-        maxPatienceTicks = Math.max(1, packet.maxPatienceTicks());
         encoreTicks = Math.max(0, packet.encoreTicks());
-        maxEncoreTicks = Math.max(1, packet.maxEncoreTicks());
-        currentMultiplier = packet.currentMultiplier();
-        acceptSettingsMask(equipped ? packet.settingsMask() : PlaybookSettings.DEFAULT_MASK);
+        acceptSettingsMask(packet.equipped() ? packet.settingsMask() : PlaybookSettings.DEFAULT_MASK);
         boolean wasMeleeQuickSwapReady = PlaybookState.isClientLocalQuickSwapReadyFor(CombatStyle.VANILLA_MELEE);
-        PlaybookState.syncClientLocalQuickSwap(equipped, currentStyleOrdinal, packet.quickSwapReady(), packet.quickSwapTicks());
+        PlaybookState.syncClientLocalQuickSwap(packet.equipped(), currentStyleOrdinal, packet.quickSwapReady(), packet.quickSwapTicks());
         if (!wasMeleeQuickSwapReady && PlaybookState.isClientLocalQuickSwapReadyFor(CombatStyle.VANILLA_MELEE)) {
             Minecraft mc = Minecraft.getInstance();
             if (mc != null && mc.player != null) {
@@ -165,7 +148,7 @@ public final class PlaybookClientDisplay {
             }
         }
 
-        if (!equipped) {
+        if (!packet.equipped()) {
             PlaybookQuickSwapHooks.clearAllClient();
             resetMotionState();
             return;
@@ -176,7 +159,9 @@ public final class PlaybookClientDisplay {
         boolean nowFatigued = !nowEncore && sameStyleActs > graceActs;
 
         if (nowActive) {
-            snapshotDisplayState();
+            display = packet;
+            displayPatienceTicks = patienceTicks;
+            displayEncoreTicks = encoreTicks;
             int curColor = colorForStyleOrdinal(currentStyleOrdinal);
 
             if (!wasActive) {
@@ -258,9 +243,9 @@ public final class PlaybookClientDisplay {
             return;
         }
 
-        if (equipped && isLiveCombatActive() && packet.kind() == PlaybookFxPacket.Kind.SPOTLIGHT_ECHO
-                && (packet.actorEntityId() < 0 || (mc.player != null && packet.actorEntityId() == mc.player.getId()))
-                && tier.ordinal() == packet.tierOrdinal()) {
+        if (live.equipped() && isLiveCombatActive() && packet.kind() == PlaybookFxPacket.Kind.SPOTLIGHT_ECHO
+                && (packet.actorEntityId() < 0 || packet.actorEntityId() == mc.player.getId())
+                && tierOf(live).ordinal() == packet.tierOrdinal()) {
             hudScale = Math.max(hudScale, 1.10F);
             hudScaleVel = Math.min(hudScaleVel, -0.7F);
             sweepProgress = 0.01F;
@@ -276,7 +261,7 @@ public final class PlaybookClientDisplay {
         switch (packet.kind()) {
             case GRAND_FINALE -> {
                 Vec3 pos = new Vec3(packet.x(), packet.y(), packet.z());
-                int duration = packet.extraData() > 0 ? packet.extraData() : Math.max(20, maxEncoreTicks);
+                int duration = packet.extraData() > 0 ? packet.extraData() : Math.max(20, Math.max(1, live.maxEncoreTicks()));
                 PlaybookSingularityRenderer.spawn(pos, packet.actorEntityId(), packet.targetEntityId(), duration);
             }
             case FINALE_MASK_FLIP -> PlaybookSingularityRenderer.flipMask(
@@ -299,22 +284,9 @@ public final class PlaybookClientDisplay {
     }
 
     private static boolean isLiveCombatActive() {
-        boolean encore = tier == PlaybookState.Tier.SSS && encoreTicks > 0;
-        return currentStyleOrdinal >= 0 || tier != PlaybookState.Tier.NONE || encore;
-    }
-
-    private static void snapshotDisplayState() {
-        displayTier = tier;
-        displayStyleOrdinal = currentStyleOrdinal;
-        displayLitCount = litCount;
-        displayPackedLitStyles = packedLitStyles;
-        displayFinaleRequired = finaleRequiredStyles;
-        displaySameStyleActs = sameStyleActs;
-        displayGraceActs = graceActs;
-        displayPatienceTicks = patienceTicks;
-        displayMaxPatienceTicks = maxPatienceTicks;
-        displayEncoreTicks = encoreTicks;
-        displayMaxEncoreTicks = maxEncoreTicks;
+        PlaybookState.Tier tier = tierOf(live);
+        return live.currentStyleOrdinal() >= 0 || tier != PlaybookState.Tier.NONE
+                || (tier == PlaybookState.Tier.SSS && encoreTicks > 0);
     }
 
     private static void resetMotionState() {
@@ -340,23 +312,13 @@ public final class PlaybookClientDisplay {
     }
 
     public static void clear() {
-        equipped = false;
-        tier = PlaybookState.Tier.NONE;
-        currentStyleOrdinal = -1;
-        litCount = 0;
-        packedLitStyles = 0;
-        sameStyleActs = 0;
+        live = PlaybookSyncPacket.empty();
+        display = PlaybookSyncPacket.empty();
         patienceTicks = 0;
         encoreTicks = 0;
-        currentMultiplier = 1.0F;
-        settingsMask = PlaybookSettings.DEFAULT_MASK;
-        displayTier = PlaybookState.Tier.NONE;
-        displayStyleOrdinal = -1;
-        displayLitCount = 0;
-        displayPackedLitStyles = 0;
-        displaySameStyleActs = 0;
         displayPatienceTicks = 0;
         displayEncoreTicks = 0;
+        settingsMask = PlaybookSettings.DEFAULT_MASK;
         PlaybookState.clearClientLocalQuickSwap();
         PlaybookQuickSwapHooks.clearAllClient();
         resetMotionState();
@@ -387,11 +349,11 @@ public final class PlaybookClientDisplay {
     }
 
     public static boolean isClientEquipped() {
-        return equipped;
+        return live.equipped();
     }
 
     public static void addTooltip(ItemTooltipEvent event) {
-        if (!equipped || !ModItems.THOUSAND_MASKS_PLAYBOOK.isPresent()) {
+        if (!live.equipped() || !ModItems.THOUSAND_MASKS_PLAYBOOK.isPresent()) {
             return;
         }
         if (!event.getItemStack().is(ModItems.THOUSAND_MASKS_PLAYBOOK.get())) {
@@ -403,9 +365,13 @@ public final class PlaybookClientDisplay {
     }
 
     public static void appendLiveStatusTooltip(List<Component> tooltip) {
-        if (!equipped) {
+        if (!live.equipped()) {
             return;
         }
+        PlaybookState.Tier tier = tierOf(live);
+        int litCount = Math.max(0, live.litCount());
+        int finaleRequiredStyles = Mth.clamp(live.finaleRequiredStyles(), 2, 6);
+        float currentMultiplier = live.currentMultiplier();
         String tierStr = tier == PlaybookState.Tier.NONE ? "-" : tier.label();
         ChatFormatting tierFmt = formattingForTier(tier);
         String multStr = String.format(Locale.ROOT, "×%.2f", currentMultiplier);
@@ -420,7 +386,7 @@ public final class PlaybookClientDisplay {
         if (litCount > 0) {
             MutableComponent masksLine = Component.translatable("tooltip.goose_curios.playbook.live_masks");
             for (int i = 0; i < litCount; i++) {
-                CombatStyle st = CombatStyle.byOrdinal(PlaybookSyncPacket.unpackLitStyleOrdinal(packedLitStyles, i));
+                CombatStyle st = CombatStyle.byOrdinal(PlaybookSyncPacket.unpackLitStyleOrdinal(live.packedLitStyles(), i));
                 if (st != null) {
                     if (i > 0) {
                         masksLine.append(Component.literal(" · ").withStyle(ChatFormatting.DARK_GRAY));
@@ -504,7 +470,7 @@ public final class PlaybookClientDisplay {
 
     public static void renderHud(RenderGuiEvent.Post event) {
         Minecraft mc = Minecraft.getInstance();
-        if (mc.player == null || mc.options.hideGui || !equipped || !isHudEnabled()) {
+        if (mc.player == null || mc.options.hideGui || !live.equipped() || !isHudEnabled()) {
             smoothedHudY = -1.0F;
             smoothedMasksOffset = -1.0F;
             hudAlpha = 0.0F;
@@ -530,17 +496,18 @@ public final class PlaybookClientDisplay {
         int height = mc.getWindow().getGuiScaledHeight();
         float partialTick = event.getPartialTick();
 
-        PlaybookState.Tier renderTier = liveActive ? tier : displayTier;
-        int renderStyleOrd = liveActive ? currentStyleOrdinal : displayStyleOrdinal;
-        int renderLitCount = liveActive ? litCount : displayLitCount;
-        int renderPacked = liveActive ? packedLitStyles : displayPackedLitStyles;
-        int slots = Mth.clamp(liveActive ? finaleRequiredStyles : displayFinaleRequired, 2, 6);
-        int renderSameActs = liveActive ? sameStyleActs : displaySameStyleActs;
-        int renderGraceActs = Math.max(1, liveActive ? graceActs : displayGraceActs);
+        PlaybookSyncPacket src = liveActive ? live : display;
+        PlaybookState.Tier renderTier = tierOf(src);
+        int renderStyleOrd = src.currentStyleOrdinal();
+        int renderLitCount = Math.max(0, src.litCount());
+        int renderPacked = src.packedLitStyles();
+        int slots = Mth.clamp(src.finaleRequiredStyles(), 2, 6);
+        int renderSameActs = Math.max(0, src.sameStyleActs());
+        int renderGraceActs = Math.max(1, src.graceActs());
         int renderPatience = liveActive ? patienceTicks : displayPatienceTicks;
-        int renderMaxPatience = Math.max(1, liveActive ? maxPatienceTicks : displayMaxPatienceTicks);
+        int renderMaxPatience = Math.max(1, src.maxPatienceTicks());
         int renderEncore = liveActive ? encoreTicks : displayEncoreTicks;
-        int renderMaxEncore = Math.max(1, liveActive ? maxEncoreTicks : displayMaxEncoreTicks);
+        int renderMaxEncore = Math.max(1, src.maxEncoreTicks());
 
         boolean encore = renderTier == PlaybookState.Tier.SSS && renderEncore > 0;
         boolean fatigued = !encore && renderSameActs > renderGraceActs;

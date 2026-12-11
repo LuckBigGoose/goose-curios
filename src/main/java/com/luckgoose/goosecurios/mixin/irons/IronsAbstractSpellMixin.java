@@ -3,7 +3,7 @@ package com.luckgoose.goosecurios.mixin.irons;
 import com.luckgoose.goosecurios.combat.CombatStyle;
 import com.luckgoose.goosecurios.compat.irons.BookburnerHooks;
 import com.luckgoose.goosecurios.compat.irons.BookburnerState;
-import com.luckgoose.goosecurios.compat.irons.IronsCompat;
+import com.luckgoose.goosecurios.compat.irons.IronsBookburnerBridge;
 import com.luckgoose.goosecurios.compat.playbook.PlaybookQuickSwapHooks;
 import io.redspace.ironsspellbooks.api.magic.MagicData;
 import io.redspace.ironsspellbooks.api.spells.AbstractSpell;
@@ -92,7 +92,8 @@ public abstract class IronsAbstractSpellMixin {
                                                                  CallbackInfoReturnable<CastResult> cir) {
         CastResult result = cir.getReturnValue();
         if (result != null && result.isSuccess()
-                && IronsCompat.shouldRejectInsufficientHpBorrow(this, castSource, playerMagicData, player)) {
+                && player instanceof ServerPlayer sp
+                && IronsBookburnerBridge.shouldRejectInsufficientHpBorrow((AbstractSpell) (Object) this, castSource, playerMagicData, sp)) {
             cir.setReturnValue(new CastResult(CastResult.Type.FAILURE));
         }
     }
@@ -108,8 +109,8 @@ public abstract class IronsAbstractSpellMixin {
     private boolean goose_curios$allowCooldownBorrowCast(PlayerCooldowns cooldowns, AbstractSpell spell,
                                                          int spellLevel, CastSource castSource,
                                                          MagicData playerMagicData, Player player) {
-        if (BookburnerHooks.isCooldownBorrowActive(player)) {
-            if (player.level().isClientSide() && IronsCompat.shouldRejectClientCooldownBorrow(
+        if (BookburnerHooks.isInstantCastActive(player)) {
+            if (player.level().isClientSide() && IronsBookburnerBridge.shouldRejectClientCooldownBorrow(
                     cooldowns,
                     playerMagicData != null ? playerMagicData.getPlayerRecasts() : null,
                     castSource,
@@ -129,14 +130,15 @@ public abstract class IronsAbstractSpellMixin {
         if (serverPlayer == null || !BookburnerState.isServerEquipped(serverPlayer.getUUID())) {
             return;
         }
-        if (IronsCompat.shouldRejectCastForInsufficientHp(this, serverPlayer, castSource)) {
-            IronsCompat.cancelCastWithoutCooldown(serverPlayer);
+        AbstractSpell self = (AbstractSpell) (Object) this;
+        if (IronsBookburnerBridge.shouldRejectCastForInsufficientHp(self, serverPlayer, castSource)) {
+            IronsBookburnerBridge.cancelCastWithoutCooldown(serverPlayer);
             ci.cancel();
             return;
         }
         MagicData magicData = MagicData.getPlayerMagicData(serverPlayer);
-        if (IronsCompat.shouldCancelOutOfRangeTargetCast(this, level, serverPlayer, magicData)) {
-            IronsCompat.cancelOutOfRangeCast(this, serverPlayer);
+        if (IronsBookburnerBridge.shouldCancelOutOfRangeTargetCast(self, level, serverPlayer, magicData)) {
+            IronsBookburnerBridge.cancelOutOfRangeCast(self, serverPlayer);
             ci.cancel();
         }
     }
@@ -156,12 +158,12 @@ public abstract class IronsAbstractSpellMixin {
             spell.onCast(level, spellLevel, entity, castSource, playerMagicData);
             return;
         }
-        boolean entered = IronsCompat.enterOnCastScope(spell, spellLevel, entity);
+        boolean entered = IronsBookburnerBridge.enterOnCastScope(spell, spellLevel, entity);
         try {
             spell.onCast(level, spellLevel, entity, castSource, playerMagicData);
         } finally {
             if (entered) {
-                IronsCompat.exitOnCastScope();
+                IronsBookburnerBridge.exitOnCastScope();
             }
         }
     }

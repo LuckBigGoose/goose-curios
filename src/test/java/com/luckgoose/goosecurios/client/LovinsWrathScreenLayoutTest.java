@@ -126,16 +126,17 @@ class LovinsWrathScreenLayoutTest {
         assertEquals(1, options.get(1).count());
 
         CompoundTag progress = new CompoundTag();
-        var multiMod = LovinsWrathHuntRows.targets(configured, progress, 0, Set.of("goety", "cataclysm"), "", names::get);
-        assertEquals(List.of("goety:apostle", "cataclysm:ignis"), multiMod.stream().map(GrowthTarget::key).toList());
+        var compiled = LovinsWrathHuntRows.compileTargets(configured, names::get);
+        var multiMod = LovinsWrathHuntRows.filterCompiledTargets(compiled, progress, 0, Set.of("goety", "cataclysm"), "");
+        assertEquals(List.of("goety:apostle", "cataclysm:ignis"), multiMod.stream().map(c -> c.target().key()).toList());
 
-        var byId = LovinsWrathHuntRows.targets(configured, progress, 0, Set.of(), "ignis", names::get);
-        assertEquals(List.of("cataclysm:ignis"), byId.stream().map(GrowthTarget::key).toList());
+        var byId = LovinsWrathHuntRows.filterCompiledTargets(compiled, progress, 0, Set.of(), "ignis");
+        assertEquals(List.of("cataclysm:ignis"), byId.stream().map(c -> c.target().key()).toList());
 
-        var byModName = LovinsWrathHuntRows.targets(configured, progress, 0, Set.of(), "goety", names::get);
-        assertEquals(List.of("goety:apostle"), byModName.stream().map(GrowthTarget::key).toList());
+        var byModName = LovinsWrathHuntRows.filterCompiledTargets(compiled, progress, 0, Set.of(), "goety");
+        assertEquals(List.of("goety:apostle"), byModName.stream().map(c -> c.target().key()).toList());
 
-        var combinedEmpty = LovinsWrathHuntRows.targets(configured, progress, 0, Set.of("minecraft"), "apostle", names::get);
+        var combinedEmpty = LovinsWrathHuntRows.filterCompiledTargets(compiled, progress, 0, Set.of("minecraft"), "apostle");
         assertTrue(combinedEmpty.isEmpty());
     }
 
@@ -155,39 +156,31 @@ class LovinsWrathScreenLayoutTest {
         );
         Map<String, String> modNames = Map.of("minecraft", "我的世界", "goety", "诡厄巫法");
         CompoundTag progress = new CompoundTag();
+        var compiled = LovinsWrathHuntRows.compileTargets(configured, modNames::get, t -> labels.get(t.key()));
 
         // Full pinyin, uppercase pinyin, and space-separated syllables
-        assertEquals(List.of(zombie.key()), LovinsWrathHuntRows.targets(
-                configured, progress, 0, Set.of(), "jiangshi", modNames::get, t -> labels.get(t.key()))
-                .stream().map(GrowthTarget::key).toList());
-        assertEquals(List.of(zombie.key()), LovinsWrathHuntRows.targets(
-                configured, progress, 0, Set.of(), "JIANG SHI", modNames::get, t -> labels.get(t.key()))
-                .stream().map(GrowthTarget::key).toList());
-        assertEquals(List.of(witch.key()), LovinsWrathHuntRows.targets(
-                configured, progress, 0, Set.of(), "nvwu", modNames::get, t -> labels.get(t.key()))
-                .stream().map(GrowthTarget::key).toList());
+        assertEquals(List.of(zombie.key()), LovinsWrathHuntRows.filterCompiledTargets(compiled, progress, 0, Set.of(), "jiangshi")
+                .stream().map(c -> c.target().key()).toList());
+        assertEquals(List.of(zombie.key()), LovinsWrathHuntRows.filterCompiledTargets(compiled, progress, 0, Set.of(), "JIANG SHI")
+                .stream().map(c -> c.target().key()).toList());
+        assertEquals(List.of(witch.key()), LovinsWrathHuntRows.filterCompiledTargets(compiled, progress, 0, Set.of(), "nvwu")
+                .stream().map(c -> c.target().key()).toList());
 
         // Pinyin initials (including labels wrapped in § formatting codes)
-        assertEquals(List.of(dragon.key()), LovinsWrathHuntRows.targets(
-                configured, progress, 0, Set.of(), "MYL", modNames::get, t -> labels.get(t.key()))
-                .stream().map(GrowthTarget::key).toList());
-        assertEquals(List.of(zombie.key()), LovinsWrathHuntRows.targets(
-                configured, progress, 0, Set.of(), "js", modNames::get, t -> labels.get(t.key()))
-                .stream().map(GrowthTarget::key).toList());
+        assertEquals(List.of(dragon.key()), LovinsWrathHuntRows.filterCompiledTargets(compiled, progress, 0, Set.of(), "MYL")
+                .stream().map(c -> c.target().key()).toList());
+        assertEquals(List.of(zombie.key()), LovinsWrathHuntRows.filterCompiledTargets(compiled, progress, 0, Set.of(), "js")
+                .stream().map(c -> c.target().key()).toList());
 
         // Multi-term cross-field search (Chinese mod name pinyin + target initials)
-        assertEquals(List.of(apostle.key()), LovinsWrathHuntRows.targets(
-                configured, progress, 0, Set.of(), "gewf st", modNames::get, t -> labels.get(t.key()))
-                .stream().map(GrowthTarget::key).toList());
-        assertEquals(List.of(apostle.key()), LovinsWrathHuntRows.targets(
-                configured, progress, 0, Set.of(), "guie shitu", modNames::get, t -> labels.get(t.key()))
-                .stream().map(GrowthTarget::key).toList());
+        assertEquals(List.of(apostle.key()), LovinsWrathHuntRows.filterCompiledTargets(compiled, progress, 0, Set.of(), "gewf st")
+                .stream().map(c -> c.target().key()).toList());
+        assertEquals(List.of(apostle.key()), LovinsWrathHuntRows.filterCompiledTargets(compiled, progress, 0, Set.of(), "guie shitu")
+                .stream().map(c -> c.target().key()).toList());
 
         // Non-matching multi-term and non-subsequence queries must not falsely match
-        assertTrue(LovinsWrathHuntRows.targets(
-                configured, progress, 0, Set.of(), "js boss", modNames::get, t -> labels.get(t.key())).isEmpty());
-        assertTrue(LovinsWrathHuntRows.targets(
-                configured, progress, 0, Set.of(), "me", modNames::get, t -> labels.get(t.key())).isEmpty());
+        assertTrue(LovinsWrathHuntRows.filterCompiledTargets(compiled, progress, 0, Set.of(), "js boss").isEmpty());
+        assertTrue(LovinsWrathHuntRows.filterCompiledTargets(compiled, progress, 0, Set.of(), "me").isEmpty());
     }
 
     @Test

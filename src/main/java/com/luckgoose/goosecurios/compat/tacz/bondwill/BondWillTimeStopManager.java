@@ -9,90 +9,57 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Entity;
-import net.minecraft.world.level.Level;
+import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.level.Level;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import net.minecraftforge.entity.PartEntity;
 import net.minecraftforge.network.PacketDistributor;
 import net.minecraftforge.registries.ForgeRegistries;
 
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Predicate;
 
 /**
- * 邦德的意志时停效果管理器（服务端）
- *
- * <p>管理时停效果的范围实例和被冻结的实体状态
- *
- * <p>核心功能：
- * <ul>
- *   <li>时停实例管理：记录每个玩家的时停范围和持续时间</li>
- *   <li>实体冻结：保存并锁定实体的位置、运动、AI状态</li>
- *   <li>实体扫描：定期扫描范围内的新实体并冻结</li>
- *   <li>状态同步：向客户端同步冻结状态，实现渲染冻结</li>
- * </ul>
- *
- * <p>实现机制：
- * <ul>
- *   <li>通过Mixin取消被冻结实体的tick逻辑</li>
- *   <li>每tick锁定实体位置防止物理引擎推动</li>
- *   <li>实体过滤器排除玩家和死亡实体</li>
- * </ul>
- *
- * <p>线程安全：服务端主线程运行，无并发问题
- *
- * @author luckgoose
- * @see BondWillTimeStopInstance 时停范围实例
- * @see BondWillFrozenEntityState 冻结状态快照
- * @see ClientBondWillFreezeState 客户端渲染冻结
+ * 邦德的意志服务端时停管理器（P1：按距离上限最多冻结 128 个实体，并按活跃维度 O(1) 门控实体 tick Mixin）。
  */
 public final class BondWillTimeStopManager {
 
-    /** 活跃的时停实例:玩家UUID → 时停范围实例 */
-    private static final Map<UUID, BondWillTimeStopInstance> INSTANCES = new HashMap<>();
+    public static final int MAX_FROZEN_ENTITIES = 128;
 
-    /** 被冻结的实体：实体UUID → 冻结状态快照 */
+    private static final Map<UUID, BondWillTimeStopInstance> INSTANCES = new HashMap<>();
     private static final Map<UUID, BondWillFrozenEntityState> FROZEN = new HashMap<>();
+    private static final Set<ResourceKey<Level>> FROZEN_DIMENSIONS = new HashSet<>();
 
     private static volatile boolean touhouMaidTypeResolved;
-    private static net.minecraft.world.entity.EntityType<?> touhouMaidType;
+    private static EntityType<?> touhouMaidType;
 
     private BondWillTimeStopManager() {
     }
 
-    /**
-     * 添加或更新玩家的时停实例
-     *
-     * <p>修复：使用compute原子操作，如果实例已存在则更新位置
-     *
-     * @param player 触发时停的玩家
-     */
     public static void addOrUpdateInstance(ServerPlayer player) {
         UUID uuid = player.getUUID();
         ResourceKey<Level> dimension = player.serverLevel().dimension();
         Vec3 position = player.position();
-
-        BondWillTimeStopInstance existingInstance = INSTANCES.get(uuid);
-        if (existingInstance != null) {
-            existingInstance.update(dimension, position);
+        BondWillTimeStopInstance existing = INSTANCES.get(uuid);
+        if (existing != null) {
+            existing.update(dimension, position);
         } else {
-            INSTANCES.put(uuid, new BondWillTimeStopInstance(uuid, dimension, position, BondWillConfig.Params.fromConfig().timeStopRadius()));
+            INSTANCES.put(uuid, new BondWillTimeStopInstance(uuid, dimension, position,
+                    BondWillConfig.Params.fromConfig().timeStopRadius()));
         }
     }
 
-    /**
-     * 移除指定玩家的时停实例
-     *
-     * <p>其他时停仍覆盖的实体保留原快照，不解冻后再重新冻结。
-     *
-     * @param player 玩家
-     */
     public static void removeInstance(ServerPlayer player) {
         if (INSTANCES.remove(player.getUUID()) == null) {
             return;
@@ -109,6 +76,9 @@ public final class BondWillTimeStopManager {
             }
             iterator.remove();
         }
+        if (FROZEN.isEmpty()) {
+            FROZEN_DIMENSIONS.clear();
+        }
     }
 
     private static boolean isAffected(Entity entity) {
@@ -121,13 +91,12 @@ public final class BondWillTimeStopManager {
     }
 
     public static void onEntityLeave(Entity entity) {
-        if (FROZEN.isEmpty() || entity == null) {
-            return;
-        }
+        if (FROZEN.isEmpty() || entity == null) return;
         BondWillFrozenEntityState state = FROZEN.remove(entity.getUUID());
         if (state != null) {
             entity.setDeltaMovement(state.motion());
             syncFreeze(entity, false);
+            if (FROZEN.isEmpty()) FROZEN_DIMENSIONS.clear();
         }
     }
 
@@ -137,21 +106,8 @@ public final class BondWillTimeStopManager {
         }
     }
 
-    /**
-     * 服务器Tick更新：管理时停效果
-     *
-     * <p>执行流程：
-     * <ol>
-     *   <li>锁定所有已冻结实体的位置（防止被物理引擎推动）</li>
-     *   <li>根据配置的扫描间隔扫描范围内的新实体并冻结</li>
-     * </ol>
-     *
-     * @param server 服务器实例
-     */
     public static void serverTick(MinecraftServer server) {
-        if (INSTANCES.isEmpty() && FROZEN.isEmpty()) {
-            return;
-        }
+        if (INSTANCES.isEmpty() && FROZEN.isEmpty()) return;
         lockFrozenEntities(server);
         int scanInterval = BondWillConfig.timeStopScanInterval();
         if (server.getTickCount() % scanInterval == 0) {
@@ -159,14 +115,10 @@ public final class BondWillTimeStopManager {
         }
     }
 
-    /**
-     * 检查实体的tick是否应该被取消
-     *
-     * <p>由Mixin调用，阻止被冻结实体的正常tick逻辑执行
-     *
-     * @param entity 要检查的实体
-     * @return true表示应该取消该实体的tick
-     */
+    public static boolean hasFrozenInDimension(ResourceKey<Level> dimension) {
+        return !FROZEN.isEmpty() && (FROZEN_DIMENSIONS.isEmpty() || FROZEN_DIMENSIONS.contains(dimension));
+    }
+
     public static boolean shouldCancelEntityTick(Entity entity) {
         return !FROZEN.isEmpty()
                 && entity instanceof LivingEntity
@@ -175,11 +127,6 @@ public final class BondWillTimeStopManager {
                 && FROZEN.containsKey(entity.getUUID());
     }
 
-    /**
-     * 清除所有时停实例和冻结状态
-     *
-     * @param server 服务器实例
-     */
     public static void clear(MinecraftServer server) {
         for (BondWillFrozenEntityState state : FROZEN.values()) {
             Entity entity = findEntity(server, state);
@@ -188,61 +135,56 @@ public final class BondWillTimeStopManager {
             }
         }
         FROZEN.clear();
+        FROZEN_DIMENSIONS.clear();
         INSTANCES.clear();
     }
 
-    /**
-     * 更新冻结实体列表：扫描时停范围内的实体
-     *
-     * <p>性能优化：
-     * <ul>
-     *   <li>使用实体过滤器提前排除玩家、非生物、死亡实体</li>
-     * </ul>
-     */
     private static void updateFrozenEntities(MinecraftServer server) {
-        Set<UUID> shouldRemainFrozen = new HashSet<>();
-
-        // 高效的实体过滤器：提前过滤无关实体
-        java.util.function.Predicate<Entity> entityFilter = entity -> {
-            if (!(entity instanceof LivingEntity)) return false;
-            if (entity instanceof Player) return false;
-            if (!entity.isAlive()) return false;
-            return true;
-        };
+        List<Entity> candidates = new ArrayList<>();
+        Map<UUID, Double> candidateDistSq = new HashMap<>();
+        Predicate<Entity> filter = e -> e instanceof LivingEntity && !(e instanceof Player) && e.isAlive();
 
         for (BondWillTimeStopInstance instance : INSTANCES.values()) {
             ServerLevel level = server.getLevel(instance.dimension());
             if (level == null) continue;
-            Vec3 center = instance.center();
-            double radius = instance.radius();
-            AABB area = new AABB(center.x - radius, center.y - radius, center.z - radius, center.x + radius, center.y + radius, center.z + radius);
-
-            // Query only living, non-player entities in this instance's bounds.
-            for (Entity entity : level.getEntities((Entity)null, area, entityFilter)) {
-                Entity target = normalizeFreezeTarget(entity);
+            Vec3 c = instance.center();
+            double r = instance.radius();
+            AABB area = new AABB(c.x - r, c.y - r, c.z - r, c.x + r, c.y + r, c.z + r);
+            for (Entity entity : level.getEntities((Entity) null, area, filter)) {
+                Entity target = entity instanceof PartEntity<?> part ? part.getParent() : entity;
                 if (!instance.contains(target) || !canFreeze(target, instance)) continue;
-                shouldRemainFrozen.add(target.getUUID());
-                freezeEntity(target);
+                double distSq = target.position().distanceToSqr(c);
+                UUID id = target.getUUID();
+                Double prev = candidateDistSq.get(id);
+                if (prev == null) {
+                    candidateDistSq.put(id, distSq);
+                    candidates.add(target);
+                } else if (distSq < prev) {
+                    candidateDistSq.put(id, distSq);
+                }
             }
+        }
+        if (candidates.size() > MAX_FROZEN_ENTITIES) {
+            candidates.sort(Comparator.comparingDouble(e -> candidateDistSq.getOrDefault(e.getUUID(), Double.MAX_VALUE)));
+            candidates = candidates.subList(0, MAX_FROZEN_ENTITIES);
+        }
+        Set<UUID> shouldRemainFrozen = new HashSet<>(candidates.size() * 2);
+        FROZEN_DIMENSIONS.clear();
+        for (Entity target : candidates) {
+            shouldRemainFrozen.add(target.getUUID());
+            freezeEntity(target);
+            FROZEN_DIMENSIONS.add(target.level().dimension());
         }
         unfreezeEntitiesNoLongerAffected(server, shouldRemainFrozen);
     }
 
     private static boolean canFreeze(Entity entity, BondWillTimeStopInstance instance) {
-        if (entity == null || !entity.isAlive()) return false;
-        if (entity.getUUID().equals(instance.owner())) return false;
-        if (entity instanceof Player) return false;
-        if (entity instanceof PartEntity<?>) return false;
-        if (isTouhouMaid(entity)) return false;
-        if (hasExcludedPassenger(entity)) return false;
-        return true;
-    }
-
-    private static Entity normalizeFreezeTarget(Entity entity) {
-        if (entity instanceof PartEntity<?> part) {
-            return part.getParent();
-        }
-        return entity;
+        return entity != null && entity.isAlive()
+                && !entity.getUUID().equals(instance.owner())
+                && !(entity instanceof Player)
+                && !(entity instanceof PartEntity<?>)
+                && !isTouhouMaid(entity)
+                && !hasExcludedPassenger(entity);
     }
 
     private static boolean hasExcludedPassenger(Entity entity) {
@@ -256,69 +198,43 @@ public final class BondWillTimeStopManager {
         if (!touhouMaidTypeResolved) {
             ResourceLocation maidId = new ResourceLocation("touhou_little_maid", "maid");
             touhouMaidType = ForgeRegistries.ENTITY_TYPES.containsKey(maidId)
-                    ? ForgeRegistries.ENTITY_TYPES.getValue(maidId)
-                    : null;
+                    ? ForgeRegistries.ENTITY_TYPES.getValue(maidId) : null;
             touhouMaidTypeResolved = true;
         }
-        net.minecraft.world.entity.EntityType<?> maidType = touhouMaidType;
+        EntityType<?> maidType = touhouMaidType;
         return maidType != null && entity.getType() == maidType;
     }
 
     static void freezeEntity(Entity entity) {
         if (FROZEN.containsKey(entity.getUUID())) return;
-        BondWillFrozenEntityState state = new BondWillFrozenEntityState(entity);
-        FROZEN.put(entity.getUUID(), state);
+        FROZEN.put(entity.getUUID(), new BondWillFrozenEntityState(entity));
+        if (entity.level() != null) FROZEN_DIMENSIONS.add(entity.level().dimension());
         entity.setDeltaMovement(Vec3.ZERO);
-        // Tick cancellation pauses AI and gravity without persisting temporary flags.
         entity.hurtMarked = true;
         syncFreeze(entity, true);
     }
 
     private static void lockFrozenEntities(MinecraftServer server) {
-        if (FROZEN.isEmpty()) {
-            return;
-        }
-        for (Map.Entry<UUID, BondWillFrozenEntityState> entry : FROZEN.entrySet()) {
-            BondWillFrozenEntityState state = entry.getValue();
+        if (FROZEN.isEmpty()) return;
+        for (BondWillFrozenEntityState state : FROZEN.values()) {
             Entity entity = findEntity(server, state);
             if (entity != null && entity.isAlive()) {
-                lockFrozenEntity(entity, state);
+                state.pose().lock(entity);
+                entity.invulnerableTime = 0;
+                if (entity instanceof LivingEntity living) {
+                    living.hurtTime = 0;
+                }
+                PartEntity<?>[] parts = entity.getParts();
+                if (parts != null && parts.length > 0) {
+                    List<BondWillFrozenEntityState.EntityPoseState> poses = state.partPoses();
+                    for (int i = 0, n = Math.min(parts.length, poses.size()); i < n; i++) {
+                        if (parts[i] != null && poses.get(i) != null) {
+                            poses.get(i).lock(parts[i]);
+                        }
+                    }
+                }
             }
         }
-    }
-
-    private static void lockFrozenEntity(Entity entity, BondWillFrozenEntityState state) {
-        state.pose().lock(entity);
-        // 【有意设计】时停是"输出窗口"而非单纯控制：清零无敌帧让玩家在时停期间
-        // 对冻结实体造成满额高频伤害，配合 TACZ 高射速枪械实现爆发输出。
-        // hurtTime=0 同时清除受击红闪动画，保持冻结视觉的纯净。
-        // 注意：解冻时无需恢复 invulnerableTime/hurtTime，它们会在下一 tick 自然回归。
-        entity.invulnerableTime = 0;
-        if (entity instanceof LivingEntity living) {
-            living.hurtTime = 0;
-        }
-        PartEntity<?>[] parts = entity.getParts();
-        if (parts == null || parts.length == 0) return;
-
-        // 安全检查：确保parts和poses数量匹配，并验证元素非空
-        java.util.List<BondWillFrozenEntityState.EntityPoseState> poses = state.partPoses();
-        int minLength = Math.min(parts.length, poses.size());
-        for (int i = 0; i < minLength; i++) {
-            if (parts[i] != null && poses.get(i) != null) {
-                lockPart(parts[i], state, i);
-            }
-        }
-    }
-
-    /**
-     * 锁定实体的部位（如末影龙的身体部分）
-     *
-     * @param part 实体部位，已确保非null
-     * @param state 冻结状态
-     * @param index 部位索引，已确保在范围内
-     */
-    private static void lockPart(PartEntity<?> part, BondWillFrozenEntityState state, int index) {
-        state.partPoses().get(index).lock(part);
     }
 
     private static void unfreezeEntitiesNoLongerAffected(MinecraftServer server, Set<UUID> shouldRemainFrozen) {

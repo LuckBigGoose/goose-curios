@@ -46,40 +46,14 @@ public final class PlaybookMaskModels {
         }
     }
 
-    private static final BakedModel[] CACHED_MODELS = new BakedModel[STYLE_MODELS.length + 1];
-    private static volatile ModelManager cachedModelManager;
-
-    public static void invalidateCache() {
-        cachedModelManager = null;
-        java.util.Arrays.fill(CACHED_MODELS, null);
-    }
-
     @Nullable
     public static BakedModel getBakedModel(int styleOrdinal) {
         Minecraft mc = Minecraft.getInstance();
-        if (mc == null) {
-            return null;
-        }
-        ModelManager manager = mc.getModelManager();
+        ModelManager manager = mc != null ? mc.getModelManager() : null;
         if (manager == null) {
             return null;
         }
-        int slot = (styleOrdinal >= 0 && styleOrdinal < STYLE_MODELS.length) ? (styleOrdinal + 1) : 0;
-        if (cachedModelManager == manager) {
-            BakedModel cached = CACHED_MODELS[slot];
-            if (cached != null) {
-                return cached;
-            }
-        } else {
-            java.util.Arrays.fill(CACHED_MODELS, null);
-            cachedModelManager = manager;
-        }
-        ResourceLocation loc = modelLocationForStyle(styleOrdinal);
-        BakedModel model = manager.getModel(loc);
-        if (model == null || model == manager.getMissingModel()) {
-            return null;
-        }
-        CACHED_MODELS[slot] = model;
-        return model;
+        BakedModel model = manager.getModel(modelLocationForStyle(styleOrdinal));
+        return (model == null || model == manager.getMissingModel()) ? null : model;
     }
 }

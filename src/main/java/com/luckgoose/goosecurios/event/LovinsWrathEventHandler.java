@@ -49,12 +49,12 @@ import top.theillusivec4.curios.api.event.CurioChangeEvent;
 import top.theillusivec4.curios.api.event.CurioEquipEvent;
 
 import javax.annotation.Nullable;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * lovin的愤怒事件处理器。
@@ -68,7 +68,7 @@ public class LovinsWrathEventHandler {
     private static final int DAMAGE_LOCK_MESSAGE_DURATION_TICKS = 30;
     private final Set<LivingEntity> pendingRefresh = new HashSet<>();
     /** 延后 1 tick 执行生命上限钳制，等待 Curios 完成 MAX_HEALTH 属性同步后再裁剪溢出生命值。 */
-    private static final Set<LivingEntity> PENDING_HEALTH_CLAMP = ConcurrentHashMap.newKeySet();
+    private static final Set<LivingEntity> PENDING_HEALTH_CLAMP = new HashSet<>();
 
     public static void scheduleHealthClamp(LivingEntity entity) {
         if (entity != null && entity.level() != null && !entity.level().isClientSide()) {
@@ -76,9 +76,9 @@ public class LovinsWrathEventHandler {
         }
     }
     /** 仅追踪佩戴者生成的弹射物发射时武器是否合法（内存态，离开世界/停服即清理）。 */
-    private final Map<UUID, Boolean> trackedProjectiles = new ConcurrentHashMap<>();
+    private final Map<UUID, Boolean> trackedProjectiles = new HashMap<>();
     /** 记录佩戴者当 tick 右键使用的物品是否合法，用于识别副手弩/瞬发道具等非蓄力弹射物。 */
-    private final Map<UUID, RightClickSnapshot> lastRightClick = new ConcurrentHashMap<>();
+    private final Map<UUID, RightClickSnapshot> lastRightClick = new HashMap<>();
 
     private record RightClickSnapshot(long gameTime, boolean allowedWeapon) {
     }
@@ -438,7 +438,7 @@ public class LovinsWrathEventHandler {
         reflectDamage(attacker, reflected);
     }
 
-    private boolean shouldBlockDamage(Player attacker, DamageSource source) {
+    boolean shouldBlockDamage(Player attacker, DamageSource source) {
         if (!isAttackWeaponAllowed(attacker, source)) {
             return true;
         }
@@ -466,10 +466,6 @@ public class LovinsWrathEventHandler {
             return LovinsWrathRules.isAllowedWeapon(fallback);
         }
         return LovinsWrathRules.isAllowedWeapon(attacker.getMainHandItem());
-    }
-
-    static boolean blocksDamage(boolean ironsSpellsDamage, boolean allowedWeapon) {
-        return !allowedWeapon || ironsSpellsDamage && LovinsWrathConfig.blockIronsSpellsDamage();
     }
 
     /** Mirrors the early exits of LivingEntity#hurt that LivingAttackEvent precedes. */

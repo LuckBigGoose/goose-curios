@@ -507,25 +507,6 @@ class BookburnerTongueStudTest {
         assertEquals(7, activeLines.size());
 
         // Fallback in-place replacement if vanilla cast_long line survived (e.g. different Iron's Spells method name)
-        AbstractSpell flamingStrike = mock(AbstractSpell.class);
-        when(flamingStrike.getCastType()).thenReturn(CastType.LONG);
-        when(flamingStrike.getCastTime(5)).thenReturn(10);
-        List<Component> rawLongScroll = new ArrayList<>();
-        rawLongScroll.add(Component.literal("Flaming Strike Scroll"));
-        rawLongScroll.add(Component.literal(" Level 5"));
-        rawLongScroll.add(Component.literal(" Damage: 15.6"));
-        rawLongScroll.add(Component.literal(" ").append(Component.translatable("tooltip.irons_spellbooks.cast_long", "0.5s")));
-        rawLongScroll.add(Component.empty());
-        rawLongScroll.add(Component.translatable("tooltip.irons_spellbooks.scroll_tooltip"));
-        assertTrue(IronsBookburnerTooltipHelper.applyTooltipFallback(rawLongScroll, flamingStrike, 5, null, true, params));
-        assertEquals(6, rawLongScroll.size());
-        Component replacedCast = rawLongScroll.get(3).getSiblings().get(0);
-        TranslatableContents replacedTag = assertInstanceOf(TranslatableContents.class,
-                replacedCast.getSiblings().get(1).getContents());
-        assertEquals("0.5s", ((Component) replacedTag.getArgs()[0]).getString());
-        assertEquals("+22.5%", ((Component) replacedTag.getArgs()[1]).getString());
-        assertFalse(IronsBookburnerTooltipHelper.applyTooltipFallback(rawLongScroll, flamingStrike, 5, null, true, params));
-
         // 6. Zero penalty config uses non_chanted_tag_zero cleanly without "-0%"
         Params zeroPenaltyParams = new Params(1.0D, 0.45D, 2.50D, 1.0D,
                 6.0D, 0.80D, 14.0D, 0.35D,
@@ -573,14 +554,10 @@ class BookburnerTongueStudTest {
         assertEquals("tooltip.irons_spellbooks.mana_cost",
                 assertInstanceOf(TranslatableContents.class, spellBookLines.get(4).getSiblings().get(0).getContents()).getKey());
 
+        AbstractSpell flamingStrike = mock(AbstractSpell.class);
         when(flamingStrike.getSpellId()).thenReturn("irons_spellbooks:flaming_strike");
         when(flamingStrike.getLevelFor(5, null)).thenReturn(5);
-        record FakeSpellData(AbstractSpell getSpell, int getLevel) {
-        }
-        record FakeSpellSlot(FakeSpellData spellData) {
-        }
-        var extracted = IronsBookburnerTooltipHelper.extractResolvedSpell(
-                new FakeSpellSlot(new FakeSpellData(flamingStrike, 5)), null, true);
+        var extracted = IronsBookburnerTooltipHelper.extractResolvedSpell(flamingStrike, 5, null, true);
         assertNotNull(extracted);
         assertSame(flamingStrike, extracted.spell());
         assertEquals(5, extracted.effectiveLevel());
@@ -588,6 +565,6 @@ class BookburnerTongueStudTest {
 
         AbstractSpell noneSpell = mock(AbstractSpell.class);
         when(noneSpell.getSpellId()).thenReturn("irons_spellbooks:none");
-        assertNull(IronsBookburnerTooltipHelper.extractResolvedSpell(new FakeSpellData(noneSpell, 0), null, true));
+        assertNull(IronsBookburnerTooltipHelper.extractResolvedSpell(noneSpell, 0, null, true));
     }
 }

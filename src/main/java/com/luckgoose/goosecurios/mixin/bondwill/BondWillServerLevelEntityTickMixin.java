@@ -8,27 +8,24 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
-/**
- * 邦德的意志服务端世界实体tick Mixin
- * 
- * <p>修改服务端世界的实体tick方法，在时停期间阻止被冻结实体的服务端更新
- * 
- * @author luckgoose
- */
+/** 邦德的意志服务端世界实体 tick Mixin（带 O(1) 活跃维度门控）。 */
 @Mixin(ServerLevel.class)
 public abstract class BondWillServerLevelEntityTickMixin {
     @Inject(method = "tickNonPassenger", at = @At("HEAD"), cancellable = true)
     private void goose_curios$cancelBondWillFrozenEntityTick(Entity entity, CallbackInfo ci) {
-        if (BondWillTimeStopManager.shouldCancelEntityTick(entity)) {
+        ServerLevel self = (ServerLevel) (Object) this;
+        if (BondWillTimeStopManager.hasFrozenInDimension(self.dimension())
+                && BondWillTimeStopManager.shouldCancelEntityTick(entity)) {
             ci.cancel();
         }
     }
 
     @Inject(method = "tickPassenger", at = @At("HEAD"), cancellable = true)
     private void goose_curios$cancelBondWillFrozenPassengerTick(Entity vehicle, Entity passenger, CallbackInfo ci) {
-        if (BondWillTimeStopManager.shouldCancelEntityTick(passenger)) {
+        ServerLevel self = (ServerLevel) (Object) this;
+        if (BondWillTimeStopManager.hasFrozenInDimension(self.dimension())
+                && BondWillTimeStopManager.shouldCancelEntityTick(passenger)) {
             ci.cancel();
         }
     }
 }
-

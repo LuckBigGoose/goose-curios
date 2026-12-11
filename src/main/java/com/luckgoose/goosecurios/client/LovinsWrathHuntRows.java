@@ -36,6 +36,12 @@ public final class LovinsWrathHuntRows {
 
     public static List<CompiledTarget> compileTargets(List<GrowthTarget> configured,
                                                       Function<String, String> modNameResolver) {
+        return compileTargets(configured, modNameResolver, null);
+    }
+
+    static List<CompiledTarget> compileTargets(List<GrowthTarget> configured,
+                                               Function<String, String> modNameResolver,
+                                               Function<GrowthTarget, String> labelResolver) {
         int n = configured.size();
         List<CompiledTarget> out = new ArrayList<>(n);
         Map<String, String> modNameCache = new LinkedHashMap<>();
@@ -46,12 +52,13 @@ public final class LovinsWrathHuntRows {
             String modName = modNameCache.computeIfAbsent(ns, k -> resolveModName(k, modNameResolver));
             String normMod = normModCache.computeIfAbsent(ns, k -> normalizeText(modName));
             net.minecraft.network.chat.Component labelComp = target.label();
+            String rawLabel = labelResolver != null ? labelResolver.apply(target) : labelComp.getString();
             out.add(new CompiledTarget(
                     target,
                     labelComp,
                     modName,
                     ns,
-                    normalizeText(labelComp.getString()),
+                    normalizeText(rawLabel),
                     normalizeText(target.key()),
                     normalizeText(ns),
                     normMod
@@ -142,56 +149,6 @@ public final class LovinsWrathHuntRows {
     private LovinsWrathHuntRows() {
     }
 
-    public static List<GrowthTarget> targets(List<GrowthTarget> configured, CompoundTag progress, int filter) {
-        return targets(configured, progress, filter, Set.of(), "", Function.identity());
-    }
-
-    public static List<GrowthTarget> targets(List<GrowthTarget> configured, CompoundTag progress, int filter,
-                                             Set<String> selectedMods, String searchQuery,
-                                             Function<String, String> modNameResolver) {
-        return targets(configured, progress, filter, selectedMods, searchQuery,
-                modNameResolver, target -> target.label().getString());
-    }
-
-    static List<GrowthTarget> targets(List<GrowthTarget> configured, CompoundTag progress, int filter,
-                                      Set<String> selectedMods, String searchQuery,
-                                      Function<String, String> modNameResolver,
-                                      Function<GrowthTarget, String> labelResolver) {
-        String normalizedQuery = normalizeText(searchQuery);
-        String[] terms = normalizedQuery.isEmpty() ? new String[0] : normalizedQuery.split("\\s+");
-        boolean filterMods = selectedMods != null && !selectedMods.isEmpty();
-
-        List<GrowthTarget> matched = new ArrayList<>(Math.min(configured.size(), 64));
-        for (int i = 0, n = configured.size(); i < n; i++) {
-            GrowthTarget target = configured.get(i);
-            if (filterMods && !selectedMods.contains(namespace(target))) {
-                continue;
-            }
-            if (!hasMatchingMilestone(target, progress, filter)) {
-                continue;
-            }
-            if (terms.length > 0 && !matchesTerms(target, terms, modNameResolver, labelResolver)) {
-                continue;
-            }
-            matched.add(target);
-        }
-        if (filter == 1 && matched.size() > 1) {
-            record ScoredTarget(GrowthTarget target, double score) {}
-            List<ScoredTarget> scored = new ArrayList<>(matched.size());
-            for (int i = 0, n = matched.size(); i < n; i++) {
-                GrowthTarget t = matched.get(i);
-                scored.add(new ScoredTarget(t, nextCompletion(t, progress)));
-            }
-            scored.sort(Comparator.comparingDouble(ScoredTarget::score).reversed());
-            List<GrowthTarget> sorted = new ArrayList<>(scored.size());
-            for (int i = 0, n = scored.size(); i < n; i++) {
-                sorted.add(scored.get(i).target());
-            }
-            return sorted;
-        }
-        return matched;
-    }
-
     /** 零分配判断目标是否存在满足筛选条件的里程碑，避免为每个目标构造临时 List。 */
     private static boolean hasMatchingMilestone(GrowthTarget target, CompoundTag progress, int filter) {
         List<LovinsWrathMilestones.Milestone> list = target.milestones();
@@ -238,19 +195,6 @@ public final class LovinsWrathHuntRows {
 
     public static String namespace(GrowthTarget target) {
         return target.id().getNamespace();
-    }
-
-    private static boolean matchesTerms(GrowthTarget target, String[] terms,
-                                        Function<String, String> modNameResolver,
-                                        Function<GrowthTarget, String> labelResolver) {
-        if (terms.length == 0) {
-            return true;
-        }
-        String label = normalizeText(labelResolver == null ? target.label().getString() : labelResolver.apply(target));
-        String key = normalizeText(target.key());
-        String ns = normalizeText(namespace(target));
-        String modName = normalizeText(resolveModName(namespace(target), modNameResolver));
-        return matchesNormalizedTerms(label, key, ns, modName, terms);
     }
 
     private static boolean matchesNormalizedTerms(String label, String key, String ns, String modName, String[] terms) {

@@ -157,13 +157,14 @@ class LovinsWrathRuntimeTest {
         for (int i = 0; i < 60; i++) data.recordKill(playerId, EntityType.ZOMBIE);
         data.recordKill(playerId, EntityType.SLIME);
         var progress = data.snapshot(playerId);
-        var pending = com.luckgoose.goosecurios.client.LovinsWrathHuntRows.targets(LovinsWrathConfig.growthTargets(), progress, 1);
-        assertEquals(List.of("minecraft:zombie", "minecraft:skeleton"), pending.stream().map(LovinsWrathConfig.GrowthTarget::key).toList());
+        var compiled = com.luckgoose.goosecurios.client.LovinsWrathHuntRows.compileTargets(LovinsWrathConfig.growthTargets(), java.util.function.Function.identity());
+        var pending = com.luckgoose.goosecurios.client.LovinsWrathHuntRows.filterCompiledTargets(compiled, progress, 1, java.util.Set.of(), "");
+        assertEquals(List.of("minecraft:zombie", "minecraft:skeleton"), pending.stream().map(c -> c.target().key()).toList());
         assertEquals(List.of(100), com.luckgoose.goosecurios.client.LovinsWrathHuntRows
-                .milestones(pending.get(0), progress, 1).stream().map(LovinsWrathMilestones.Milestone::kills).toList());
+                .milestones(pending.get(0).target(), progress, 1).stream().map(LovinsWrathMilestones.Milestone::kills).toList());
         assertEquals(List.of("minecraft:zombie", "minecraft:slime"),
-                com.luckgoose.goosecurios.client.LovinsWrathHuntRows.targets(LovinsWrathConfig.growthTargets(), progress, 2)
-                        .stream().map(LovinsWrathConfig.GrowthTarget::key).toList());
+                com.luckgoose.goosecurios.client.LovinsWrathHuntRows.filterCompiledTargets(compiled, progress, 2, java.util.Set.of(), "")
+                        .stream().map(c -> c.target().key()).toList());
     }
 
     @Test
@@ -179,19 +180,22 @@ class LovinsWrathRuntimeTest {
         for (int i = 0; i < 60; i++) data.recordKill(playerId, EntityType.SKELETON);
         for (int i = 0; i < 9; i++) data.recordKill(playerId, EntityType.ZOMBIE);
         var configured = LovinsWrathConfig.growthTargets();
+        var compiled = com.luckgoose.goosecurios.client.LovinsWrathHuntRows.compileTargets(configured, java.util.function.Function.identity());
         var progress = data.snapshot(playerId);
-        var rows = com.luckgoose.goosecurios.client.LovinsWrathHuntRows.targets(configured, progress, 1);
+        var rows = com.luckgoose.goosecurios.client.LovinsWrathHuntRows.filterCompiledTargets(compiled, progress, 1, java.util.Set.of(), "");
         assertEquals(List.of("minecraft:zombie", "minecraft:skeleton", "minecraft:slime"),
-                rows.stream().map(LovinsWrathConfig.GrowthTarget::key).toList());
-        assertEquals(0.9D, com.luckgoose.goosecurios.client.LovinsWrathHuntRows.nextCompletion(rows.get(0), progress));
+                rows.stream().map(c -> c.target().key()).toList());
+        assertEquals(0.9D, com.luckgoose.goosecurios.client.LovinsWrathHuntRows.nextCompletion(rows.get(0).target(), progress));
         data.recordKill(playerId, EntityType.ZOMBIE);
         progress = data.snapshot(playerId);
-        rows = com.luckgoose.goosecurios.client.LovinsWrathHuntRows.targets(configured, progress, 1);
+        rows = com.luckgoose.goosecurios.client.LovinsWrathHuntRows.filterCompiledTargets(compiled, progress, 1, java.util.Set.of(), "");
         assertEquals(List.of("minecraft:skeleton", "minecraft:zombie", "minecraft:slime"),
-                rows.stream().map(LovinsWrathConfig.GrowthTarget::key).toList());
-        assertEquals(configured, com.luckgoose.goosecurios.client.LovinsWrathHuntRows.targets(configured, progress, 0));
+                rows.stream().map(c -> c.target().key()).toList());
+        assertEquals(configured, com.luckgoose.goosecurios.client.LovinsWrathHuntRows.filterCompiledTargets(compiled, progress, 0, java.util.Set.of(), "")
+                .stream().map(com.luckgoose.goosecurios.client.LovinsWrathHuntRows.CompiledTarget::target).toList());
         var empty = new net.minecraft.nbt.CompoundTag();
-        assertEquals(configured, com.luckgoose.goosecurios.client.LovinsWrathHuntRows.targets(configured, empty, 1));
+        assertEquals(configured, com.luckgoose.goosecurios.client.LovinsWrathHuntRows.filterCompiledTargets(compiled, empty, 1, java.util.Set.of(), "")
+                .stream().map(com.luckgoose.goosecurios.client.LovinsWrathHuntRows.CompiledTarget::target).toList());
     }
 
     @Test

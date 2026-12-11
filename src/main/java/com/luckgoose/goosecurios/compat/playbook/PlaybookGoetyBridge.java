@@ -59,39 +59,23 @@ public final class PlaybookGoetyBridge {
     public static final class GoetyAsmListener {
         @net.minecraftforge.eventbus.api.SubscribeEvent(priority = EventPriority.NORMAL)
         public void handleCastMagic(CastMagicEvent event) {
-            onCastMagic(event);
+            recordIfCombatSpell(event.getEntity(), event.getSpell());
         }
 
         @net.minecraftforge.eventbus.api.SubscribeEvent(priority = EventPriority.NORMAL)
         public void handleCastingMagic(CastingMagicEvent event) {
-            onCastingMagic(event);
+            recordIfCombatSpell(event.getEntity(), event.getSpell());
         }
 
         @net.minecraftforge.eventbus.api.SubscribeEvent(priority = EventPriority.NORMAL)
         public void handleTouchMagic(TouchMagicEvent event) {
-            onTouchMagic(event);
+            recordIfCombatSpell(event.getEntity(), event.getSpell());
         }
 
         @net.minecraftforge.eventbus.api.SubscribeEvent(priority = EventPriority.NORMAL)
         public void handleBlockMagic(BlockMagicEvent event) {
-            onBlockMagic(event);
+            recordIfCombatSpell(event.getCaster(), event.getSpell());
         }
-    }
-
-    private static void onCastMagic(CastMagicEvent event) {
-        recordIfCombatSpell(event.getEntity(), event.getSpell());
-    }
-
-    private static void onCastingMagic(CastingMagicEvent event) {
-        recordIfCombatSpell(event.getEntity(), event.getSpell());
-    }
-
-    private static void onTouchMagic(TouchMagicEvent event) {
-        recordIfCombatSpell(event.getEntity(), event.getSpell());
-    }
-
-    private static void onBlockMagic(BlockMagicEvent event) {
-        recordIfCombatSpell(event.getCaster(), event.getSpell());
     }
 
     private static void recordIfCombatSpell(LivingEntity caster, ISpell spell) {

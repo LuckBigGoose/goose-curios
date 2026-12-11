@@ -46,6 +46,11 @@ public final class PlaybookPlayerTransformRenderer {
     private static final float[] SIDES = {-1.0F, 1.0F};
     private static final int GHOST_COUNT = 3;
     private static final int TEAR_SLICES = 14;
+    /** P6: 单帧完整切片+6残影玩家并发上限（本地玩家始终优先，防止多人大团战帧率雪崩）。 */
+    private static final int MAX_FULL_TRANSFORMS_PER_FRAME = 4;
+    private static final java.util.Set<UUID> FRAME_TRANSFORM_PLAYERS = new java.util.HashSet<>(8);
+    private static float lastFramePartialTick = -1.0F;
+    private static long lastFrameNanos;
     private static final float TEAR_TOP_Y = 1.95F;
     private static final float TEAR_BOT_Y = -0.05F;
     private static final float HAND_SPREAD = 0.085F;
@@ -142,6 +147,9 @@ public final class PlaybookPlayerTransformRenderer {
         if (mc.cameraEntity != null && mc.screen == null && mc.cameraEntity.distanceToSqr(player) > 4096.0D) {
             return;
         }
+        if (!tryAcquireFrameTransformSlot(mc, player, event.getPartialTick())) {
+            return;
+        }
 
         event.setCanceled(true);
         drawAfterimages(player, event.getPoseStack(), event.getMultiBufferSource(),
@@ -176,8 +184,30 @@ public final class PlaybookPlayerTransformRenderer {
         if (tx == null || !shouldRenderBodyTransform(player.getUUID(), tx)) {
             return;
         }
+        if (!tryAcquireFrameTransformSlot(Minecraft.getInstance(), player, event.getPartialTick())) {
+            return;
+        }
         drawAfterimages(player, event.getPoseStack(), event.getMultiBufferSource(),
                 event.getPackedLight(), event.getRenderer(), tx);
+    }
+
+    private static boolean tryAcquireFrameTransformSlot(Minecraft mc, Player player, float partialTick) {
+        long now = System.nanoTime();
+        if (partialTick != lastFramePartialTick || now - lastFrameNanos > 4_000_000L) {
+            FRAME_TRANSFORM_PLAYERS.clear();
+            lastFramePartialTick = partialTick;
+            lastFrameNanos = now;
+        }
+        UUID id = player.getUUID();
+        if (player == mc.player || FRAME_TRANSFORM_PLAYERS.contains(id)) {
+            FRAME_TRANSFORM_PLAYERS.add(id);
+            return true;
+        }
+        if (FRAME_TRANSFORM_PLAYERS.size() >= MAX_FULL_TRANSFORMS_PER_FRAME) {
+            return false;
+        }
+        FRAME_TRANSFORM_PLAYERS.add(id);
+        return true;
     }
 
     public static void onRenderHandHigh(RenderHandEvent event) {
