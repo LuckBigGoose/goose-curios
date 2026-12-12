@@ -99,4 +99,8 @@ public final class ClientPacketHandlers {
         com.luckgoose.goosecurios.config.BondWillConfig.setClientSyncedParams(packet.bondWillParams());
         com.luckgoose.goosecurios.config.CyberPsychosisConfig.setClientSyncedParams(packet.cyberPsychosisParams());
     }
+
+    public static void handleSkyblockIntroStart(com.luckgoose.goosecurios.network.SkyblockIntroStartPacket packet) {
+        SkyblockIntroClientController.acceptStartPacket(packet);
+    }
 }

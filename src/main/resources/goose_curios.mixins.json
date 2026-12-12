@@ -71,6 +71,7 @@
     "client.PlaybookGameRendererFxMixin",
     "client.PlaybookItemInHandInvoker",
     "client.PlaybookItemInHandQuickSwapMixin",
+    "client.SkyblockIntroCameraMixin",
     "tacz.TaczLocalPlayerDrawMixin",
     "tacz.TaczLocalPlayerShootMixin"
   ],

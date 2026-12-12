@@ -107,3 +107,10 @@ versionRange="[0,)"
 ordering="AFTER"
 side="CLIENT"
 
+[[dependencies.goose_curios]]
+modId="skyblockbuilder"
+mandatory=true
+versionRange="[1.20.1-5.1.0,)"
+ordering="AFTER"
+side="BOTH"
+

@@ -30,5 +30,61 @@
       "goose_curios:iaijutsu_ironclad/guard_perfect_3"
     ],
     "subtitle": "subtitles.goose_curios.iaijutsu_ironclad.guard_perfect"
+  },
+  "skyblock_intro_page_turn": {
+    "sounds": [
+      {
+        "name": "goose_curios:skyblock_intro/page_turn",
+        "stream": false
+      }
+    ]
+  },
+  "skyblock_intro_stamp": {
+    "sounds": [
+      {
+        "name": "goose_curios:skyblock_intro/stamp",
+        "stream": false
+      }
+    ]
+  },
+  "skyblock_intro_planet_shatter": {
+    "sounds": [
+      {
+        "name": "goose_curios:skyblock_intro/planet_shatter",
+        "stream": false
+      }
+    ]
+  },
+  "skyblock_intro_void_focus": {
+    "sounds": [
+      {
+        "name": "goose_curios:skyblock_intro/void_focus_reveal",
+        "stream": false
+      }
+    ]
+  },
+  "skyblock_intro_goose_honk": {
+    "sounds": [
+      {
+        "name": "goose_curios:skyblock_intro/goose_honk",
+        "stream": false
+      }
+    ]
+  },
+  "skyblock_intro_goose_kick_honk": {
+    "sounds": [
+      {
+        "name": "goose_curios:skyblock_intro/goose_kick_honk",
+        "stream": false
+      }
+    ]
+  },
+  "skyblock_intro_book_smash": {
+    "sounds": [
+      {
+        "name": "goose_curios:skyblock_intro/book_smash",
+        "stream": false
+      }
+    ]
   }
 }

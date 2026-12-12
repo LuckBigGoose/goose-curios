@@ -4,6 +4,7 @@ import com.luckgoose.goosecurios.GooseCuriosMod;
 import com.luckgoose.goosecurios.client.ClientPacketHandlers;
 import com.luckgoose.goosecurios.compat.slashblade.IaijutsuEventHandler;
 import com.luckgoose.goosecurios.data.LovinsWrathProgressSync;
+import com.luckgoose.goosecurios.skyblockintro.SkyblockIntroServerHandler;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerPlayer;
@@ -27,7 +28,7 @@ import java.util.function.Supplier;
 /** 网络通道管理器。 */
 public class ModNetwork {
 
-    private static final String PROTOCOL_VERSION = "36";
+    private static final String PROTOCOL_VERSION = "37";
     private static final Logger LOGGER = LoggerFactory.getLogger(ModNetwork.class);
 
     public static final SimpleChannel CHANNEL = NetworkRegistry.newSimpleChannel(
@@ -113,6 +114,10 @@ public class ModNetwork {
                     () -> ClientPacketHandlers::handlePlaybookMaskSync);
             s2c(NineCalamitiesFloatingWandsSyncPacket.class, NineCalamitiesFloatingWandsSyncPacket::encode, NineCalamitiesFloatingWandsSyncPacket::decode,
                     () -> ClientPacketHandlers::handleNineCalamitiesFloatingWands);
+            s2c(SkyblockIntroStartPacket.class, SkyblockIntroStartPacket::encode, SkyblockIntroStartPacket::decode,
+                    () -> ClientPacketHandlers::handleSkyblockIntroStart);
+            c2s(SkyblockIntroFinishedPacket.class, SkyblockIntroFinishedPacket::encode, SkyblockIntroFinishedPacket::decode,
+                    SkyblockIntroServerHandler::handleClientFinished);
             LOGGER.info("Successfully registered {} network packets", nextId);
         } catch (Exception e) {
             LOGGER.error("Failed to register network packets", e);

@@ -8,7 +8,9 @@ import net.minecraft.client.Minecraft;
 import net.minecraftforge.api.distmarker.Dist;
 import net.minecraftforge.client.event.ClientPlayerNetworkEvent;
 import net.minecraftforge.client.event.ComputeFovModifierEvent;
+import net.minecraftforge.client.event.MovementInputUpdateEvent;
 import net.minecraftforge.client.event.RenderGuiEvent;
+import net.minecraftforge.client.event.RenderGuiOverlayEvent;
 import net.minecraftforge.client.event.RenderHandEvent;
 import net.minecraftforge.client.event.RenderLevelStageEvent;
 import net.minecraftforge.client.event.RenderPlayerEvent;
@@ -66,6 +68,7 @@ public class ClientForgeEvents {
         PlaybookMaskTransformClient.clear();
         NineCalamitiesFloatingWandRenderer.clear();
         NineCalamitiesClientDisplay.clear();
+        SkyblockIntroClientController.clear();
     }
 
     @SubscribeEvent
@@ -96,8 +99,10 @@ public class ClientForgeEvents {
                 BondWillClientDisplay.clear();
             }
             ShortStatusMessageClient.clear();
+            SkyblockIntroClientController.clear();
             return;
         }
+        SkyblockIntroClientController.tick();
         ShortStatusMessageClient.tick();
         BondWillImpactEffects.tick();
         BondWillGrayPostEffect.tick(BondWillClientDisplay.isTimeStopActive());
@@ -145,11 +150,22 @@ public class ClientForgeEvents {
 
     @SubscribeEvent(priority = EventPriority.HIGHEST)
     public static void onRenderGuiPre(RenderGuiEvent.Pre event) {
+        if (SkyblockIntroClientController.isCutsceneBlocking()) {
+            return;
+        }
         IaijutsuVfxRenderer.renderHudPre(event);
+    }
+
+    @SubscribeEvent(priority = EventPriority.HIGHEST)
+    public static void onRenderGuiOverlayPre(RenderGuiOverlayEvent.Pre event) {
+        SkyblockIntroClientController.onRenderGuiOverlayPre(event);
     }
 
     @SubscribeEvent
     public static void onRenderGui(RenderGuiEvent.Post event) {
+        if (SkyblockIntroClientController.isCutsceneBlocking()) {
+            return;
+        }
         CrosshairHudLayout.beginFrame();
         BottomRightHudLayout.beginFrame();
         IaijutsuVfxRenderer.renderHudOverlay(event);
@@ -160,6 +176,11 @@ public class ClientForgeEvents {
         PlaybookClientDisplay.renderHud(event);
         PlaybookFinaleFeedback.renderFallbackOverlay(event.getGuiGraphics());
         PlaybookMaskTransformClient.renderHudEffects(event);
+    }
+
+    @SubscribeEvent(priority = EventPriority.LOWEST)
+    public static void onRenderGuiLowest(RenderGuiEvent.Post event) {
+        SkyblockIntroClientController.advanceFrameAndRenderPost(event);
     }
 
     @SubscribeEvent
@@ -195,6 +216,12 @@ public class ClientForgeEvents {
         IaijutsuVfxRenderer.onComputeCameraAngles(event);
         PlaybookFinaleFeedback.applyCameraAngles(event);
         PlaybookMaskTransformClient.applyCameraAngles(event);
+        SkyblockIntroClientController.applyCameraAngles(event);
+    }
+
+    @SubscribeEvent(priority = EventPriority.HIGHEST)
+    public static void onMovementInput(MovementInputUpdateEvent event) {
+        SkyblockIntroClientController.onMovementInput(event);
     }
 
     @SubscribeEvent(priority = EventPriority.HIGHEST)
@@ -215,6 +242,10 @@ public class ClientForgeEvents {
 
     @SubscribeEvent(priority = EventPriority.HIGH)
     public static void onRenderHandHigh(RenderHandEvent event) {
+        SkyblockIntroClientController.onRenderHand(event);
+        if (event.isCanceled()) {
+            return;
+        }
         PlaybookPlayerTransformRenderer.onRenderHandHigh(event);
     }
 

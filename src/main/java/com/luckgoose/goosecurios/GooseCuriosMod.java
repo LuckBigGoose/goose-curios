@@ -19,6 +19,7 @@ import com.luckgoose.goosecurios.config.NineCalamitiesConfig;
 import com.luckgoose.goosecurios.config.ThousandMasksConfig;
 import com.luckgoose.goosecurios.event.LovinsWrathEventHandler;
 import com.luckgoose.goosecurios.event.NineCalamitiesEventHandler;
+import com.luckgoose.goosecurios.skyblockintro.SkyblockIntroServerHandler;
 import com.luckgoose.goosecurios.util.CurioPresenceIndex;
 import com.luckgoose.goosecurios.init.ModCreativeTabs;
 import com.luckgoose.goosecurios.init.ModEffects;
@@ -113,6 +114,7 @@ public class GooseCuriosMod {
         MinecraftForge.EVENT_BUS.register(new PlaybookEventHandler());
         PlaybookStyleResolver.registerModBridges();
         MinecraftForge.EVENT_BUS.register(new GooseAdvancements.ObtainEvents());
+        MinecraftForge.EVENT_BUS.register(new SkyblockIntroServerHandler());
     }
 
     private void onCommonSetup(FMLCommonSetupEvent event) {

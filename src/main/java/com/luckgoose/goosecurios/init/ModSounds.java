@@ -35,6 +35,27 @@ public class ModSounds {
     public static final RegistryObject<SoundEvent> IAIJUTSU_GUARD_PERFECT = SOUND_EVENTS.register("iaijutsu_guard_perfect",
             () -> SoundEvent.createVariableRangeEvent(new ResourceLocation(GooseCuriosMod.MOD_ID, "iaijutsu_guard_perfect")));
 
+    public static final RegistryObject<SoundEvent> SKYBLOCK_INTRO_PAGE_TURN = SOUND_EVENTS.register("skyblock_intro_page_turn",
+            () -> SoundEvent.createVariableRangeEvent(new ResourceLocation(GooseCuriosMod.MOD_ID, "skyblock_intro_page_turn")));
+
+    public static final RegistryObject<SoundEvent> SKYBLOCK_INTRO_STAMP = SOUND_EVENTS.register("skyblock_intro_stamp",
+            () -> SoundEvent.createVariableRangeEvent(new ResourceLocation(GooseCuriosMod.MOD_ID, "skyblock_intro_stamp")));
+
+    public static final RegistryObject<SoundEvent> SKYBLOCK_INTRO_PLANET_SHATTER = SOUND_EVENTS.register("skyblock_intro_planet_shatter",
+            () -> SoundEvent.createVariableRangeEvent(new ResourceLocation(GooseCuriosMod.MOD_ID, "skyblock_intro_planet_shatter")));
+
+    public static final RegistryObject<SoundEvent> SKYBLOCK_INTRO_VOID_FOCUS = SOUND_EVENTS.register("skyblock_intro_void_focus",
+            () -> SoundEvent.createVariableRangeEvent(new ResourceLocation(GooseCuriosMod.MOD_ID, "skyblock_intro_void_focus")));
+
+    public static final RegistryObject<SoundEvent> SKYBLOCK_INTRO_GOOSE_HONK = SOUND_EVENTS.register("skyblock_intro_goose_honk",
+            () -> SoundEvent.createVariableRangeEvent(new ResourceLocation(GooseCuriosMod.MOD_ID, "skyblock_intro_goose_honk")));
+
+    public static final RegistryObject<SoundEvent> SKYBLOCK_INTRO_GOOSE_KICK_HONK = SOUND_EVENTS.register("skyblock_intro_goose_kick_honk",
+            () -> SoundEvent.createVariableRangeEvent(new ResourceLocation(GooseCuriosMod.MOD_ID, "skyblock_intro_goose_kick_honk")));
+
+    public static final RegistryObject<SoundEvent> SKYBLOCK_INTRO_BOOK_SMASH = SOUND_EVENTS.register("skyblock_intro_book_smash",
+            () -> SoundEvent.createVariableRangeEvent(new ResourceLocation(GooseCuriosMod.MOD_ID, "skyblock_intro_book_smash")));
+
     public static void register(IEventBus eventBus) {
         SOUND_EVENTS.register(eventBus);
     }
