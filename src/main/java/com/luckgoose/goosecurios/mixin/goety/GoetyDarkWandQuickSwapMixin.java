@@ -135,6 +135,55 @@ public abstract class GoetyDarkWandQuickSwapMixin {
         return NineCalamitiesVolleyManager.resolveChargingCastUp(entity, stack, originalCastUp);
     }
 
+    @Redirect(
+            method = "onUseTick",
+            at = @At(
+                    value = "INVOKE",
+                    target = "Lcom/Polarice3/Goety/api/magic/ISpell;useSpell(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/entity/LivingEntity;Lnet/minecraft/world/item/ItemStack;ILcom/Polarice3/Goety/common/magic/SpellStat;)V",
+                    remap = false
+            ),
+            require = 0
+    )
+    private void goose_curios$wrapMainHandUseSpell(
+            ISpell targetSpell, ServerLevel serverLevel,
+            LivingEntity caster, ItemStack wandStack, int castTime, SpellStat stat,
+            Level level, LivingEntity entity, ItemStack stack, int remainingUseDuration) {
+        int resolvedCastTime = NineCalamitiesVolleyManager.resolveMainHandUseSpellCastTime(
+                caster, wandStack, targetSpell, castTime);
+        if (resolvedCastTime == NineCalamitiesVolleyManager.SKIP_USE_SPELL) {
+            return;
+        }
+        targetSpell.useSpell(serverLevel, caster, wandStack, resolvedCastTime, stat);
+    }
+
+    /**
+     * 兼容 Goety-Revelation / RevelationFix：{@code GoetyClassNodeProcessor} 在 {@code Phase.BEFORE}（Mixin 之前）
+     * 会将 {@code DarkWand.onUseTick} 内的 {@code ISpell.useSpell} 改写为静态调用
+     * {@code EventUtil.redirectUseSpell}。此处对称接管改写后的调用点，确保联合吟唱拉长主手读条时，
+     * 主手法术（如 {@code PrismaBeamSpell}）收到的 {@code castTime} 始终对齐并钳制在自身 {@code castDuration} 内。
+     */
+    @Redirect(
+            method = "onUseTick",
+            at = @At(
+                    value = "INVOKE",
+                    target = "Lcom/mega/revelationfix/util/EventUtil;redirectUseSpell(Lcom/Polarice3/Goety/api/magic/ISpell;Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/entity/LivingEntity;Lnet/minecraft/world/item/ItemStack;ILcom/Polarice3/Goety/common/magic/SpellStat;)V",
+                    remap = false
+            ),
+            require = 0
+    )
+    private void goose_curios$wrapRevelationFixMainHandUseSpell(
+            ISpell targetSpell, ServerLevel serverLevel,
+            LivingEntity caster, ItemStack wandStack, int castTime, SpellStat stat,
+            Level level, LivingEntity entity, ItemStack stack, int remainingUseDuration) {
+        int resolvedCastTime = NineCalamitiesVolleyManager.resolveMainHandUseSpellCastTime(
+                caster, wandStack, targetSpell, castTime);
+        if (resolvedCastTime == NineCalamitiesVolleyManager.SKIP_USE_SPELL) {
+            return;
+        }
+        NineCalamitiesVolleyManager.invokeRevelationFixRedirectUseSpell(
+                targetSpell, serverLevel, caster, wandStack, resolvedCastTime, stat);
+    }
+
     @Inject(method = "onUseTick", at = @At("TAIL"), require = 0)
     private void goose_curios$tickNineCalamitiesVolley(Level level, LivingEntity entity, ItemStack stack,
                                                        int remainingUseDuration, CallbackInfo ci) {

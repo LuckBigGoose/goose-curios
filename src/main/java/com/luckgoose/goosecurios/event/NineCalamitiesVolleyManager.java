@@ -74,12 +74,18 @@ public final class NineCalamitiesVolleyManager {
     private static final double BLOCK_RAYCAST_RANGE = 24.0D;
     private static final int CHARGING_USE_DURATION_TICKS = 72000;
 
+    /** 表示本次 {@code ISpell.useSpell} 应跳过（处于联合吟唱前置等待期，或法术自身无需读条）。 */
+    public static final int SKIP_USE_SPELL = -1;
+
     /**
      * Goety-Revelation / RevelationFix 兼容句柄（{@code GoetyClassNodeProcessor} 在 {@code Phase.BEFORE} 将
-     * {@code ISpell.SpellResult} 改写为 {@code EventUtil.redirectSpellResult}，并注入 {@code LivingEntityEC} 禁魔状态）。
+     * {@code ISpell.SpellResult} / {@code ISpell.useSpell} 分别改写为 {@code EventUtil.redirectSpellResult} /
+     * {@code EventUtil.redirectUseSpell}，并注入 {@code LivingEntityEC} 禁魔状态）。
      */
     @Nullable
     private static final MethodHandle REVELATIONFIX_REDIRECT_SPELL_RESULT_HANDLE = findRevelationFixRedirectSpellResultHandle();
+    @Nullable
+    private static final MethodHandle REVELATIONFIX_REDIRECT_USE_SPELL_HANDLE = findRevelationFixRedirectUseSpellHandle();
     @Nullable
     private static final Class<?> REVELATIONFIX_LIVING_EC_CLASS = findRevelationFixLivingEcClass();
     @Nullable
@@ -616,6 +622,81 @@ public final class NineCalamitiesVolleyManager {
         targetSpell.SpellResult(serverLevel, caster, wandStack, stat);
     }
 
+    /** 委托调用 RevelationFix 的 {@code EventUtil.redirectUseSpell}（完整保留符文反应堆修正）。 */
+    public static void invokeRevelationFixRedirectUseSpell(
+            ISpell targetSpell, ServerLevel serverLevel,
+            LivingEntity caster, ItemStack wandStack, int castTime, SpellStat stat) {
+        MethodHandle handle = REVELATIONFIX_REDIRECT_USE_SPELL_HANDLE;
+        if (handle != null) {
+            try {
+                handle.invokeExact(targetSpell, serverLevel, caster, wandStack, castTime, stat);
+                return;
+            } catch (Throwable t) {
+                if (t instanceof RuntimeException re) {
+                    throw re;
+                }
+                if (t instanceof Error err) {
+                    throw err;
+                }
+                throw new RuntimeException(t);
+            }
+        }
+        targetSpell.useSpell(serverLevel, caster, wandStack, castTime, stat);
+    }
+
+    /**
+     * 在 {@code DarkWand.onUseTick} 调用主手 {@code ISpell.useSpell} 前，将联合吟唱拉长后的 {@code castTime}
+     * 对齐并钳制回主手自身 {@code castDuration} 区间：
+     * <ul>
+     *   <li>无活跃联合会话、处于副杖代施法上下文、客户端或主手为持续引导类（{@link IChargingSpell}）时，原样透传 {@code rawCastTime}；</li>
+     *   <li>主手自身 {@code castDuration <= 0}（瞬发聚晶被副杖拉入读条或读条归零）时返回 {@link #SKIP_USE_SPELL}；</li>
+     *   <li>当 {@code effectiveChantTicks > mainDuration}（被更长读条的副杖拉长）时，按 {@code startOffset = effectiveChantTicks - mainDuration}
+     *       对齐到联合吟唱尾声：前置等待期（{@code rawCastTime <= startOffset}）返回 {@link #SKIP_USE_SPELL}，
+     *       进入主手读条窗口后映射为 {@code min(mainDuration, rawCastTime - startOffset)}；</li>
+     *   <li>否则保持原值并钳制上限不超过 {@code mainDuration}，根治 {@code PrismaBeamSpell.useSpell} 在
+     *       {@code castTime / castDuration >= 1.8} 时的死循环，同时防止依赖 {@code castTime} 的法术时间轴错位。</li>
+     * </ul>
+     */
+    public static int resolveMainHandUseSpellCastTime(
+            @Nullable LivingEntity caster, @Nullable ItemStack wandStack,
+            @Nullable ISpell spell, int rawCastTime) {
+        if (caster == null || wandStack == null || wandStack.isEmpty() || spell == null
+                || isSecondaryCasting() || (spell instanceof IChargingSpell)) {
+            return rawCastTime;
+        }
+        if (caster.level() != null && caster.level().isClientSide()) {
+            return rawCastTime;
+        }
+        UUID uuid = caster.getUUID();
+        if (uuid == null) {
+            return rawCastTime;
+        }
+        CastSession session = ACTIVE_SESSIONS.get(uuid);
+        Player player = caster instanceof Player p ? p : null;
+        if (session == null || session.mainIsCharging || !session.matchesMainWand(player, wandStack)) {
+            return rawCastTime;
+        }
+        return alignNonChargingUseSpellCastTime(
+                rawCastTime, session.effectiveChantTicks, spell.castDuration(caster, wandStack));
+    }
+
+    static int alignNonChargingUseSpellCastTime(int rawCastTime, int effectiveChantTicks, int spellCastDuration) {
+        if (spellCastDuration <= 0) {
+            return SKIP_USE_SPELL;
+        }
+        int startOffset = Math.max(0, effectiveChantTicks - spellCastDuration);
+        if (startOffset > 0) {
+            if (rawCastTime <= startOffset) {
+                return SKIP_USE_SPELL;
+            }
+            return Math.min(spellCastDuration, rawCastTime - startOffset);
+        }
+        if (rawCastTime < 0) {
+            return 0;
+        }
+        return Math.min(spellCastDuration, rawCastTime);
+    }
+
     /**
      * 在 {@code DarkWand.use()} 结束时调用：
      * <ul>
@@ -1035,9 +1116,9 @@ public final class NineCalamitiesVolleyManager {
             if (spell == null || (spell instanceof IChargingSpell) || !overridesUseSpell(spell)) {
                 continue;
             }
-            int secDuration = Math.max(1, spell.castDuration(player, wandStack));
-            int startOffset = Math.max(0, session.effectiveChantTicks - secDuration);
-            if (castTime <= startOffset) {
+            int secCastTime = alignNonChargingUseSpellCastTime(
+                    castTime, session.effectiveChantTicks, spell.castDuration(player, wandStack));
+            if (secCastTime == SKIP_USE_SPELL) {
                 continue;
             }
             int scaledCost = computeScaledSoulCost(player, wand, wandStack, params);
@@ -1056,7 +1137,6 @@ public final class NineCalamitiesVolleyManager {
                 if (wand.cannotCast(player, wandStack, spell)) {
                     continue;
                 }
-                int secCastTime = Math.max(1, castTime - startOffset);
                 SpellStat stats = resolveSpellStats(player, spell);
                 spell.useSpell(level, player, wandStack, secCastTime, stats);
                 sec.useSpellTicked = true;
@@ -1919,6 +1999,25 @@ public final class NineCalamitiesVolleyManager {
                     "redirectSpellResult",
                     MethodType.methodType(void.class, ISpell.class, ServerLevel.class,
                             LivingEntity.class, ItemStack.class, SpellStat.class)
+            );
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    @Nullable
+    private static MethodHandle findRevelationFixRedirectUseSpellHandle() {
+        try {
+            Class<?> eventUtil = Class.forName(
+                    "com.mega.revelationfix.util.EventUtil",
+                    false,
+                    NineCalamitiesVolleyManager.class.getClassLoader()
+            );
+            return MethodHandles.publicLookup().findStatic(
+                    eventUtil,
+                    "redirectUseSpell",
+                    MethodType.methodType(void.class, ISpell.class, ServerLevel.class,
+                            LivingEntity.class, ItemStack.class, int.class, SpellStat.class)
             );
         } catch (Throwable ignored) {
             return null;

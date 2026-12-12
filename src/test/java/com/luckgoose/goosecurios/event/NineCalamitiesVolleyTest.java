@@ -913,4 +913,118 @@ class NineCalamitiesVolleyTest {
             NineCalamitiesVolleyManager.clearAll();
         }
     }
+
+    @Test
+    void unifiedChantAlignsAndClampsMainHandUseSpellCastTimePreventingPrismaBeamInfiniteLoop() {
+        NineCalamitiesVolleyManager.clearAll();
+        try {
+            ServerPlayer player = mock(ServerPlayer.class);
+            ServerLevel level = mock(ServerLevel.class);
+            when(level.isClientSide()).thenReturn(false);
+            when(player.level()).thenReturn(level);
+            when(player.serverLevel()).thenReturn(level);
+            when(player.getUUID()).thenReturn(UUID.randomUUID());
+            when(player.isAlive()).thenReturn(true);
+            when(player.isUsingItem()).thenReturn(true);
+            when(player.getAbilities()).thenReturn(new Abilities());
+
+            DarkWand mainWand = mock(DarkWand.class);
+            ISpell prismaSpell = mock(ISpell.class);
+            int[] mainDuration = {10}; // 模拟 CY3 prismaBeamTime = 10
+            when(prismaSpell.castDuration(any(), any())).thenAnswer(inv -> mainDuration[0]);
+            when(prismaSpell.defaultStats()).thenReturn(new SpellStat(0, 0, 0, 0.0D, 0, 0.0F));
+            when(prismaSpell.getSpellType()).thenReturn(SpellType.ABYSS);
+            when(mainWand.notTouch(prismaSpell)).thenReturn(true);
+            when(mainWand.getSpell(any())).thenReturn(prismaSpell);
+
+            ItemStack mainStack = mock(ItemStack.class);
+            when(mainStack.isEmpty()).thenReturn(false);
+            when(mainStack.getItem()).thenReturn(mainWand);
+
+            DarkWand secWand = mock(DarkWand.class);
+            ISpell longCataclysmSpell = mock(ISpell.class);
+            when(longCataclysmSpell.castDuration(any(), any())).thenReturn(40);
+            when(longCataclysmSpell.getSpellType()).thenReturn(SpellType.ABYSS);
+            when(secWand.getSpell(any())).thenReturn(longCataclysmSpell);
+            when(secWand.getSpellType()).thenReturn(SpellType.ABYSS);
+
+            Item focusItem = mock(Item.class, withSettings().extraInterfaces(IFocus.class));
+            ItemStack secFocus = mock(ItemStack.class);
+            when(secFocus.isEmpty()).thenReturn(false);
+            when(secFocus.getItem()).thenReturn(focusItem);
+
+            ItemStack secStack = mock(ItemStack.class);
+            when(secStack.isEmpty()).thenReturn(false);
+            when(secStack.getItem()).thenReturn(secWand);
+
+            Inventory inv = new Inventory(player);
+            inv.selected = 0;
+            inv.items.set(0, mainStack);
+            inv.items.set(1, secStack);
+            when(player.getInventory()).thenReturn(inv);
+            when(player.getMainHandItem()).thenReturn(mainStack);
+
+            NineCalamitiesVolleyManager.ResolvedFloatingWand resolvedSec =
+                    new NineCalamitiesVolleyManager.ResolvedFloatingWand(
+                            1, secStack, secWand, secFocus, longCataclysmSpell,
+                            "goety:abyss_staff", "goety_cataclysm:abyssal_beam_focus", 40, 0x2288FF
+                    );
+
+            // 无活跃会话时原样透传
+            assertEquals(19, NineCalamitiesVolleyManager.resolveMainHandUseSpellCastTime(
+                    player, mainStack, prismaSpell, 19));
+
+            try (var handlerStatic = mockStatic(NineCalamitiesEventHandler.class, CALLS_REAL_METHODS);
+                 var volleyStatic = mockStatic(NineCalamitiesVolleyManager.class, CALLS_REAL_METHODS);
+                 var wandStatic = mockStatic(IWand.class)) {
+                handlerStatic.when(() -> NineCalamitiesEventHandler.hasNineCalamitiesRing(player)).thenReturn(true);
+                handlerStatic.when(() -> NineCalamitiesEventHandler.paramsFor(player)).thenReturn(NineCalamitiesConfig.Params.defaults());
+                volleyStatic.when(() -> NineCalamitiesVolleyManager.collectFloatingWands(eq(player), any()))
+                        .thenReturn(List.of(resolvedSec));
+                wandStatic.when(() -> IWand.getFocus(mainStack)).thenReturn(ItemStack.EMPTY);
+                wandStatic.when(() -> IWand.getFocus(secStack)).thenReturn(secFocus);
+
+                assertTrue(NineCalamitiesVolleyManager.handleDarkWandUseIsNotInstant(
+                        mainWand, prismaSpell, player, mainStack, level, player, true));
+                assertEquals(40, NineCalamitiesVolleyManager.resolveOverriddenUseDuration(mainStack));
+
+                // 联合吟唱 40 tick、主手自身 10 tick -> 前 30 tick 跳过主手 useSpell
+                for (int t = 0; t <= 30; t++) {
+                    assertEquals(NineCalamitiesVolleyManager.SKIP_USE_SPELL,
+                            NineCalamitiesVolleyManager.resolveMainHandUseSpellCastTime(player, mainStack, prismaSpell, t),
+                            "Tick " + t + " before main hand chant window must skip useSpell");
+                }
+                // 第 31..40 tick 对齐为 1..10，d5 = mapped / 10 恒 <= 1.0（绝不达到 >= 1.8 死循环条件）
+                for (int t = 31; t <= 40; t++) {
+                    int mapped = NineCalamitiesVolleyManager.resolveMainHandUseSpellCastTime(player, mainStack, prismaSpell, t);
+                    assertEquals(t - 30, mapped);
+                    assertTrue((double) mapped / mainDuration[0] <= 1.0D);
+                }
+                // 超出联合吟唱时长仍钳制在 mainDuration 内
+                assertEquals(10, NineCalamitiesVolleyManager.resolveMainHandUseSpellCastTime(
+                        player, mainStack, prismaSpell, 60));
+
+                // 读条中途主手 castDuration 动态减半至 5 tick（如减读条效果）仍对齐且绝不越界
+                mainDuration[0] = 5;
+                assertEquals(NineCalamitiesVolleyManager.SKIP_USE_SPELL,
+                        NineCalamitiesVolleyManager.resolveMainHandUseSpellCastTime(player, mainStack, prismaSpell, 35));
+                assertEquals(1, NineCalamitiesVolleyManager.resolveMainHandUseSpellCastTime(
+                        player, mainStack, prismaSpell, 36));
+                assertEquals(5, NineCalamitiesVolleyManager.resolveMainHandUseSpellCastTime(
+                        player, mainStack, prismaSpell, 40));
+
+                // 主手 castDuration <= 0（瞬发法术被副杖拉进读条）时必须跳过，防止除零
+                mainDuration[0] = 0;
+                assertEquals(NineCalamitiesVolleyManager.SKIP_USE_SPELL,
+                        NineCalamitiesVolleyManager.resolveMainHandUseSpellCastTime(player, mainStack, prismaSpell, 10));
+
+                // 引导类主手法术不受非引导对齐影响，原样透传
+                IChargingSpell chargingSpell = mock(IChargingSpell.class);
+                assertEquals(25, NineCalamitiesVolleyManager.resolveMainHandUseSpellCastTime(
+                        player, mainStack, chargingSpell, 25));
+            }
+        } finally {
+            NineCalamitiesVolleyManager.clearAll();
+        }
+    }
 }
