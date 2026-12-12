@@ -87,13 +87,6 @@ ordering="AFTER"
 side="BOTH"
 
 [[dependencies.goose_curios]]
-modId="a_belated_gift"
-mandatory=true
-versionRange="[0,)"
-ordering="AFTER"
-side="CLIENT"
-
-[[dependencies.goose_curios]]
 modId="rough_blade"
 mandatory=true
 versionRange="[0,)"

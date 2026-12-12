@@ -292,7 +292,6 @@ class Yuusha3AuditFixesTest {
                 java.util.Map.entry("malum", "1.20.1-1.6.6"),
                 java.util.Map.entry("champions", "1.20.1-2.1.7.0-alpha+0"),
                 java.util.Map.entry("elementalcombat", "1.3.6.1"),
-                java.util.Map.entry("a_belated_gift", "1.0.1"),
                 java.util.Map.entry("rough_blade", "0.14.84"),
                 java.util.Map.entry("oculus", "1.8.0"),
                 java.util.Map.entry("skyblockbuilder", "1.20.1-5.1.33")
