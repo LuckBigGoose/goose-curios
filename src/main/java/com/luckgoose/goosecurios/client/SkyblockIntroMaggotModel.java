@@ -19,158 +19,82 @@ import net.minecraft.util.Mth;
 import net.minecraftforge.api.distmarker.Dist;
 import net.minecraftforge.api.distmarker.OnlyIn;
 
-/**
- * 「寰宇星蛆（{@code yuusha:maggot_0}）」8 节链式 3D 模型，
- * 对齐 {@code blockbench/skyblock_intro/cosmic_maggot.bbmodel} 与 {@code textures/cutscene/cosmic_maggot.png}（64×64）。
- */
+import static com.luckgoose.goosecurios.client.SkyblockIntroBookModel.addBoxes;
+import static com.luckgoose.goosecurios.client.SkyblockIntroBookModel.rad;
+
+/** 「寰宇星蛆（{@code yuusha:maggot_0}）」8 节链式 3D 模型。 */
 @OnlyIn(Dist.CLIENT)
 public final class SkyblockIntroMaggotModel {
 
-    public static final ResourceLocation TEXTURE =
-            new ResourceLocation(GooseCuriosMod.MOD_ID, "textures/cutscene/cosmic_maggot.png");
+    public static final ResourceLocation TEXTURE = new ResourceLocation(GooseCuriosMod.MOD_ID, "textures/cutscene/cosmic_maggot.png");
 
-    // Rest-pose X rotations in MC ModelPart (Y-down) coordinates (= -rotX_bb)
-    private static final float REST_SEG4_X = (float) Math.toRadians(-4.0D);
-    private static final float REST_SEG3_X = (float) Math.toRadians(40.0D);
-    private static final float REST_SEG2_X = (float) Math.toRadians(54.0D);
-    private static final float REST_SEG1_X = (float) Math.toRadians(46.0D);
-    private static final float REST_SEG5_X = (float) Math.toRadians(-44.0D);
-    private static final float REST_SEG6_X = (float) Math.toRadians(-40.0D);
-    private static final float REST_SEG7_X = (float) Math.toRadians(-42.0D);
-    private static final float REST_SEG8_X = (float) Math.toRadians(-24.0D);
+    // {parentIdx(-1=root), u, v, bx, by, bz, bw, bh, bd, px, py, pz, restDeg, sign, phaseOff, pWeight, yWeight}
+    private static final float[][] SEG_SPECS = {
+            {-1,  0,  0, -4.0F, -3.0F, -2.5F, 8, 6, 5, 0, -3.26F, -0.06F,  -4,  1, 0.0F, 0.35F, 0.30F},
+            { 0, 28,  0, -3.5F, -2.5F, -3.0F, 7, 5, 4, 0,  0.10F, -1.90F,  40,  1, 0.7F, 0.75F, 0.75F},
+            { 1, 26, 12, -3.0F, -2.5F, -3.0F, 6, 5, 4, 0,  0.10F, -2.10F,  54,  1, 1.5F, 0.95F, 0.95F},
+            { 2, 24, 24, -2.5F, -2.0F, -3.0F, 5, 4, 4, 0,  0.20F, -1.90F,  46,  1, 2.3F, 1.10F, 1.15F},
+            { 0,  0, 12, -3.5F, -2.3F, -1.0F, 7, 5, 5, 0,  0.10F,  1.70F, -44, -1, 0.6F, 0.75F, 0.70F},
+            { 4,  0, 24, -3.0F, -2.4F, -1.0F, 6, 5, 5, 0,  0.10F,  3.00F, -40, -1, 1.4F, 0.95F, 0.90F},
+            { 5, 44, 24, -2.5F, -1.9F, -1.0F, 5, 4, 4, 0,  0.10F,  3.00F, -42, -1, 2.2F, 1.05F, 1.10F},
+            { 6,  0, 36, -2.0F, -1.5F, -0.9F, 4, 3, 3, 0,  0.20F,  2.10F, -24, -1, 3.0F, 1.20F, 1.25F}
+    };
+    private static final float[] TIP_HEAD = {16, 36, -1.5F, -1.5F, -3.6F, 3, 3, 1};
+    private static final float[] TIP_TAIL = {26, 36, -1.0F, -1.0F,  1.7F, 2, 2, 1};
+    private static final float[] REST_RAD = new float[SEG_SPECS.length];
+    static { for (int i = 0; i < SEG_SPECS.length; i++) REST_RAD[i] = rad(SEG_SPECS[i][12]); }
 
     private static ModelPart rootPart;
-    private static ModelPart seg4Mid;
-    private static ModelPart seg3Cyan;
-    private static ModelPart seg2Blue;
-    private static ModelPart seg1Head;
-    private static ModelPart seg5Gold;
-    private static ModelPart seg6Orange;
-    private static ModelPart seg7Coral;
-    private static ModelPart seg8Tail;
+    private static final ModelPart[] SEGS = new ModelPart[SEG_SPECS.length];
 
-    private SkyblockIntroMaggotModel() {
-    }
+    private SkyblockIntroMaggotModel() {}
 
     private static void ensureBuilt() {
-        if (rootPart != null) {
-            return;
-        }
+        if (rootPart != null) return;
         MeshDefinition mesh = new MeshDefinition();
-        PartDefinition root = mesh.getRoot();
-
-        // Center root at BB (0, 6.0, 0) so mid-air rotation pivots around visual center
-        PartDefinition maggotRoot = root.addOrReplaceChild("maggot_root",
-                CubeListBuilder.create(), PartPose.ZERO);
-
-        PartDefinition seg4Def = maggotRoot.addOrReplaceChild("seg4_mid",
-                CubeListBuilder.create()
-                        .texOffs(0, 0).addBox(-4.0F, -3.0F, -2.5F, 8.0F, 6.0F, 5.0F),
-                PartPose.offsetAndRotation(0.0F, -3.26F, -0.06F, REST_SEG4_X, 0.0F, 0.0F));
-
-        // Headward chain (-Z)
-        PartDefinition seg3Def = seg4Def.addOrReplaceChild("seg3_cyan",
-                CubeListBuilder.create()
-                        .texOffs(28, 0).addBox(-3.5F, -2.5F, -3.0F, 7.0F, 5.0F, 4.0F),
-                PartPose.offsetAndRotation(0.0F, 0.10F, -1.90F, REST_SEG3_X, 0.0F, 0.0F));
-
-        PartDefinition seg2Def = seg3Def.addOrReplaceChild("seg2_blue",
-                CubeListBuilder.create()
-                        .texOffs(26, 12).addBox(-3.0F, -2.5F, -3.0F, 6.0F, 5.0F, 4.0F),
-                PartPose.offsetAndRotation(0.0F, 0.10F, -2.10F, REST_SEG2_X, 0.0F, 0.0F));
-
-        seg2Def.addOrReplaceChild("seg1_head",
-                CubeListBuilder.create()
-                        .texOffs(24, 24).addBox(-2.5F, -2.0F, -3.0F, 5.0F, 4.0F, 4.0F)
-                        .texOffs(16, 36).addBox(-1.5F, -1.5F, -3.6F, 3.0F, 3.0F, 1.0F),
-                PartPose.offsetAndRotation(0.0F, 0.20F, -1.90F, REST_SEG1_X, 0.0F, 0.0F));
-
-        // Tailward chain (+Z)
-        PartDefinition seg5Def = seg4Def.addOrReplaceChild("seg5_gold",
-                CubeListBuilder.create()
-                        .texOffs(0, 12).addBox(-3.5F, -2.3F, -1.0F, 7.0F, 5.0F, 5.0F),
-                PartPose.offsetAndRotation(0.0F, 0.10F, 1.70F, REST_SEG5_X, 0.0F, 0.0F));
-
-        PartDefinition seg6Def = seg5Def.addOrReplaceChild("seg6_orange",
-                CubeListBuilder.create()
-                        .texOffs(0, 24).addBox(-3.0F, -2.4F, -1.0F, 6.0F, 5.0F, 5.0F),
-                PartPose.offsetAndRotation(0.0F, 0.10F, 3.00F, REST_SEG6_X, 0.0F, 0.0F));
-
-        PartDefinition seg7Def = seg6Def.addOrReplaceChild("seg7_coral",
-                CubeListBuilder.create()
-                        .texOffs(44, 24).addBox(-2.5F, -1.9F, -1.0F, 5.0F, 4.0F, 4.0F),
-                PartPose.offsetAndRotation(0.0F, 0.10F, 3.00F, REST_SEG7_X, 0.0F, 0.0F));
-
-        seg7Def.addOrReplaceChild("seg8_tail",
-                CubeListBuilder.create()
-                        .texOffs(0, 36).addBox(-2.0F, -1.5F, -0.9F, 4.0F, 3.0F, 3.0F)
-                        .texOffs(26, 36).addBox(-1.0F, -1.0F, 1.7F, 2.0F, 2.0F, 1.0F),
-                PartPose.offsetAndRotation(0.0F, 0.20F, 2.10F, REST_SEG8_X, 0.0F, 0.0F));
-
-        ModelPart built = LayerDefinition.create(mesh, 64, 64).bakeRoot();
-        rootPart = built;
-        ModelPart mr = built.getChild("maggot_root");
-        seg4Mid = mr.getChild("seg4_mid");
-        seg3Cyan = seg4Mid.getChild("seg3_cyan");
-        seg2Blue = seg3Cyan.getChild("seg2_blue");
-        seg1Head = seg2Blue.getChild("seg1_head");
-        seg5Gold = seg4Mid.getChild("seg5_gold");
-        seg6Orange = seg5Gold.getChild("seg6_orange");
-        seg7Coral = seg6Orange.getChild("seg7_coral");
-        seg8Tail = seg7Coral.getChild("seg8_tail");
+        PartDefinition mr = mesh.getRoot().addOrReplaceChild("maggot_root", CubeListBuilder.create(), PartPose.ZERO);
+        PartDefinition[] defs = new PartDefinition[SEG_SPECS.length];
+        for (int i = 0; i < SEG_SPECS.length; i++) {
+            float[] s = SEG_SPECS[i];
+            PartDefinition parent = s[0] < 0 ? mr : defs[(int) s[0]];
+            PartPose pose = PartPose.offsetAndRotation(s[9], s[10], s[11], REST_RAD[i], 0, 0);
+            float[] main = {s[1], s[2], s[3], s[4], s[5], s[6], s[7], s[8]};
+            defs[i] = (i == 3) ? addBoxes(parent, "s" + i, pose, main, TIP_HEAD)
+                    : (i == 7 ? addBoxes(parent, "s" + i, pose, main, TIP_TAIL) : addBoxes(parent, "s" + i, pose, main));
+        }
+        rootPart = LayerDefinition.create(mesh, 64, 64).bakeRoot();
+        ModelPart mRoot = rootPart.getChild("maggot_root");
+        for (int i = 0; i < SEG_SPECS.length; i++) {
+            int p = (int) SEG_SPECS[i][0];
+            SEGS[i] = (p < 0 ? mRoot : SEGS[p]).getChild("s" + i);
+        }
     }
 
-    /** 按给定卷曲度与扭动强度渲染 3D 寰宇星蛆。 */
-    public static void renderMaggot(
-            PoseStack poseStack,
-            MultiBufferSource.BufferSource buffers,
-            float timeSec,
-            float wriggleIntensity,
-            float curlFactor,
-            float scale,
-            boolean glint
-    ) {
+    public static void renderMaggot(PoseStack ps, MultiBufferSource.BufferSource buffers,
+                                    float t, float wriggleIntensity, float curlFactor, float scale, boolean glint) {
         ensureBuilt();
+        float curl = Mth.clamp(curlFactor, 0.35F, 1.15F), w = Mth.clamp(wriggleIntensity, 0.0F, 1.35F);
+        float phase = t * 22.0F, pAmp = rad(14.0F * w), yAmp = rad(18.0F * w), rAmp = rad(10.0F * w);
 
-        float curl = Mth.clamp(curlFactor, 0.35F, 1.15F);
-        float w = Mth.clamp(wriggleIntensity, 0.0F, 1.35F);
-        float phase = timeSec * 22.0F;
+        SEGS[0].xRot = REST_RAD[0] * curl + Mth.sin(phase) * pAmp * 0.35F;
+        SEGS[0].yRot = Mth.sin(phase * 0.85F) * yAmp * 0.30F;
+        SEGS[0].zRot = Mth.cos(phase * 0.90F) * rAmp * 0.45F;
+        for (int i = 1; i < SEG_SPECS.length; i++) {
+            float[] s = SEG_SPECS[i];
+            SEGS[i].xRot = REST_RAD[i] * curl + s[13] * Mth.sin(phase + s[14]) * pAmp * s[15];
+            SEGS[i].yRot = s[13] * Mth.sin(phase * 1.05F + s[14] + 0.2F) * yAmp * s[16];
+        }
 
-        float pitchAmp = (float) Math.toRadians(14.0D * w);
-        float yawAmp = (float) Math.toRadians(18.0D * w);
-        float rollAmp = (float) Math.toRadians(10.0D * w);
-
-        seg4Mid.xRot = REST_SEG4_X * curl + Mth.sin(phase) * pitchAmp * 0.35F;
-        seg4Mid.yRot = Mth.sin(phase * 0.85F) * yawAmp * 0.30F;
-        seg4Mid.zRot = Mth.cos(phase * 0.90F) * rollAmp * 0.45F;
-
-        seg3Cyan.xRot = REST_SEG3_X * curl + Mth.sin(phase + 0.7F) * pitchAmp * 0.75F;
-        seg3Cyan.yRot = Mth.sin(phase * 1.05F + 0.9F) * yawAmp * 0.75F;
-        seg2Blue.xRot = REST_SEG2_X * curl + Mth.sin(phase + 1.5F) * pitchAmp * 0.95F;
-        seg2Blue.yRot = Mth.sin(phase * 1.05F + 1.7F) * yawAmp * 0.95F;
-        seg1Head.xRot = REST_SEG1_X * curl + Mth.sin(phase + 2.3F) * pitchAmp * 1.10F;
-        seg1Head.yRot = Mth.sin(phase * 1.05F + 2.5F) * yawAmp * 1.15F;
-
-        seg5Gold.xRot = REST_SEG5_X * curl - Mth.sin(phase + 0.6F) * pitchAmp * 0.75F;
-        seg5Gold.yRot = -Mth.sin(phase * 1.05F + 0.8F) * yawAmp * 0.70F;
-        seg6Orange.xRot = REST_SEG6_X * curl - Mth.sin(phase + 1.4F) * pitchAmp * 0.95F;
-        seg6Orange.yRot = -Mth.sin(phase * 1.05F + 1.6F) * yawAmp * 0.90F;
-        seg7Coral.xRot = REST_SEG7_X * curl - Mth.sin(phase + 2.2F) * pitchAmp * 1.05F;
-        seg7Coral.yRot = -Mth.sin(phase * 1.05F + 2.4F) * yawAmp * 1.10F;
-        seg8Tail.xRot = REST_SEG8_X * curl - Mth.sin(phase + 3.0F) * pitchAmp * 1.20F;
-        seg8Tail.yRot = -Mth.sin(phase * 1.05F + 3.2F) * yawAmp * 1.25F;
-
-        poseStack.pushPose();
+        ps.pushPose();
         try {
-            poseStack.scale(-scale, -scale, scale);
+            ps.scale(-scale, -scale, scale);
             VertexConsumer vc = glint
                     ? ItemRenderer.getFoilBufferDirect(buffers, RenderType.entityCutoutNoCull(TEXTURE), false, true)
                     : buffers.getBuffer(RenderType.entityCutoutNoCull(TEXTURE));
-            rootPart.render(poseStack, vc, LightTexture.FULL_BRIGHT, OverlayTexture.NO_OVERLAY,
-                    1.0F, 1.0F, 1.0F, 1.0F);
+            rootPart.render(ps, vc, LightTexture.FULL_BRIGHT, OverlayTexture.NO_OVERLAY);
             buffers.endBatch();
         } finally {
-            poseStack.popPose();
+            ps.popPose();
         }
     }
 }

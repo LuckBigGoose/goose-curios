@@ -23,40 +23,22 @@ import net.minecraftforge.api.distmarker.Dist;
 import net.minecraftforge.api.distmarker.OnlyIn;
 import org.joml.Matrix4f;
 
-/**
- * 第一幕第一人称双手托书翻阅渲染器（精装典籍 + 左右页排版 + Slim Alex 双臂），
- * 几何对齐 {@code blockbench/skyblock_intro/author_book.bbmodel} 与 {@code textures/cutscene/author_book.png}（256×256）。
- */
+import static com.luckgoose.goosecurios.client.SkyblockIntroTimeline.*;
+
+/** 第一幕第一人称双手托书翻阅渲染器（精装典籍 + 左右页排版 + Slim Alex 双臂）。 */
 @OnlyIn(Dist.CLIENT)
 public final class SkyblockIntroBookModel {
 
-    public static final ResourceLocation TEXTURE =
-            new ResourceLocation(GooseCuriosMod.MOD_ID, "textures/cutscene/author_book.png");
+    public static final ResourceLocation TEXTURE = new ResourceLocation(GooseCuriosMod.MOD_ID, "textures/cutscene/author_book.png");
+    public static final ResourceLocation AUTHOR_SKIN = new ResourceLocation(GooseCuriosMod.MOD_ID, "textures/cutscene/author_skin.png");
 
-    public static final ResourceLocation AUTHOR_SKIN =
-            new ResourceLocation(GooseCuriosMod.MOD_ID, "textures/cutscene/author_skin.png");
-
-    // 4x4 pure white swatch at (250..254, 250..254) of 256x256 author_book.png for crisp depth-tested ink lines & stamps
-    private static final float WHITE_U = 252.0F / 256.0F;
-    private static final float WHITE_V = 252.0F / 256.0F;
-
-    private static final float PAGE_ARCH_RAD = (float) Math.toRadians(11.0D);
-    private static final float PAGE_ARCH_TAN = (float) Math.tan(PAGE_ARCH_RAD);
-    // 160 virtual units across 16 ModelPart units; 11° arch hinge sits at canvas x = ±65.5
-    private static final float PAGE_CANVAS_SCALE = 1.0F / 160.0F;
-    private static final float PAGE_CENTER_X_UNITS = 10.55F;
-    private static final float PAGE_HINGE_CANVAS_X = 65.5F;
+    private static final float WHITE_U = 252.0F / 256.0F, WHITE_V = 252.0F / 256.0F;
+    private static final float PAGE_ARCH_RAD = rad(11.0F), PAGE_ARCH_TAN = (float) Math.tan(PAGE_ARCH_RAD);
+    private static final float PAGE_CANVAS_SCALE = 1.0F / 160.0F, PAGE_CENTER_X = 10.55F, PAGE_HINGE_X = 65.5F;
 
     private static final String[] LEFT_HEADERS = {
-            "玩家反馈 #01",
-            "BUG 报告 #42",
-            "平衡性建议 #88",
-            "性能报告 #114",
-            "联机报错 #514",
-            "玩家联名 #777",
-            "崩溃日志 #999"
+            "玩家反馈 #01", "BUG 报告 #42", "平衡性建议 #88", "性能报告 #114", "联机报错 #514", "玩家联名 #777", "崩溃日志 #999"
     };
-
     private static final String[][] LEFT_NOTES = {
             {"这个空岛数值", "是不是太离谱了？", "能不能调一下？"},
             {"主线任务卡死了", "物品配方对不上", "进图直接虚空..."},
@@ -67,570 +49,308 @@ public final class SkyblockIntroBookModel {
             {"Unhandled Error", "NullPointerEx...", "世界已损坏..."}
     };
 
-    private static ModelPart bookRootPart;
-    private static ModelPart leftCover;
-    private static ModelPart rightCover;
-    private static ModelPart turningPageInner;
-    private static ModelPart turningPageMid;
-    private static ModelPart turningPageOuter;
-    private static ModelPart ribbonUpper;
-    private static ModelPart ribbonTip;
+    private static ModelPart bookRootPart, leftCover, rightCover, turningPageInner, turningPageMid, turningPageOuter, ribbonUpper, ribbonTip;
+    private static ModelPart leftArmPart, rightArmPart;
 
-    private static ModelPart leftArmPart;
-    private static ModelPart rightArmPart;
+    private SkyblockIntroBookModel() {}
 
-    private SkyblockIntroBookModel() {
+    static float rad(float deg) { return (float) Math.toRadians(deg); }
+
+    /** 公共声明式 ModelPart 盒表构建器，行格式：{u, v, x, y, z, w, h, d [, deform | dx, dy, dz]}。 */
+    static PartDefinition addBoxes(PartDefinition parent, String name, PartPose pose, float[]... boxes) {
+        CubeListBuilder b = CubeListBuilder.create();
+        for (float[] r : boxes) {
+            b.texOffs((int) r[0], (int) r[1]);
+            if (r.length == 8) b.addBox(r[2], r[3], r[4], r[5], r[6], r[7]);
+            else if (r.length == 9) b.addBox(r[2], r[3], r[4], r[5], r[6], r[7], new CubeDeformation(r[8]));
+            else b.addBox(r[2], r[3], r[4], r[5], r[6], r[7], new CubeDeformation(r[8], r[9], r[10]));
+        }
+        return parent.addOrReplaceChild(name, b, pose);
+    }
+
+    private static void addBookSide(PartDefinition spine, String side, boolean left, int cv, int pv, float tabZ) {
+        float ox = left ? -22 : 0, cH = left ? -22 : 17, cV = left ? -22 : 20, cl = left ? -23 : 22;
+        PartDefinition cov = addBoxes(spine, side + "_cover", PartPose.offset(left ? -2 : 2, -1, 0),
+                new float[]{0, cv, ox, -1, -15, 22, 2, 30}, new float[]{108, cv, cH, -1, -15, 5, 2, 2, 0.18F},
+                new float[]{126, cv, cV, -1, -13, 2, 2, 3, 0.16F}, new float[]{108, cv + 6, cH, -1, 13, 5, 2, 2, 0.18F},
+                new float[]{126, cv + 8, cV, -1, 10, 2, 2, 3, 0.16F}, new float[]{140, cv, cV, -1, -3, 2, 2, 6, 0.20F},
+                new float[]{160, cv, cl, -1, -2, 1, 2, 4, 0.08F}, new float[]{174, cv, cl, -1, -1, 1, 2, 2, 0.24F});
+        PartDefinition pg = addBoxes(cov, side + "_pages", PartPose.offset(0, -1, 0),
+                new float[]{0, pv, left ? -20 : 4, -4, -13, 16, 4, 26},
+                new float[]{154, pv, left ? -4 : 0, -2, -13, 4, 2, 26, -0.05F},
+                new float[]{184, cv, left ? -20.8F : 18.8F, -2, tabZ, 2, 1, 4, -0.15F});
+        addBoxes(pg, side + "_page_arch_inner", PartPose.offsetAndRotation(left ? -4 : 4, -4, 0, 0, 0, left ? PAGE_ARCH_RAD : -PAGE_ARCH_RAD),
+                new float[]{88, pv, left ? 0 : -5, 0, -13, 5, 2, 26, 0.03F, -0.015F, -0.02F});
     }
 
     private static void ensureBuilt() {
-        if (bookRootPart != null) {
-            return;
-        }
+        if (bookRootPart != null) return;
         MeshDefinition mesh = new MeshDefinition();
-        PartDefinition root = mesh.getRoot();
+        PartDefinition bookRoot = mesh.getRoot().addOrReplaceChild("book_root", CubeListBuilder.create(), PartPose.ZERO);
+        PartDefinition spine = addBoxes(bookRoot, "spine", PartPose.ZERO,
+                new float[]{0, 0, -2, -2, -15, 4, 2, 30}, new float[]{70, 0, -2, -3.7F, -13, 4, 2.7F, 26},
+                new float[]{134, 0, -2, -1.5F, -10, 4, 2, 2, 0.15F}, new float[]{134, 6, -2, -1.5F, -4, 4, 2, 2, 0.15F},
+                new float[]{134, 12, -2, -1.5F, 2, 4, 2, 2, 0.15F}, new float[]{134, 18, -2, -1.5F, 8, 4, 2, 2, 0.15F},
+                new float[]{150, 0, -2, -3, -14, 4, 1, 2}, new float[]{150, 6, -2, -3, 12, 4, 1, 2});
+        addBookSide(spine, "left", true, 34, 104, -7);
+        addBookSide(spine, "right", false, 68, 138, 3);
 
-        // Blockbench (Y-up, 2x grid on 256x256) -> Minecraft ModelPart (Y-down):
-        // offset = (ox - pox, -(oy - poy), oz - poz), rot = (-rotX_bb, +rotY_bb, -rotZ_bb)
-        PartDefinition bookRoot = root.addOrReplaceChild("book_root",
-                CubeListBuilder.create(), PartPose.ZERO);
+        PartDefinition tIn = addBoxes(spine, "turning_page_inner", PartPose.offset(0, -4.90F, 0), new float[]{0, 174, 0, -0.1F, -13, 5, 0.2F, 26});
+        PartDefinition tMid = addBoxes(tIn, "turning_page_mid", PartPose.offset(5, 0, 0), new float[]{68, 174, 0, -0.1F, -13, 7, 0.2F, 26});
+        addBoxes(tMid, "turning_page_outer", PartPose.offset(7, 0, 0), new float[]{136, 174, 0, -0.1F, -13, 8, 0.2F, 26});
+        PartDefinition rUp = addBoxes(spine, "ribbon_upper", PartPose.offset(0, -3.5F, 13), new float[]{166, 0, -1, -0.5F, 0, 2, 1, 6, -0.25F});
+        addBoxes(rUp, "ribbon_tip", PartPose.offset(0, 0, 6),
+                new float[]{186, 0, -1, -0.5F, -0.6F, 2, 1, 5.6F, -0.25F}, new float[]{204, 0, -1, -0.5F, 4.5F, 2, 1, 2, -0.15F});
 
-        CubeDeformation ribInf = new CubeDeformation(0.15F);
-        CubeDeformation cornerHInf = new CubeDeformation(0.18F);
-        CubeDeformation cornerVInf = new CubeDeformation(0.16F);
-        CubeDeformation claspPlateInf = new CubeDeformation(0.20F);
-        CubeDeformation claspTongueInf = new CubeDeformation(0.08F);
-        CubeDeformation gemInf = new CubeDeformation(0.24F);
-        // growX seals x=±4.0u seam; negative growY/Z keeps tucked edge beneath flat page without z-fighting
-        CubeDeformation pageCurveShrink = new CubeDeformation(0.03F, -0.015F, -0.02F);
-        CubeDeformation pageUnderShrink = new CubeDeformation(-0.05F);
-        CubeDeformation tabShrink = new CubeDeformation(-0.15F);
-        CubeDeformation ribbonShrink = new CubeDeformation(-0.25F);
-        CubeDeformation tasselShrink = new CubeDeformation(-0.15F);
-
-        // spine origin [0, 0, 0] (spine_valley_crease top at y=3.7 sits cleanly under 20° V-open curved page tips at y=3.99)
-        PartDefinition spineDef = bookRoot.addOrReplaceChild("spine",
-                CubeListBuilder.create()
-                        .texOffs(0, 0).addBox(-2.0F, -2.0F, -15.0F, 4.0F, 2.0F, 30.0F)
-                        .texOffs(70, 0).addBox(-2.0F, -3.7F, -13.0F, 4.0F, 2.7F, 26.0F)
-                        .texOffs(134, 0).addBox(-2.0F, -1.5F, -10.0F, 4.0F, 2.0F, 2.0F, ribInf)
-                        .texOffs(134, 6).addBox(-2.0F, -1.5F, -4.0F, 4.0F, 2.0F, 2.0F, ribInf)
-                        .texOffs(134, 12).addBox(-2.0F, -1.5F, 2.0F, 4.0F, 2.0F, 2.0F, ribInf)
-                        .texOffs(134, 18).addBox(-2.0F, -1.5F, 8.0F, 4.0F, 2.0F, 2.0F, ribInf)
-                        .texOffs(150, 0).addBox(-2.0F, -3.0F, -14.0F, 4.0F, 1.0F, 2.0F)
-                        .texOffs(150, 6).addBox(-2.0F, -3.0F, 12.0F, 4.0F, 1.0F, 2.0F),
-                PartPose.ZERO);
-
-        // left_cover origin [-2, 1, 0] -> screen RIGHT under scale(-s, -s, s)
-        PartDefinition leftCoverDef = spineDef.addOrReplaceChild("left_cover",
-                CubeListBuilder.create()
-                        .texOffs(0, 34).addBox(-22.0F, -1.0F, -15.0F, 22.0F, 2.0F, 30.0F)
-                        .texOffs(108, 34).addBox(-22.0F, -1.0F, -15.0F, 5.0F, 2.0F, 2.0F, cornerHInf)
-                        .texOffs(126, 34).addBox(-22.0F, -1.0F, -13.0F, 2.0F, 2.0F, 3.0F, cornerVInf)
-                        .texOffs(108, 40).addBox(-22.0F, -1.0F, 13.0F, 5.0F, 2.0F, 2.0F, cornerHInf)
-                        .texOffs(126, 42).addBox(-22.0F, -1.0F, 10.0F, 2.0F, 2.0F, 3.0F, cornerVInf)
-                        .texOffs(140, 34).addBox(-22.0F, -1.0F, -3.0F, 2.0F, 2.0F, 6.0F, claspPlateInf)
-                        .texOffs(160, 34).addBox(-23.0F, -1.0F, -2.0F, 1.0F, 2.0F, 4.0F, claspTongueInf)
-                        .texOffs(174, 34).addBox(-23.0F, -1.0F, -1.0F, 1.0F, 2.0F, 2.0F, gemInf),
-                PartPose.offset(-2.0F, -1.0F, 0.0F));
-
-        // left_pages: flat reading plane (16x4x26) + curved inner slope (5x2x26 @ 11° dipping into spine valley)
-        PartDefinition leftPagesDef = leftCoverDef.addOrReplaceChild("left_pages",
-                CubeListBuilder.create()
-                        .texOffs(0, 104).addBox(-20.0F, -4.0F, -13.0F, 16.0F, 4.0F, 26.0F)
-                        .texOffs(154, 104).addBox(-4.0F, -2.0F, -13.0F, 4.0F, 2.0F, 26.0F, pageUnderShrink)
-                        .texOffs(184, 34).addBox(-20.8F, -2.0F, -7.0F, 2.0F, 1.0F, 4.0F, tabShrink),
-                PartPose.offset(0.0F, -1.0F, 0.0F));
-        leftPagesDef.addOrReplaceChild("left_page_arch_inner",
-                CubeListBuilder.create()
-                        .texOffs(88, 104).addBox(0.0F, 0.0F, -13.0F, 5.0F, 2.0F, 26.0F, pageCurveShrink),
-                PartPose.offsetAndRotation(-4.0F, -4.0F, 0.0F, 0.0F, 0.0F, PAGE_ARCH_RAD));
-
-        // right_cover origin [2, 1, 0] -> screen LEFT under scale(-s, -s, s)
-        PartDefinition rightCoverDef = spineDef.addOrReplaceChild("right_cover",
-                CubeListBuilder.create()
-                        .texOffs(0, 68).addBox(0.0F, -1.0F, -15.0F, 22.0F, 2.0F, 30.0F)
-                        .texOffs(108, 68).addBox(17.0F, -1.0F, -15.0F, 5.0F, 2.0F, 2.0F, cornerHInf)
-                        .texOffs(126, 68).addBox(20.0F, -1.0F, -13.0F, 2.0F, 2.0F, 3.0F, cornerVInf)
-                        .texOffs(108, 74).addBox(17.0F, -1.0F, 13.0F, 5.0F, 2.0F, 2.0F, cornerHInf)
-                        .texOffs(126, 76).addBox(20.0F, -1.0F, 10.0F, 2.0F, 2.0F, 3.0F, cornerVInf)
-                        .texOffs(140, 68).addBox(20.0F, -1.0F, -3.0F, 2.0F, 2.0F, 6.0F, claspPlateInf)
-                        .texOffs(160, 68).addBox(22.0F, -1.0F, -2.0F, 1.0F, 2.0F, 4.0F, claspTongueInf)
-                        .texOffs(174, 68).addBox(22.0F, -1.0F, -1.0F, 1.0F, 2.0F, 2.0F, gemInf),
-                PartPose.offset(2.0F, -1.0F, 0.0F));
-
-        PartDefinition rightPagesDef = rightCoverDef.addOrReplaceChild("right_pages",
-                CubeListBuilder.create()
-                        .texOffs(0, 138).addBox(4.0F, -4.0F, -13.0F, 16.0F, 4.0F, 26.0F)
-                        .texOffs(154, 138).addBox(0.0F, -2.0F, -13.0F, 4.0F, 2.0F, 26.0F, pageUnderShrink)
-                        .texOffs(184, 68).addBox(18.8F, -2.0F, 3.0F, 2.0F, 1.0F, 4.0F, tabShrink),
-                PartPose.offset(0.0F, -1.0F, 0.0F));
-        rightPagesDef.addOrReplaceChild("right_page_arch_inner",
-                CubeListBuilder.create()
-                        .texOffs(88, 138).addBox(-5.0F, 0.0F, -13.0F, 5.0F, 2.0F, 26.0F, pageCurveShrink),
-                PartPose.offsetAndRotation(4.0F, -4.0F, 0.0F, 0.0F, 0.0F, -PAGE_ARCH_RAD));
-
-        // 3-panel curved turning page; pivot y=-4.90 keeps clearance above resting pages
-        PartDefinition turningInnerDef = spineDef.addOrReplaceChild("turning_page_inner",
-                CubeListBuilder.create()
-                        .texOffs(0, 174).addBox(0.0F, -0.1F, -13.0F, 5.0F, 0.2F, 26.0F),
-                PartPose.offset(0.0F, -4.90F, 0.0F));
-        PartDefinition turningMidDef = turningInnerDef.addOrReplaceChild("turning_page_mid",
-                CubeListBuilder.create()
-                        .texOffs(68, 174).addBox(0.0F, -0.1F, -13.0F, 7.0F, 0.2F, 26.0F),
-                PartPose.offset(5.0F, 0.0F, 0.0F));
-        turningMidDef.addOrReplaceChild("turning_page_outer",
-                CubeListBuilder.create()
-                        .texOffs(136, 174).addBox(0.0F, -0.1F, -13.0F, 8.0F, 0.2F, 26.0F),
-                PartPose.offset(7.0F, 0.0F, 0.0F));
-
-        // 2-joint crimson silk bookmark ribbon + golden braided tassel
-        PartDefinition ribbonUpperDef = spineDef.addOrReplaceChild("ribbon_upper",
-                CubeListBuilder.create()
-                        .texOffs(166, 0).addBox(-1.0F, -0.5F, 0.0F, 2.0F, 1.0F, 6.0F, ribbonShrink),
-                PartPose.offset(0.0F, -3.5F, 13.0F));
-        ribbonUpperDef.addOrReplaceChild("ribbon_tip",
-                CubeListBuilder.create()
-                        .texOffs(186, 0).addBox(-1.0F, -0.5F, -0.6F, 2.0F, 1.0F, 5.6F, ribbonShrink)
-                        .texOffs(204, 0).addBox(-1.0F, -0.5F, 4.5F, 2.0F, 1.0F, 2.0F, tasselShrink),
-                PartPose.offset(0.0F, 0.0F, 6.0F));
-
-        ModelPart built = LayerDefinition.create(mesh, 256, 256).bakeRoot();
-        bookRootPart = built;
-        ModelPart spine = built.getChild("book_root").getChild("spine");
-        leftCover = spine.getChild("left_cover");
-        rightCover = spine.getChild("right_cover");
-        turningPageInner = spine.getChild("turning_page_inner");
+        bookRootPart = LayerDefinition.create(mesh, 256, 256).bakeRoot();
+        ModelPart sp = bookRootPart.getChild("book_root").getChild("spine");
+        leftCover = sp.getChild("left_cover"); rightCover = sp.getChild("right_cover");
+        turningPageInner = sp.getChild("turning_page_inner");
         turningPageMid = turningPageInner.getChild("turning_page_mid");
         turningPageOuter = turningPageMid.getChild("turning_page_outer");
-        ribbonUpper = spine.getChild("ribbon_upper");
-        ribbonTip = ribbonUpper.getChild("ribbon_tip");
+        ribbonUpper = sp.getChild("ribbon_upper"); ribbonTip = ribbonUpper.getChild("ribbon_tip");
 
-        // Slim Alex 3x12x4 arms + outer sleeve layer
         MeshDefinition armMesh = new MeshDefinition();
-        PartDefinition armRoot = armMesh.getRoot();
-        CubeDeformation sleeveOut = new CubeDeformation(0.25F);
-        armRoot.addOrReplaceChild("left_arm",
-                CubeListBuilder.create()
-                        .texOffs(32, 48).addBox(-1.5F, -2.0F, -2.0F, 3.0F, 12.0F, 4.0F)
-                        .texOffs(48, 48).addBox(-1.5F, -2.0F, -2.0F, 3.0F, 12.0F, 4.0F, sleeveOut),
-                PartPose.ZERO);
-        armRoot.addOrReplaceChild("right_arm",
-                CubeListBuilder.create()
-                        .texOffs(40, 16).addBox(-1.5F, -2.0F, -2.0F, 3.0F, 12.0F, 4.0F)
-                        .texOffs(40, 32).addBox(-1.5F, -2.0F, -2.0F, 3.0F, 12.0F, 4.0F, sleeveOut),
-                PartPose.ZERO);
-        ModelPart armsBuilt = LayerDefinition.create(armMesh, 64, 64).bakeRoot();
-        leftArmPart = armsBuilt.getChild("left_arm");
-        rightArmPart = armsBuilt.getChild("right_arm");
+        addBoxes(armMesh.getRoot(), "left_arm", PartPose.ZERO,
+                new float[]{32, 48, -1.5F, -2, -2, 3, 12, 4}, new float[]{48, 48, -1.5F, -2, -2, 3, 12, 4, 0.25F});
+        addBoxes(armMesh.getRoot(), "right_arm", PartPose.ZERO,
+                new float[]{40, 16, -1.5F, -2, -2, 3, 12, 4}, new float[]{40, 32, -1.5F, -2, -2, 3, 12, 4, 0.25F});
+        ModelPart arms = LayerDefinition.create(armMesh, 64, 64).bakeRoot();
+        leftArmPart = arms.getChild("left_arm"); rightArmPart = arms.getChild("right_arm");
     }
 
-    /** 渲染第一人称托起的精装典籍与左右页内容，直至大鹅拍碎瞬间。 */
-    public static void renderHeldBook(
-            PoseStack poseStack,
-            MultiBufferSource.BufferSource buffers,
-            float timeSec,
-            String[] catchphrases,
-            SkyblockIntroTimeline.PageWindow[] windows
-    ) {
-        if (timeSec > SkyblockIntroTimeline.GOOSE_SMASH_IMPACT + 0.05F) {
-            return;
-        }
+    public static void renderHeldBook(PoseStack ps, MultiBufferSource.BufferSource buffers,
+                                      float t, String[] catchphrases, PageWindow[] windows) {
+        if (t > GOOSE_SMASH_IMPACT + 0.05F) return;
         ensureBuilt();
 
-        float openProgress = SkyblockIntroTimeline.easeOutCubic(
-                SkyblockIntroTimeline.span(timeSec, 0.05F, SkyblockIntroTimeline.BOOK_OPEN_END));
-
-        int activePageIdx = 0;
-        int totalPages = Math.max(1, windows.length);
-        float flipProgress = 0.0F;
-        // 开书及首页落印前保持负值，避免右页批复提前显示
-        float stampAge = -1.0F;
-        String currentPhrase = catchphrases.length > 0 ? catchphrases[0] : "有空再改";
-
-        if (timeSec >= SkyblockIntroTimeline.CATCHPHRASE_START && windows.length > 0) {
+        float openP = easeOutCubic(span(t, 0.05F, BOOK_OPEN_END));
+        int activeIdx = 0, total = Math.max(1, windows.length);
+        float flipP = 0.0F, stampAge = -1.0F;
+        String curPhrase = catchphrases.length > 0 ? catchphrases[0] : "有空再改";
+        if (t >= CATCHPHRASE_START && windows.length > 0) {
             for (int i = 0; i < windows.length; i++) {
-                SkyblockIntroTimeline.PageWindow w = windows[i];
-                if (timeSec >= w.startTime() && (timeSec < w.endTime() || i == windows.length - 1)) {
-                    activePageIdx = i;
-                    currentPhrase = catchphrases[Math.min(i, catchphrases.length - 1)];
+                PageWindow w = windows[i];
+                if (t >= w.startTime() && (t < w.endTime() || i == windows.length - 1)) {
+                    activeIdx = i;
+                    curPhrase = catchphrases[Math.min(i, catchphrases.length - 1)];
                     if (w.flipDuration() > 0.001F) {
-                        float fp = SkyblockIntroTimeline.span(timeSec, w.startTime(), w.startTime() + w.flipDuration());
-                        if (fp > 0.001F && fp < 0.999F) {
-                            flipProgress = fp;
-                        }
+                        float fp = span(t, w.startTime(), w.startTime() + w.flipDuration());
+                        if (fp > 0.001F && fp < 0.999F) flipP = fp;
                     }
-                    stampAge = timeSec - w.stampTime();
+                    stampAge = t - w.stampTime();
                     break;
                 }
             }
         }
-        boolean isClimaxPage = (totalPages > 1) && (activePageIdx == totalPages - 1);
-        int prevPageIdx = Math.max(0, activePageIdx - 1);
-        String prevPhrase = catchphrases.length > 0
-                ? catchphrases[Math.min(prevPageIdx, catchphrases.length - 1)]
-                : currentPhrase;
+        int prevIdx = Math.max(0, activeIdx - 1);
+        String prevPhrase = catchphrases.length > 0 ? catchphrases[Math.min(prevIdx, catchphrases.length - 1)] : curPhrase;
+        float gooseReact = smoothstep(span(t, GOOSE_ENTER_START, GOOSE_GLARE_START));
+        float recoil = easeInQuart(span(t, GOOSE_SMASH_IMPACT - 0.06F, GOOSE_SMASH_IMPACT + 0.04F));
 
-        float gooseReact = SkyblockIntroTimeline.smoothstep(
-                SkyblockIntroTimeline.span(timeSec, SkyblockIntroTimeline.GOOSE_ENTER_START, SkyblockIntroTimeline.GOOSE_GLARE_START));
-        float smashRecoil = SkyblockIntroTimeline.easeInQuart(
-                SkyblockIntroTimeline.span(timeSec, SkyblockIntroTimeline.GOOSE_SMASH_IMPACT - 0.06F, SkyblockIntroTimeline.GOOSE_SMASH_IMPACT + 0.04F));
+        float coverDeg = Mth.lerp(openP, 78.0F, 18.0F);
+        leftCover.zRot = rad(coverDeg); rightCover.zRot = -leftCover.zRot;
+        ribbonUpper.xRot = rad(-26.0F + (float) Math.sin(t * 2.4F) * 3.5F);
+        ribbonTip.xRot = rad(-16.0F + (float) Math.sin(t * 2.4F - 0.8F) * 5.0F);
 
-        float coverAngleDeg = Mth.lerp(openProgress, 78.0F, 18.0F);
-        float coverRad = (float) Math.toRadians(coverAngleDeg);
-        leftCover.zRot = coverRad;
-        rightCover.zRot = -coverRad;
-
-        float sway = (float) Math.sin(timeSec * 2.4F) * 3.5F;
-        ribbonUpper.xRot = (float) Math.toRadians(-26.0F + sway);
-        ribbonTip.xRot = (float) Math.toRadians(-16.0F + (float) Math.sin(timeSec * 2.4F - 0.8F) * 5.0F);
-
-        // 翻页单独走半透明通道并做首尾淡入淡出，主书本通道保持隐藏
-        boolean showTurningPage = flipProgress > 0.005F && flipProgress < 0.992F && openProgress > 0.85F;
         float turnAlpha = 0.0F;
         turningPageInner.visible = false;
-        if (showTurningPage) {
-            float easedFlip = SkyblockIntroTimeline.easeInOutCubic(flipProgress);
-            float arch = (float) Math.sin(easedFlip * Math.PI);
-            turningPageInner.zRot = (float) Math.toRadians(Mth.lerp(easedFlip, -151.0F, -29.0F));
-            turningPageMid.zRot = (float) Math.toRadians(Mth.lerp(easedFlip, -11.0F, 11.0F) - arch * 12.0F);
-            turningPageOuter.zRot = (float) Math.toRadians(-arch * 10.0F);
-            float fadeIn = SkyblockIntroTimeline.smoothstep(SkyblockIntroTimeline.span(flipProgress, 0.005F, 0.10F));
-            float fadeOut = 1.0F - SkyblockIntroTimeline.smoothstep(SkyblockIntroTimeline.span(flipProgress, 0.78F, 0.99F));
-            turnAlpha = fadeIn * fadeOut;
+        if (flipP > 0.005F && flipP < 0.992F && openP > 0.85F) {
+            float e = easeInOutCubic(flipP), arch = (float) Math.sin(e * Math.PI);
+            turningPageInner.zRot = rad(Mth.lerp(e, -151.0F, -29.0F));
+            turningPageMid.zRot = rad(Mth.lerp(e, -11.0F, 11.0F) - arch * 12.0F);
+            turningPageOuter.zRot = rad(-arch * 10.0F);
+            turnAlpha = smoothstep(span(flipP, 0.005F, 0.10F)) * (1.0F - smoothstep(span(flipP, 0.78F, 0.99F)));
         }
 
-        poseStack.pushPose();
+        ps.pushPose();
         try {
-            float riseY = Mth.lerp(openProgress, -0.78F, -0.06F);
-            float breathY = (float) Math.sin(timeSec * 2.0F) * 0.010F;
-            float breathRoll = (float) Math.cos(timeSec * 1.3F) * 0.70F;
-            float bx = Mth.lerp(gooseReact, 0.0F, -0.36F);
-            float by = riseY + breathY - smashRecoil * 0.36F;
-            float bz = Mth.lerp(gooseReact, -1.64F, -1.80F) - smashRecoil * 0.24F;
-            float bookYaw = Mth.lerp(gooseReact, 0.0F, 7.5F);
+            ps.translate(Mth.lerp(gooseReact, 0.0F, -0.36F),
+                    Mth.lerp(openP, -0.78F, -0.06F) + (float) Math.sin(t * 2.0F) * 0.010F - recoil * 0.36F,
+                    Mth.lerp(gooseReact, -1.64F, -1.80F) - recoil * 0.24F);
+            ps.mulPose(Axis.YP.rotationDegrees(Mth.lerp(gooseReact, 0.0F, 7.5F)));
+            renderAuthorHolderArms(ps, buffers, openP, flipP);
 
-            poseStack.translate(bx, by, bz);
-            poseStack.mulPose(Axis.YP.rotationDegrees(bookYaw));
-
-            renderAuthorHolderArms(poseStack, buffers, openProgress, flipProgress);
-
-            poseStack.pushPose();
-            float tiltX = Mth.lerp(openProgress, 34.0F, 64.0F) - smashRecoil * 24.0F;
-            poseStack.mulPose(Axis.XP.rotationDegrees(tiltX));
-            poseStack.mulPose(Axis.ZP.rotationDegrees(breathRoll));
-
-            float bookScale = 0.46F;
-            poseStack.scale(-bookScale, -bookScale, bookScale);
-
-            VertexConsumer vc = buffers.getBuffer(RenderType.entityCutoutNoCull(TEXTURE));
-            bookRootPart.render(poseStack, vc, LightTexture.FULL_BRIGHT, OverlayTexture.NO_OVERLAY,
-                    1.0F, 1.0F, 1.0F, 1.0F);
+            ps.pushPose();
+            ps.mulPose(Axis.XP.rotationDegrees(Mth.lerp(openP, 34.0F, 64.0F) - recoil * 24.0F));
+            ps.mulPose(Axis.ZP.rotationDegrees((float) Math.cos(t * 1.3F) * 0.70F));
+            ps.scale(-0.46F, -0.46F, 0.46F);
+            bookRootPart.render(ps, buffers.getBuffer(RenderType.entityCutoutNoCull(TEXTURE)), LightTexture.FULL_BRIGHT, OverlayTexture.NO_OVERLAY);
             buffers.endBatch();
 
-            // 翻页未过中缝前左页保持上一页；起页初段旧右页批复淡出，落页后于 stampTime 拍下新批复
-            if (openProgress > 0.55F) {
-                float textAlpha = SkyblockIntroTimeline.smoothstep(
-                        SkyblockIntroTimeline.span(openProgress, 0.55F, 0.90F));
-                boolean activelyFlipping = flipProgress > 0.001F && activePageIdx > 0;
-                int leftDisplayIdx = (activelyFlipping && flipProgress < 0.56F) ? prevPageIdx : activePageIdx;
-                boolean leftDisplayClimax = (totalPages > 1) && (leftDisplayIdx == totalPages - 1);
-                renderLeftFeedbackPage(poseStack, buffers, coverAngleDeg, leftDisplayIdx, leftDisplayClimax, textAlpha);
-
-                if (activelyFlipping && flipProgress < 0.15F) {
-                    float oldFade = 1.0F - SkyblockIntroTimeline.smoothstep(
-                            SkyblockIntroTimeline.span(flipProgress, 0.02F, 0.14F));
-                    renderRightCatchphrasePage(poseStack, buffers, coverAngleDeg, prevPageIdx, false,
-                            prevPhrase, 99.0F, textAlpha, textAlpha * oldFade);
+            if (openP > 0.55F) {
+                float ta = smoothstep(span(openP, 0.55F, 0.90F));
+                boolean flipping = flipP > 0.001F && activeIdx > 0;
+                int leftIdx = (flipping && flipP < 0.56F) ? prevIdx : activeIdx;
+                renderLeftPage(ps, buffers, coverDeg, leftIdx, total > 1 && leftIdx == total - 1, ta);
+                if (flipping && flipP < 0.15F) {
+                    renderRightPage(ps, buffers, coverDeg, prevIdx, false, prevPhrase, 99.0F, ta, ta * (1.0F - smoothstep(span(flipP, 0.02F, 0.14F))));
                 } else {
-                    renderRightCatchphrasePage(poseStack, buffers, coverAngleDeg, activePageIdx, isClimaxPage,
-                            currentPhrase, stampAge, textAlpha, textAlpha);
+                    renderRightPage(ps, buffers, coverDeg, activeIdx, total > 1 && activeIdx == total - 1, curPhrase, stampAge, ta, ta);
                 }
                 buffers.endBatch();
             }
-
             if (turnAlpha > 0.01F) {
                 turningPageInner.visible = true;
-                VertexConsumer turnVc = buffers.getBuffer(RenderType.entityTranslucent(TEXTURE));
-                turningPageInner.render(poseStack, turnVc, LightTexture.FULL_BRIGHT, OverlayTexture.NO_OVERLAY,
-                        1.0F, 1.0F, 1.0F, turnAlpha);
+                turningPageInner.render(ps, buffers.getBuffer(RenderType.entityTranslucent(TEXTURE)), LightTexture.FULL_BRIGHT, OverlayTexture.NO_OVERLAY, 1, 1, 1, turnAlpha);
                 turningPageInner.visible = false;
                 buffers.endBatch();
             }
-            poseStack.popPose();
+            ps.popPose();
         } finally {
-            poseStack.popPose();
+            ps.popPose();
         }
     }
 
-    /** 渲染托住书本左右下角的 Slim Alex 双臂，翻页时右臂抬手拨页。 */
-    private static void renderAuthorHolderArms(
-            PoseStack poseStack,
-            MultiBufferSource.BufferSource buffers,
-            float openProgress,
-            float flipProgress
-    ) {
+    private static void renderAuthorHolderArms(PoseStack ps, MultiBufferSource.BufferSource buffers, float openP, float flipP) {
         VertexConsumer vc = buffers.getBuffer(RenderType.entityTranslucent(AUTHOR_SKIN));
-        float armScale = 0.90F;
-        float dropY = (1.0F - openProgress) * 0.16F;
-        float spreadX = Mth.lerp(openProgress, 0.56F, 0.926F);
-
-        // 左手
-        poseStack.pushPose();
-        poseStack.translate(-spreadX, -0.452F - dropY, 0.703F);
-        poseStack.mulPose(Axis.YP.rotationDegrees(-24.0F));
-        poseStack.mulPose(Axis.XP.rotationDegrees(122.0F));
-        poseStack.mulPose(Axis.ZP.rotationDegrees(18.0F));
-        poseStack.scale(-armScale, -armScale, armScale);
-        leftArmPart.render(poseStack, vc, LightTexture.FULL_BRIGHT, OverlayTexture.NO_OVERLAY);
-        poseStack.popPose();
-
-        // 右手（翻页时轻抬拨页）
-        float flipArc = (flipProgress > 0.01F && flipProgress < 0.99F)
-                ? (float) Math.sin(flipProgress * Math.PI)
-                : 0.0F;
-        float flipSweep = (flipProgress > 0.01F && flipProgress < 0.99F)
-                ? (float) Math.sin(SkyblockIntroTimeline.easeInOutCubic(flipProgress) * Math.PI)
-                : 0.0F;
-        poseStack.pushPose();
-        poseStack.translate(
-                spreadX - flipSweep * 0.16F,
-                -0.452F - dropY + flipArc * 0.11F,
-                0.703F - flipArc * 0.07F
-        );
-        poseStack.mulPose(Axis.YP.rotationDegrees(24.0F + flipSweep * 15.0F));
-        poseStack.mulPose(Axis.XP.rotationDegrees(122.0F + flipArc * 7.0F));
-        poseStack.mulPose(Axis.ZP.rotationDegrees(-18.0F - flipSweep * 6.0F));
-        poseStack.scale(-armScale, -armScale, armScale);
-        rightArmPart.render(poseStack, vc, LightTexture.FULL_BRIGHT, OverlayTexture.NO_OVERLAY);
-        poseStack.popPose();
+        float dropY = (1.0F - openP) * 0.16F, spreadX = Mth.lerp(openP, 0.56F, 0.926F);
+        float fArc = (flipP > 0.01F && flipP < 0.99F) ? (float) Math.sin(flipP * Math.PI) : 0.0F;
+        float fSweep = (flipP > 0.01F && flipP < 0.99F) ? (float) Math.sin(easeInOutCubic(flipP) * Math.PI) : 0.0F;
+        renderArm(ps, vc, leftArmPart, -spreadX, -0.452F - dropY, 0.703F, -24.0F, 122.0F, 18.0F);
+        renderArm(ps, vc, rightArmPart, spreadX - fSweep * 0.16F, -0.452F - dropY + fArc * 0.11F, 0.703F - fArc * 0.07F,
+                24.0F + fSweep * 15.0F, 122.0F + fArc * 7.0F, -18.0F - fSweep * 6.0F);
         buffers.endBatch();
     }
 
-    /** 左页渲染（屏幕左侧 = ModelPart {@code right_pages}）：边框、标题与手账横线反馈。 */
-    private static void renderLeftFeedbackPage(
-            PoseStack poseStack,
-            MultiBufferSource.BufferSource buffers,
-            float coverAngleDeg,
-            int activePageIdx,
-            boolean isClimaxPage,
-            float alpha
-    ) {
-        int headA = Mth.clamp((int) (alpha * 232.0F), 0, 255);
-        int bodyA = Mth.clamp((int) (alpha * 224.0F), 0, 255);
-        int frameA = Mth.clamp((int) (alpha * 155.0F), 0, 255);
-        int ruleA = Mth.clamp((int) (alpha * 168.0F), 0, 255);
-        int numA = Mth.clamp((int) (alpha * 175.0F), 0, 255);
-        if (headA <= 4) {
-            return;
-        }
-        int idx = isClimaxPage ? (LEFT_HEADERS.length - 1) : Mth.clamp(activePageIdx, 0, LEFT_HEADERS.length - 2);
-        String header = LEFT_HEADERS[idx];
-        String[] notes = LEFT_NOTES[idx];
-
-        Font font = Minecraft.getInstance().font;
-        poseStack.pushPose();
-        poseStack.translate(2.0F / 16.0F, -1.0F / 16.0F, 0.0F);
-        poseStack.mulPose(Axis.ZP.rotationDegrees(-coverAngleDeg));
-        poseStack.translate(PAGE_CENTER_X_UNITS / 16.0F, -5.02F / 16.0F, 0.0F);
-        poseStack.mulPose(Axis.XP.rotationDegrees(90.0F));
-        poseStack.mulPose(Axis.YP.rotationDegrees(180.0F));
-        poseStack.scale(PAGE_CANVAS_SCALE, PAGE_CANVAS_SCALE, PAGE_CANVAS_SCALE);
-
-        Matrix4f baseMat = poseStack.last().pose();
-        VertexConsumer inkVc = buffers.getBuffer(RenderType.text(TEXTURE));
-        drawPageInkFrame(inkVc, baseMat, 1, frameA);
-
-        drawInkRect(inkVc, baseMat, -60.0F, -70.0F, -9.5F, -68.6F, 0.0F, frameA, 182, 152, 108);
-        drawInkRect(inkVc, baseMat, 9.5F, -70.0F, 60.0F, -68.6F, 0.0F, frameA, 182, 152, 108);
-        drawInkDiamond(inkVc, baseMat, 0.0F, -69.3F, 3.0F, 0.0F, headA, 146, 36, 36);
-
-        drawInkRect(inkVc, baseMat, -60.0F, -39.0F, 60.0F, -38.0F, 0.0F, ruleA, 196, 170, 128);
-        for (int i = 0; i < 3; i++) {
-            float ry = -7.0F + i * 31.0F;
-            drawInkRect(inkVc, baseMat, -60.0F, ry, 60.0F, ry + 1.0F, 0.0F, ruleA, 196, 170, 128);
-        }
-
-        drawScaledText(poseStack, buffers, font, header, 0.0F, -94.0F, 1.30F, 118.0F, true, (headA << 24) | 0x922424);
-
-        drawScaledText(poseStack, buffers, font, "致开发者：", -59.0F, -51.0F, 0.88F, 94.0F, false, (numA << 24) | 0x76563A);
-        for (int i = 0; i < notes.length; i++) {
-            float ty = -21.5F + i * 31.0F;
-            drawScaledText(poseStack, buffers, font, notes[i], -57.0F, ty, 1.24F, 114.0F, false, (bodyA << 24) | 0x3E291C);
-        }
-
-        String pageNum = "— " + (activePageIdx * 2 + 1) + " —";
-        drawScaledText(poseStack, buffers, font, pageNum, 0.0F, 89.0F, 0.86F, 64.0F, true, (numA << 24) | 0x846848);
-        poseStack.popPose();
+    private static void renderArm(PoseStack ps, VertexConsumer vc, ModelPart arm, float x, float y, float z, float yaw, float pitch, float roll) {
+        ps.pushPose();
+        ps.translate(x, y, z);
+        ps.mulPose(Axis.YP.rotationDegrees(yaw)); ps.mulPose(Axis.XP.rotationDegrees(pitch)); ps.mulPose(Axis.ZP.rotationDegrees(roll));
+        ps.scale(-0.90F, -0.90F, 0.90F);
+        arm.render(ps, vc, LightTexture.FULL_BRIGHT, OverlayTexture.NO_OVERLAY);
+        ps.popPose();
     }
 
-    /** 右页渲染（屏幕右侧 = ModelPart {@code left_pages}）：边框、口头禅批复框与「Lovin」名章。 */
-    private static void renderRightCatchphrasePage(
-            PoseStack poseStack,
-            MultiBufferSource.BufferSource buffers,
-            float coverAngleDeg,
-            int activePageIdx,
-            boolean isClimaxPage,
-            String phrase,
-            float stampAge,
-            float frameAlpha,
-            float stampOpacity
-    ) {
-        int frameA = Mth.clamp((int) (frameAlpha * 155.0F), 0, 255);
-        int tagA = Mth.clamp((int) (frameAlpha * 188.0F), 0, 255);
-        if (frameA <= 4) {
-            return;
-        }
+    private static void pushPageCanvas(PoseStack ps, int side, float coverDeg) {
+        ps.pushPose();
+        ps.translate(side * (2.0F / 16.0F), -1.0F / 16.0F, 0.0F);
+        ps.mulPose(Axis.ZP.rotationDegrees(-side * coverDeg));
+        ps.translate(side * (PAGE_CENTER_X / 16.0F), -5.02F / 16.0F, 0.0F);
+        ps.mulPose(Axis.XP.rotationDegrees(90.0F));
+        ps.mulPose(Axis.YP.rotationDegrees(180.0F));
+        ps.scale(PAGE_CANVAS_SCALE, PAGE_CANVAS_SCALE, PAGE_CANVAS_SCALE);
+    }
+
+    private static void renderLeftPage(PoseStack ps, MultiBufferSource.BufferSource buffers, float coverDeg, int activeIdx, boolean climax, float alpha) {
+        int headA = Mth.clamp((int) (alpha * 232.0F), 0, 255);
+        if (headA <= 4) return;
+        int bodyA = Mth.clamp((int) (alpha * 224.0F), 0, 255), frameA = Mth.clamp((int) (alpha * 155.0F), 0, 255);
+        int ruleA = Mth.clamp((int) (alpha * 168.0F), 0, 255), numA = Mth.clamp((int) (alpha * 175.0F), 0, 255);
+        int idx = climax ? (LEFT_HEADERS.length - 1) : Mth.clamp(activeIdx, 0, LEFT_HEADERS.length - 2);
 
         Font font = Minecraft.getInstance().font;
-        poseStack.pushPose();
-        poseStack.translate(-2.0F / 16.0F, -1.0F / 16.0F, 0.0F);
-        poseStack.mulPose(Axis.ZP.rotationDegrees(coverAngleDeg));
-        poseStack.translate(-PAGE_CENTER_X_UNITS / 16.0F, -5.02F / 16.0F, 0.0F);
-        poseStack.mulPose(Axis.XP.rotationDegrees(90.0F));
-        poseStack.mulPose(Axis.YP.rotationDegrees(180.0F));
-        poseStack.scale(PAGE_CANVAS_SCALE, PAGE_CANVAS_SCALE, PAGE_CANVAS_SCALE);
+        pushPageCanvas(ps, 1, coverDeg);
+        Matrix4f m = ps.last().pose();
+        VertexConsumer vc = buffers.getBuffer(RenderType.text(TEXTURE));
+        drawPageFrame(vc, m, 1, frameA);
+        inkRect(vc, m, -60, -70, -9.5F, -68.6F, 0, 0, frameA, 182, 152, 108);
+        inkRect(vc, m, 9.5F, -70, 60, -68.6F, 0, 0, frameA, 182, 152, 108);
+        inkQuadPts(vc, m, 0, -66.3F, 0, 3, -69.3F, 0, 0, -72.3F, 0, -3, -69.3F, 0, headA, 146, 36, 36);
+        inkRect(vc, m, -60, -39, 60, -38, 0, 0, ruleA, 196, 170, 128);
+        for (int i = 0; i < 3; i++) inkRect(vc, m, -60, -7 + i * 31, 60, -6 + i * 31, 0, 0, ruleA, 196, 170, 128);
 
-        Matrix4f baseMat = poseStack.last().pose();
-        VertexConsumer inkVc = buffers.getBuffer(RenderType.text(TEXTURE));
-        drawPageInkFrame(inkVc, baseMat, -1, frameA);
-        drawInkRect(inkVc, baseMat, -42.0F, -74.0F, 42.0F, -72.8F, 0.0F, frameA, 182, 152, 108);
+        drawText(ps, buffers, font, LEFT_HEADERS[idx], 0, -94, 1.30F, 118, true, (headA << 24) | 0x922424);
+        drawText(ps, buffers, font, "致开发者：", -59, -51, 0.88F, 94, false, (numA << 24) | 0x76563A);
+        for (int i = 0; i < LEFT_NOTES[idx].length; i++) drawText(ps, buffers, font, LEFT_NOTES[idx][i], -57, -21.5F + i * 31, 1.24F, 114, false, (bodyA << 24) | 0x3E291C);
+        drawText(ps, buffers, font, "— " + (activeIdx * 2 + 1) + " —", 0, 89, 0.86F, 64, true, (numA << 24) | 0x846848);
+        ps.popPose();
+    }
 
-        drawScaledText(poseStack, buffers, font, "· 作者批复 ·", 0.0F, -92.5F, 0.96F, 108.0F, true, (tagA << 24) | 0x8A483E);
-        String pageNum = "— " + (activePageIdx * 2 + 2) + " —";
-        drawScaledText(poseStack, buffers, font, pageNum, 0.0F, 89.0F, 0.86F, 64.0F, true, (tagA << 24) | 0x846848);
+    private static void renderRightPage(PoseStack ps, MultiBufferSource.BufferSource buffers, float coverDeg, int activeIdx,
+                                        boolean climax, String phrase, float stampAge, float frameAlpha, float stampOpacity) {
+        int frameA = Mth.clamp((int) (frameAlpha * 155.0F), 0, 255);
+        if (frameA <= 4) return;
+        int tagA = Mth.clamp((int) (frameAlpha * 188.0F), 0, 255);
+        Font font = Minecraft.getInstance().font;
+        pushPageCanvas(ps, -1, coverDeg);
+        Matrix4f m = ps.last().pose();
+        VertexConsumer vc = buffers.getBuffer(RenderType.text(TEXTURE));
+        drawPageFrame(vc, m, -1, frameA);
+        inkRect(vc, m, -42, -74, 42, -72.8F, 0, 0, frameA, 182, 152, 108);
+        drawText(ps, buffers, font, "· 作者批复 ·", 0, -92.5F, 0.96F, 108, true, (tagA << 24) | 0x8A483E);
+        drawText(ps, buffers, font, "— " + (activeIdx * 2 + 2) + " —", 0, 89, 0.86F, 64, true, (tagA << 24) | 0x846848);
 
-        boolean showStamp = phrase != null && !phrase.isEmpty() && stampAge >= 0.0F && stampOpacity > 0.02F;
-        if (showStamp) {
-            float pop = 1.0F;
-            float stampAlpha = stampOpacity;
-            float popDur = isClimaxPage ? 0.20F : 0.14F;
+        if (phrase != null && !phrase.isEmpty() && stampAge >= 0.0F && stampOpacity > 0.02F) {
+            float pop = 1.0F, sa = stampOpacity, popDur = climax ? 0.20F : 0.14F;
             if (stampAge < popDur) {
                 float u = stampAge / popDur;
-                float startScale = isClimaxPage ? 1.72F : 1.42F;
-                pop = Mth.lerp(SkyblockIntroTimeline.easeOutCubic(u), startScale, 1.0F);
-                stampAlpha *= Mth.clamp(u * 1.6F, 0.0F, 1.0F);
+                pop = Mth.lerp(easeOutCubic(u), climax ? 1.72F : 1.42F, 1.0F);
+                sa *= Mth.clamp(u * 1.6F, 0.0F, 1.0F);
             }
-            int inkA = Mth.clamp((int) (stampAlpha * 244.0F), 0, 255);
-            int redA = Mth.clamp((int) (stampAlpha * (isClimaxPage ? 240.0F : 218.0F)), 0, 255);
-            int sealBgA = Mth.clamp((int) (stampAlpha * 218.0F), 0, 255);
+            int inkA = Mth.clamp((int) (sa * 244.0F), 0, 255);
             if (inkA > 4) {
-                poseStack.pushPose();
-                float tilt = isClimaxPage ? -6.0F : ((activePageIdx % 2 == 0) ? -4.0F : 4.2F);
-                poseStack.translate(0.0F, -2.0F, -0.35F);
-                poseStack.mulPose(Axis.ZP.rotationDegrees(tilt));
-                float climaxScaleBoost = isClimaxPage ? 1.06F : 1.0F;
-                poseStack.scale(pop * climaxScaleBoost, pop * climaxScaleBoost, 1.0F);
+                int redA = Mth.clamp((int) (sa * (climax ? 240.0F : 218.0F)), 0, 255), sealA = Mth.clamp((int) (sa * 218.0F), 0, 255);
+                ps.pushPose();
+                ps.translate(0.0F, -2.0F, -0.35F);
+                ps.mulPose(Axis.ZP.rotationDegrees(climax ? -6.0F : ((activeIdx % 2 == 0) ? -4.0F : 4.2F)));
+                float sc = pop * (climax ? 1.06F : 1.0F);
+                ps.scale(sc, sc, 1.0F);
+                Matrix4f sm = ps.last().pose();
+                VertexConsumer svc = buffers.getBuffer(RenderType.text(TEXTURE));
+                inkBorder(svc, sm, -58, -28, 58, 22, climax ? 2.9F : 2.1F, 0, 0, redA, 168, 30, 32);
+                inkBorder(svc, sm, -54, -24.2F, 54, 18.2F, 0.95F, 0, 0, (int) (redA * 0.72F), 168, 30, 32);
+                inkRect(svc, sm, 16, 31, 58, 47, 0, 0, sealA, 172, 34, 34);
+                inkBorder(svc, sm, 17.7F, 32.7F, 56.3F, 45.3F, 0.85F, -0.15F, 0, inkA, 255, 246, 230);
 
-                Matrix4f stampMat = poseStack.last().pose();
-                VertexConsumer stampVc = buffers.getBuffer(RenderType.text(TEXTURE));
-
-                float outerBorder = isClimaxPage ? 2.9F : 2.1F;
-                drawInkBorder(stampVc, stampMat, -58.0F, -28.0F, 58.0F, 22.0F, outerBorder, 0.0F, redA, 168, 30, 32);
-                drawInkBorder(stampVc, stampMat, -54.0F, -24.2F, 54.0F, 18.2F, 0.95F, 0.0F, (int) (redA * 0.72F), 168, 30, 32);
-
-                drawInkRect(stampVc, stampMat, 16.0F, 31.0F, 58.0F, 47.0F, 0.0F, sealBgA, 172, 34, 34);
-                drawInkBorder(stampVc, stampMat, 17.7F, 32.7F, 56.3F, 45.3F, 0.85F, -0.15F, inkA, 255, 246, 230);
-
-                int phraseRgb = isClimaxPage ? 0xA8161C : 0x301C14;
-                int phraseArgb = (inkA << 24) | phraseRgb;
-                int textW = Math.max(16, font.width(phrase));
-                float phraseScale = Math.min(isClimaxPage ? 2.95F : 2.65F, 98.0F / textW);
-                drawScaledText(poseStack, buffers, font, phrase, 0.0F, -3.0F - 4.2F * phraseScale, phraseScale, 100.0F, true, phraseArgb);
-                drawScaledText(poseStack, buffers, font, phrase, 0.45F, -3.0F - 4.2F * phraseScale, phraseScale, 100.0F, true, phraseArgb);
-
-                drawScaledText(poseStack, buffers, font, "Lovin", 37.0F, 35.1F, 1.04F, 35.0F, true, (inkA << 24) | 0xFFF6E6);
-                poseStack.popPose();
+                int argb = (inkA << 24) | (climax ? 0xA8161C : 0x301C14);
+                float pSc = Math.min(climax ? 2.95F : 2.65F, 98.0F / Math.max(16, font.width(phrase)));
+                drawText(ps, buffers, font, phrase, 0.0F, -3.0F - 4.2F * pSc, pSc, 100, true, argb);
+                drawText(ps, buffers, font, phrase, 0.45F, -3.0F - 4.2F * pSc, pSc, 100, true, argb);
+                drawText(ps, buffers, font, "Lovin", 37, 35.1F, 1.04F, 35, true, (inkA << 24) | 0xFFF6E6);
+                ps.popPose();
             }
         }
-        poseStack.popPose();
+        ps.popPose();
     }
 
-    private static float pageSurfaceZ(float canvasX, int spineSign) {
-        float distPastHinge = canvasX * spineSign - PAGE_HINGE_CANVAS_X;
-        return distPastHinge > 0.0F ? distPastHinge * PAGE_ARCH_TAN : 0.0F;
+    private static float pageZ(float cx, int side) {
+        if (side == 0) return 0.0F;
+        float d = cx * side - PAGE_HINGE_X;
+        return d > 0.0F ? d * PAGE_ARCH_TAN : 0.0F;
     }
 
-    private static void drawPageInkFrame(VertexConsumer vc, Matrix4f mat, int spineSign, int alpha) {
-        drawArchInkBorder(vc, mat, -80.0F, -108.0F, 80.0F, 108.0F, 1.15F, 0.0F, spineSign, alpha, 182, 152, 108);
-        drawArchInkBorder(vc, mat, -76.6F, -104.6F, 76.6F, 104.6F, 0.65F, 0.0F, spineSign, (int) (alpha * 0.55F), 196, 170, 128);
-        float s = 1.9F;
-        drawArchInkRect(vc, mat, -80.0F - s, -108.0F - s, -80.0F + s, -108.0F + s, -0.05F, spineSign, alpha, 182, 152, 108);
-        drawArchInkRect(vc, mat, 80.0F - s, -108.0F - s, 80.0F + s, -108.0F + s, -0.05F, spineSign, alpha, 182, 152, 108);
-        drawArchInkRect(vc, mat, -80.0F - s, 108.0F - s, -80.0F + s, 108.0F + s, -0.05F, spineSign, alpha, 182, 152, 108);
-        drawArchInkRect(vc, mat, 80.0F - s, 108.0F - s, 80.0F + s, 108.0F + s, -0.05F, spineSign, alpha, 182, 152, 108);
+    private static void drawPageFrame(VertexConsumer vc, Matrix4f m, int side, int a) {
+        inkBorder(vc, m, -80, -108, 80, 108, 1.15F, 0, side, a, 182, 152, 108);
+        inkBorder(vc, m, -76.6F, -104.6F, 76.6F, 104.6F, 0.65F, 0, side, (int) (a * 0.55F), 196, 170, 128);
+        for (float cx : new float[]{-80, 80}) for (float cy : new float[]{-108, 108}) inkRect(vc, m, cx - 1.9F, cy - 1.9F, cx + 1.9F, cy + 1.9F, -0.05F, side, a, 182, 152, 108);
     }
 
-    private static void drawArchInkBorder(VertexConsumer vc, Matrix4f mat,
-                                          float x0, float y0, float x1, float y1,
-                                          float t, float zOff, int spineSign, int a, int r, int g, int b) {
-        drawArchInkRect(vc, mat, x0, y0, x1, y0 + t, zOff, spineSign, a, r, g, b);
-        drawArchInkRect(vc, mat, x0, y1 - t, x1, y1, zOff, spineSign, a, r, g, b);
-        drawArchInkRect(vc, mat, x0, y0 + t, x0 + t, y1 - t, zOff, spineSign, a, r, g, b);
-        drawArchInkRect(vc, mat, x1 - t, y0 + t, x1, y1 - t, zOff, spineSign, a, r, g, b);
+    private static void inkBorder(VertexConsumer vc, Matrix4f m, float x0, float y0, float x1, float y1, float t, float zOff, int side, int a, int r, int g, int b) {
+        inkRect(vc, m, x0, y0, x1, y0 + t, zOff, side, a, r, g, b);
+        inkRect(vc, m, x0, y1 - t, x1, y1, zOff, side, a, r, g, b);
+        inkRect(vc, m, x0, y0 + t, x0 + t, y1 - t, zOff, side, a, r, g, b);
+        inkRect(vc, m, x1 - t, y0 + t, x1, y1 - t, zOff, side, a, r, g, b);
     }
 
-    private static void drawArchInkRect(VertexConsumer vc, Matrix4f mat,
-                                        float x0, float y0, float x1, float y1,
-                                        float zOff, int spineSign, int a, int r, int g, int b) {
-        float hingeX = spineSign * PAGE_HINGE_CANVAS_X;
-        if (x0 < hingeX && x1 > hingeX) {
-            drawSlopedInkQuad(vc, mat, x0, y0, hingeX, y1,
-                    zOff + pageSurfaceZ(x0, spineSign), zOff + pageSurfaceZ(hingeX, spineSign), a, r, g, b);
-            drawSlopedInkQuad(vc, mat, hingeX, y0, x1, y1,
-                    zOff + pageSurfaceZ(hingeX, spineSign), zOff + pageSurfaceZ(x1, spineSign), a, r, g, b);
+    private static void inkRect(VertexConsumer vc, Matrix4f m, float x0, float y0, float x1, float y1, float zOff, int side, int a, int r, int g, int b) {
+        float hx = side * PAGE_HINGE_X;
+        if (side != 0 && x0 < hx && x1 > hx) {
+            float z0 = zOff + pageZ(x0, side), zh = zOff + pageZ(hx, side), z1 = zOff + pageZ(x1, side);
+            inkQuadPts(vc, m, x0, y1, z0, hx, y1, zh, hx, y0, zh, x0, y0, z0, a, r, g, b);
+            inkQuadPts(vc, m, hx, y1, zh, x1, y1, z1, x1, y0, z1, hx, y0, zh, a, r, g, b);
         } else {
-            drawSlopedInkQuad(vc, mat, x0, y0, x1, y1,
-                    zOff + pageSurfaceZ(x0, spineSign), zOff + pageSurfaceZ(x1, spineSign), a, r, g, b);
+            float z0 = zOff + pageZ(x0, side), z1 = zOff + pageZ(x1, side);
+            inkQuadPts(vc, m, x0, y1, z0, x1, y1, z1, x1, y0, z1, x0, y0, z0, a, r, g, b);
         }
     }
 
-    private static void drawSlopedInkQuad(VertexConsumer vc, Matrix4f mat,
-                                          float x0, float y0, float x1, float y1,
-                                          float z0, float z1, int a, int r, int g, int b) {
-        vc.vertex(mat, x0, y1, z0).color(r, g, b, a).uv(WHITE_U, WHITE_V).uv2(LightTexture.FULL_BRIGHT).endVertex();
-        vc.vertex(mat, x1, y1, z1).color(r, g, b, a).uv(WHITE_U, WHITE_V).uv2(LightTexture.FULL_BRIGHT).endVertex();
-        vc.vertex(mat, x1, y0, z1).color(r, g, b, a).uv(WHITE_U, WHITE_V).uv2(LightTexture.FULL_BRIGHT).endVertex();
-        vc.vertex(mat, x0, y0, z0).color(r, g, b, a).uv(WHITE_U, WHITE_V).uv2(LightTexture.FULL_BRIGHT).endVertex();
+    private static void inkQuadPts(VertexConsumer vc, Matrix4f m, float x0, float y0, float z0, float x1, float y1, float z1,
+                                   float x2, float y2, float z2, float x3, float y3, float z3, int a, int r, int g, int b) {
+        vc.vertex(m, x0, y0, z0).color(r, g, b, a).uv(WHITE_U, WHITE_V).uv2(LightTexture.FULL_BRIGHT).endVertex();
+        vc.vertex(m, x1, y1, z1).color(r, g, b, a).uv(WHITE_U, WHITE_V).uv2(LightTexture.FULL_BRIGHT).endVertex();
+        vc.vertex(m, x2, y2, z2).color(r, g, b, a).uv(WHITE_U, WHITE_V).uv2(LightTexture.FULL_BRIGHT).endVertex();
+        vc.vertex(m, x3, y3, z3).color(r, g, b, a).uv(WHITE_U, WHITE_V).uv2(LightTexture.FULL_BRIGHT).endVertex();
     }
 
-    private static void drawInkBorder(VertexConsumer vc, Matrix4f mat,
-                                      float x0, float y0, float x1, float y1,
-                                      float t, float z, int a, int r, int g, int b) {
-        drawInkRect(vc, mat, x0, y0, x1, y0 + t, z, a, r, g, b);
-        drawInkRect(vc, mat, x0, y1 - t, x1, y1, z, a, r, g, b);
-        drawInkRect(vc, mat, x0, y0 + t, x0 + t, y1 - t, z, a, r, g, b);
-        drawInkRect(vc, mat, x1 - t, y0 + t, x1, y1 - t, z, a, r, g, b);
-    }
-
-    private static void drawInkRect(VertexConsumer vc, Matrix4f mat,
-                                    float x0, float y0, float x1, float y1,
-                                    float z, int a, int r, int g, int b) {
-        vc.vertex(mat, x0, y1, z).color(r, g, b, a).uv(WHITE_U, WHITE_V).uv2(LightTexture.FULL_BRIGHT).endVertex();
-        vc.vertex(mat, x1, y1, z).color(r, g, b, a).uv(WHITE_U, WHITE_V).uv2(LightTexture.FULL_BRIGHT).endVertex();
-        vc.vertex(mat, x1, y0, z).color(r, g, b, a).uv(WHITE_U, WHITE_V).uv2(LightTexture.FULL_BRIGHT).endVertex();
-        vc.vertex(mat, x0, y0, z).color(r, g, b, a).uv(WHITE_U, WHITE_V).uv2(LightTexture.FULL_BRIGHT).endVertex();
-    }
-
-    private static void drawInkDiamond(VertexConsumer vc, Matrix4f mat,
-                                       float cx, float cy, float rad,
-                                       float z, int a, int r, int g, int b) {
-        vc.vertex(mat, cx, cy + rad, z).color(r, g, b, a).uv(WHITE_U, WHITE_V).uv2(LightTexture.FULL_BRIGHT).endVertex();
-        vc.vertex(mat, cx + rad, cy, z).color(r, g, b, a).uv(WHITE_U, WHITE_V).uv2(LightTexture.FULL_BRIGHT).endVertex();
-        vc.vertex(mat, cx, cy - rad, z).color(r, g, b, a).uv(WHITE_U, WHITE_V).uv2(LightTexture.FULL_BRIGHT).endVertex();
-        vc.vertex(mat, cx - rad, cy, z).color(r, g, b, a).uv(WHITE_U, WHITE_V).uv2(LightTexture.FULL_BRIGHT).endVertex();
-    }
-
-    private static void drawScaledText(PoseStack poseStack, MultiBufferSource.BufferSource buffers,
-                                       Font font, String text, float x, float y,
-                                       float desiredScale, float maxWidth, boolean centered, int argb) {
+    private static void drawText(PoseStack ps, MultiBufferSource.BufferSource buffers, Font font,
+                                 String text, float x, float y, float desiredScale, float maxW, boolean centered, int argb) {
         int rawW = Math.max(1, font.width(text));
-        float scale = Math.min(desiredScale, maxWidth / rawW);
-        poseStack.pushPose();
-        poseStack.translate(x, y, -0.35F);
-        poseStack.scale(scale, scale, 1.0F);
-        float drawX = centered ? -rawW * 0.5F : 0.0F;
-        font.drawInBatch(text, drawX, 0.0F, argb, false, poseStack.last().pose(), buffers,
-                Font.DisplayMode.NORMAL, 0, LightTexture.FULL_BRIGHT);
-        poseStack.popPose();
+        float sc = Math.min(desiredScale, maxW / rawW);
+        ps.pushPose();
+        ps.translate(x, y, -0.35F);
+        ps.scale(sc, sc, 1.0F);
+        font.drawInBatch(text, centered ? -rawW * 0.5F : 0.0F, 0.0F, argb, false, ps.last().pose(), buffers, Font.DisplayMode.NORMAL, 0, LightTexture.FULL_BRIGHT);
+        ps.popPose();
     }
 }

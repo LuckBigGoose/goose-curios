@@ -16,52 +16,27 @@ import java.io.IOException;
 @Mod.EventBusSubscriber(modid = GooseCuriosMod.MOD_ID, bus = Mod.EventBusSubscriber.Bus.MOD, value = Dist.CLIENT)
 public final class SkyblockIntroShaders {
 
-    @Nullable
-    private static ShaderInstance planetShader;
-    @Nullable
-    private static ShaderInstance riftDarkShader;
-    @Nullable
-    private static ShaderInstance riftEnergyShader;
+    @Nullable private static ShaderInstance planetShader;
+    @Nullable private static ShaderInstance riftDarkShader;
+    @Nullable private static ShaderInstance riftEnergyShader;
 
-    private SkyblockIntroShaders() {
-    }
+    private SkyblockIntroShaders() {}
 
     @SubscribeEvent
     public static void onRegisterShaders(RegisterShadersEvent event) throws IOException {
-        event.registerShader(
-                new ShaderInstance(
-                        event.getResourceProvider(),
-                        new ResourceLocation(GooseCuriosMod.MOD_ID, "skyblock_planet"),
-                        DefaultVertexFormat.POSITION_TEX_COLOR_NORMAL),
-                shader -> planetShader = shader);
-
-        event.registerShader(
-                new ShaderInstance(
-                        event.getResourceProvider(),
-                        new ResourceLocation(GooseCuriosMod.MOD_ID, "skyblock_rift_dark"),
-                        DefaultVertexFormat.POSITION_TEX),
-                shader -> riftDarkShader = shader);
-
-        event.registerShader(
-                new ShaderInstance(
-                        event.getResourceProvider(),
-                        new ResourceLocation(GooseCuriosMod.MOD_ID, "skyblock_rift_energy"),
-                        DefaultVertexFormat.POSITION_TEX),
-                shader -> riftEnergyShader = shader);
+        SkyblockIntroRenderer.releaseGpuResources();
+        event.registerShader(new ShaderInstance(event.getResourceProvider(),
+                new ResourceLocation(GooseCuriosMod.MOD_ID, "skyblock_planet"),
+                DefaultVertexFormat.POSITION_TEX_COLOR_NORMAL), s -> planetShader = s);
+        event.registerShader(new ShaderInstance(event.getResourceProvider(),
+                new ResourceLocation(GooseCuriosMod.MOD_ID, "skyblock_rift_dark"),
+                DefaultVertexFormat.POSITION_TEX), s -> riftDarkShader = s);
+        event.registerShader(new ShaderInstance(event.getResourceProvider(),
+                new ResourceLocation(GooseCuriosMod.MOD_ID, "skyblock_rift_energy"),
+                DefaultVertexFormat.POSITION_TEX), s -> riftEnergyShader = s);
     }
 
-    @Nullable
-    public static ShaderInstance getPlanetShader() {
-        return planetShader;
-    }
-
-    @Nullable
-    public static ShaderInstance getRiftDarkShader() {
-        return riftDarkShader;
-    }
-
-    @Nullable
-    public static ShaderInstance getRiftEnergyShader() {
-        return riftEnergyShader;
-    }
+    @Nullable public static ShaderInstance getPlanetShader() { return planetShader; }
+    @Nullable public static ShaderInstance getRiftDarkShader() { return riftDarkShader; }
+    @Nullable public static ShaderInstance getRiftEnergyShader() { return riftEnergyShader; }
 }
